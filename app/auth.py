@@ -1,0 +1,178 @@
+"""Organisations, users and sign-in (ONE STUDIO build 1).
+
+- Passwords: scrypt with a per-user salt.
+- Sessions: an HMAC-signed cookie {user id, organisation id, expiry}; the secret comes from STUDIO_SECRET_KEY or is
+  generated once and kept in the storage directory.
+- Organisation boundary: one middleware resolves which organisation owns any company, tender, job, fact or task named
+  in the URL and answers 404 to everyone else. Every route under those prefixes is covered, including future ones.
+- First run: STUDIO_OWNER_EMAIL / STUDIO_OWNER_PASSWORD create the owner and organisation; without them, /setup asks
+  once (only while no user exists).
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import time
+
+from fastapi import Request
+from fastapi.responses import JSONResponse, RedirectResponse
+
+from .config import settings
+from .db import session_scope
+from .models import Company, CompanyFact, Job, Membership, Organisation, Task, Tender, User
+
+COOKIE = "studio_session"
+SESSION_SECONDS = 12 * 3600
+OPEN = re.compile(r"^/(login|logout|setup|health|api/version|static/)")
+ROLES = ("owner", "admin", "member", "viewer")
+
+
+def _secret() -> bytes:
+    if os.getenv("STUDIO_SECRET_KEY"):
+        return os.environ["STUDIO_SECRET_KEY"].encode()
+    path = os.path.join(settings.storage_dir, ".session-secret")
+    os.makedirs(settings.storage_dir, exist_ok=True)
+    if not os.path.exists(path):
+        with open(path, "w") as f:
+            f.write(secrets.token_hex(32))
+        os.chmod(path, 0o600)
+    return open(path).read().strip().encode()
+
+
+def hash_password(pw: str) -> str:
+    salt = secrets.token_bytes(16)
+    h = hashlib.scrypt(pw.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+    return f"scrypt${salt.hex()}${h.hex()}"
+
+
+def check_password(pw: str, stored: str) -> bool:
+    try:
+        _, salt, h = stored.split("$")
+        got = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2 ** 14, r=8, p=1, dklen=32)
+        return hmac.compare_digest(got.hex(), h)
+    except Exception:
+        return False
+
+
+def make_session(user_id: int, org_id: int) -> str:
+    body = base64.urlsafe_b64encode(json.dumps({"u": user_id, "o": org_id, "e": int(time.time()) + SESSION_SECONDS}).encode()).decode()
+    sig = hmac.new(_secret(), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{sig}"
+
+
+def read_session(token: str | None) -> dict | None:
+    if not token or "." not in token:
+        return None
+    body, sig = token.rsplit(".", 1)
+    if not hmac.compare_digest(hmac.new(_secret(), body.encode(), hashlib.sha256).hexdigest(), sig):
+        return None
+    try:
+        data = json.loads(base64.urlsafe_b64decode(body.encode()))
+    except Exception:
+        return None
+    return data if data.get("e", 0) > time.time() else None
+
+
+def create_owner(email: str, password: str, name: str, org_name: str) -> tuple[int, int]:
+    with session_scope() as s:
+        org = Organisation(name=org_name or "My organisation")
+        s.add(org)
+        s.flush()
+        u = User(email=email.strip().lower(), name=name or email, password_hash=hash_password(password))
+        s.add(u)
+        s.flush()
+        s.add(Membership(org_id=org.id, user_id=u.id, role="owner"))
+        return u.id, org.id
+
+
+def bootstrap_owner() -> None:
+    """First run without the setup page: create the owner from the environment."""
+    email, pw = os.getenv("STUDIO_OWNER_EMAIL"), os.getenv("STUDIO_OWNER_PASSWORD")
+    if not email or not pw:
+        return
+    with session_scope() as s:
+        if s.query(User).count():
+            return
+    create_owner(email, pw, os.getenv("STUDIO_OWNER_NAME", "Workspace owner"), os.getenv("STUDIO_ORG_NAME", "My organisation"))
+
+
+def users_exist() -> bool:
+    with session_scope() as s:
+        return s.query(User).count() > 0
+
+
+def authenticate(email: str, password: str) -> tuple[int, int] | None:
+    with session_scope() as s:
+        u = s.query(User).filter_by(email=email.strip().lower()).first()
+        if not u or not check_password(password, u.password_hash):
+            return None
+        m = s.query(Membership).filter_by(user_id=u.id).order_by(Membership.id).first()
+        return (u.id, m.org_id) if m else None
+
+
+# ------------------------------------------------------------------ organisation boundary
+
+_OWNED = [
+    (re.compile(r"^/companies/(\d+)"), "company"), (re.compile(r"^/tenders/(\d+)"), "tender"),
+    (re.compile(r"^/(?:api/)?jobs/(\d+)"), "job"), (re.compile(r"^/facts/(\d+)"), "fact"), (re.compile(r"^/tasks/(\d+)"), "task"),
+]
+
+
+def owner_org(s, kind: str, oid: int) -> int | None:
+    """Which organisation owns this record (None: not found)."""
+    if kind == "company":
+        c = s.get(Company, oid)
+        return c.org_id if c else None
+    if kind == "tender":
+        t = s.get(Tender, oid)
+        return t.org_id if t else None
+    if kind == "job":
+        j = s.get(Job, oid)
+        return owner_org(s, "company", j.company_id) if j else None
+    if kind == "fact":
+        f = s.get(CompanyFact, oid)
+        return owner_org(s, "company", f.company_id) if f else None
+    if kind == "task":
+        t = s.get(Task, oid)
+        if not t:
+            return None
+        if t.job_id:
+            return owner_org(s, "job", t.job_id)
+        p = t.payload or {}
+        if p.get("company_id"):
+            return owner_org(s, "company", p["company_id"])
+        if p.get("tender_id"):
+            return owner_org(s, "tender", p["tender_id"])
+    return None
+
+
+async def guard(request: Request, call_next):
+    path = request.url.path
+    if OPEN.match(path):
+        return await call_next(request)
+    sess = read_session(request.cookies.get(COOKIE))
+    if not sess:
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "Sign in required"}, status_code=401)
+        if not users_exist():
+            return RedirectResponse("/setup", status_code=303)
+        return RedirectResponse("/login?next=" + path, status_code=303)
+    with session_scope() as s:
+        u = s.get(User, sess["u"])
+        m = s.query(Membership).filter_by(user_id=sess["u"], org_id=sess["o"]).first()
+        if not u or not m:
+            return RedirectResponse("/login", status_code=303)
+        request.state.user_id, request.state.org_id, request.state.role = u.id, m.org_id, m.role
+        request.state.user_name, request.state.user_email = u.name, u.email
+        request.state.org_name = s.get(Organisation, m.org_id).name
+        for rx, kind in _OWNED:
+            mm = rx.match(path)
+            if mm and owner_org(s, kind, int(mm.group(1))) != m.org_id:
+                # another organisation's record — or none: the same answer, so existence is not revealed
+                return JSONResponse({"detail": "Not found"}, status_code=404)
+    if request.method == "POST" and m.role == "viewer" and not path.startswith(("/logout",)):
+        return JSONResponse({"detail": "Viewers cannot change data"}, status_code=403)
+    return await call_next(request)

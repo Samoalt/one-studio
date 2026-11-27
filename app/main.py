@@ -1,0 +1,567 @@
+"""ONE STUDIO web application (FastAPI + server-rendered pages) on the Forms Lab knowledge core."""
+import json
+import os
+
+from fastapi import FastAPI, File, Form as F, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response as Raw
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import func
+
+from . import auth, exports, inspector, preparation
+from .version import CORE_VERSION, NAME as BUILD_NAME, VERSION
+from .config import settings
+from .db import init_db, session_scope
+from .documents import store_upload
+from .models import (
+    MANDATES, Answer, Company, CompanyFact, Criterion, Document, Field, Form, Job, Membership, Organisation, Question, Response,
+    Task, Tender, TenderFact, Usage, User,
+)
+from .preparation import condition_met, latest_responses, readiness
+
+BASE = os.path.dirname(__file__)
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    os.makedirs(settings.storage_dir, exist_ok=True)
+    init_db()
+    auth.bootstrap_owner()
+    print(f"[one-studio] {BUILD_NAME} — build {VERSION} — model provider {settings.llm_provider}", flush=True)
+    yield
+
+
+app = FastAPI(title=f"ONE STUDIO {VERSION}", lifespan=lifespan)
+app.middleware("http")(auth.guard)
+app.mount("/static", StaticFiles(directory=os.path.join(BASE, "static")), name="static")
+templates = Jinja2Templates(directory=os.path.join(BASE, "templates"))
+templates.env.filters["tojson_attr"] = lambda v: json.dumps(v)
+
+
+def page(request, name, **ctx):
+    st = request.state
+    ctx.update(request=request, provider=settings.llm_provider, version=VERSION, build_name=BUILD_NAME,
+               me={"name": getattr(st, "user_name", None), "email": getattr(st, "user_email", None),
+                   "org": getattr(st, "org_name", None), "role": getattr(st, "role", None)})
+    return templates.TemplateResponse(request, name, ctx)
+
+
+def back(url):
+    return RedirectResponse(url, status_code=303)
+
+
+def _running(s, **filters):
+    q = s.query(Task).filter(Task.status.in_(["pending", "running"]))
+    if "job_id" in filters:
+        q = q.filter(Task.job_id == filters["job_id"])
+    if "kind" in filters:
+        q = q.filter(Task.kind == filters["kind"])
+    tasks = q.all()
+    if "payload_key" in filters:
+        k, v = filters["payload_key"]
+        tasks = [t for t in tasks if (t.payload or {}).get(k) == v]
+    return tasks
+
+
+# ---------------------------------------------------------------- sign-in and organisation
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request, next: str = "/", error: str = ""):
+    if not auth.users_exist():
+        return back("/setup")
+    return page(request, "login.html", next=next, error=error)
+
+
+@app.post("/login")
+def login(email: str = F(...), password: str = F(...), next: str = F("/")):
+    got = auth.authenticate(email, password)
+    if not got:
+        return back("/login?error=1&next=" + next)
+    r = back(next if next.startswith("/") and not next.startswith("//") else "/")
+    r.set_cookie(auth.COOKIE, auth.make_session(*got), httponly=True, samesite="lax", max_age=auth.SESSION_SECONDS)
+    return r
+
+
+@app.get("/logout")
+def logout():
+    r = back("/login")
+    r.delete_cookie(auth.COOKIE)
+    return r
+
+
+@app.get("/setup", response_class=HTMLResponse)
+def setup_page(request: Request):
+    if auth.users_exist():
+        return back("/login")
+    return page(request, "setup.html")
+
+
+@app.post("/setup")
+def setup(org: str = F(...), name: str = F(...), email: str = F(...), password: str = F(...)):
+    if auth.users_exist():
+        return back("/login")
+    if len(password) < 10 or "@" not in email:
+        raise HTTPException(400, "A valid e-mail and a password of at least 10 characters are required")
+    uid, oid = auth.create_owner(email, password, name, org)
+    r = back("/")
+    r.set_cookie(auth.COOKIE, auth.make_session(uid, oid), httponly=True, samesite="lax", max_age=auth.SESSION_SECONDS)
+    return r
+
+
+@app.get("/organisation", response_class=HTMLResponse)
+def organisation_page(request: Request):
+    with session_scope() as s:
+        members = (s.query(Membership, User).join(User, Membership.user_id == User.id)
+                   .filter(Membership.org_id == request.state.org_id).order_by(User.name).all())
+        return page(request, "organisation.html", members=members, roles=auth.ROLES)
+
+
+@app.post("/organisation/members")
+def add_member(request: Request, email: str = F(...), name: str = F(""), role: str = F("member"), password: str = F(...)):
+    if request.state.role not in ("owner", "admin"):
+        raise HTTPException(403, "Only owners and admins add members")
+    if role not in auth.ROLES or (role == "owner" and request.state.role != "owner") or len(password) < 10:
+        raise HTTPException(400, "Choose a valid role and a password of at least 10 characters")
+    with session_scope() as s:
+        u = s.query(User).filter_by(email=email.strip().lower()).first()
+        if u is None:
+            u = User(email=email.strip().lower(), name=name or email, password_hash=auth.hash_password(password))
+            s.add(u)
+            s.flush()
+        if not s.query(Membership).filter_by(org_id=request.state.org_id, user_id=u.id).first():
+            s.add(Membership(org_id=request.state.org_id, user_id=u.id, role=role))
+    return back("/organisation")
+
+
+# ---------------------------------------------------------------- dashboard
+
+def _overview(request, s):
+    org = request.state.org_id
+    companies = s.query(Company).filter_by(org_id=org).order_by(Company.id.desc()).all()
+    tenders = s.query(Tender).filter_by(org_id=org).order_by(Tender.id.desc()).all()
+    cids = [c.id for c in companies]
+    jobs = s.query(Job).filter(Job.company_id.in_(cids)).order_by(Job.id.desc()).all() if cids else []
+    fact_counts = dict(s.query(CompanyFact.company_id, func.count()).filter(CompanyFact.superseded_in.is_(None)).group_by(CompanyFact.company_id).all())
+    form_counts = dict(s.query(Form.tender_id, func.count()).filter(Form.job_id.is_(None)).group_by(Form.tender_id).all())
+    return dict(companies=companies, tenders=tenders, jobs=jobs, names={c.id: c.name for c in companies},
+                titles={t.id: t.title for t in tenders}, fact_counts=fact_counts, form_counts=form_counts)
+
+
+@app.get("/", response_class=HTMLResponse)
+def home(request: Request):
+    with session_scope() as s:
+        return page(request, "home.html", **_overview(request, s))
+
+
+@app.get("/companies", response_class=HTMLResponse)
+def companies_page(request: Request):
+    with session_scope() as s:
+        return page(request, "companies.html", **_overview(request, s))
+
+
+@app.get("/tenders", response_class=HTMLResponse)
+def tenders_page(request: Request):
+    with session_scope() as s:
+        return page(request, "tenders.html", **_overview(request, s))
+
+
+# ---------------------------------------------------------------- companies
+
+@app.post("/companies")
+def create_company(request: Request, name: str = F("")):
+    with session_scope() as s:
+        c = Company(name=name.strip() or "New company", org_id=request.state.org_id)
+        s.add(c)
+        s.flush()
+        return back(f"/companies/{c.id}")
+
+
+@app.post("/companies/{cid}/documents")
+async def upload_company_docs(cid: int, files: list[UploadFile] = File(...)):
+    for f in files:
+        if f.filename:
+            store_upload("company", cid, f.filename, await f.read())
+    with session_scope() as s:
+        if not _running(s, kind="ingest_company", payload_key=("company_id", cid)):
+            preparation.enqueue(s, "ingest_company", None, {"company_id": cid})
+    return back(f"/companies/{cid}")
+
+
+@app.get("/companies/{cid}", response_class=HTMLResponse)
+def company_page(request: Request, cid: int):
+    with session_scope() as s:
+        c = s.get(Company, cid)
+        if not c:
+            raise HTTPException(404)
+        facts = s.query(CompanyFact).filter_by(company_id=cid, superseded_in=None).order_by(CompanyFact.entity_type, CompanyFact.entity_name, CompanyFact.attribute).all()
+        docs = s.query(Document).filter_by(owner_type="company", owner_id=cid).all()
+        tasks = s.query(Task).filter(Task.kind == "ingest_company").order_by(Task.id.desc()).all()
+        tasks = [t for t in tasks if (t.payload or {}).get("company_id") == cid][:5]
+        grouped: dict = {}
+        for f in facts:
+            grouped.setdefault(f.entity_type, {}).setdefault(f.entity_name, []).append(f)
+        doc_names = {d.id: d.filename for d in docs}
+        busy = any(t.status in ("pending", "running") for t in tasks)
+        return page(request, "company.html", c=c, grouped=grouped, docs=docs, tasks=tasks, doc_names=doc_names,
+                    busy=busy, nfacts=len(facts))
+
+
+@app.post("/facts/{fid}/verify")
+def verify_fact(fid: int):
+    with session_scope() as s:
+        f = s.get(CompanyFact, fid)
+        f.review_status = "verified"
+        return back(f"/companies/{f.company_id}#fact-{fid}")
+
+
+# ---------------------------------------------------------------- tenders
+
+@app.post("/tenders")
+def create_tender(request: Request, title: str = F("")):
+    with session_scope() as s:
+        t = Tender(title=title.strip() or "New tender", org_id=request.state.org_id)
+        s.add(t)
+        s.flush()
+        return back(f"/tenders/{t.id}")
+
+
+@app.post("/tenders/{tid}/documents")
+async def upload_tender_docs(tid: int, files: list[UploadFile] = File(...)):
+    for f in files:
+        if f.filename:
+            store_upload("tender", tid, f.filename, await f.read())
+    return back(f"/tenders/{tid}")
+
+
+@app.post("/tenders/{tid}/analyse")
+def analyse_tender(tid: int):
+    with session_scope() as s:
+        if s.query(Job).filter_by(tender_id=tid).first():
+            raise HTTPException(400, "This tender already has preparation jobs. Create a new tender to re-analyse.")
+        if not _running(s, kind="ingest_tender", payload_key=("tender_id", tid)):
+            preparation.enqueue(s, "ingest_tender", None, {"tender_id": tid})
+            s.get(Tender, tid).status = "analysing"
+    return back(f"/tenders/{tid}")
+
+
+@app.post("/tenders/{tid}/new_version")
+def tender_new_version(tid: int):
+    """Re-analyse with the latest engine without disturbing jobs on the old version: same documents, new tender."""
+    with session_scope() as s:
+        old = s.get(Tender, tid)
+        t = Tender(title=old.title, reference=old.reference, version=old.version + 1, org_id=old.org_id)
+        s.add(t)
+        s.flush()
+        for d in s.query(Document).filter_by(owner_type="tender", owner_id=tid).all():
+            s.add(Document(owner_type="tender", owner_id=t.id, filename=d.filename, path=d.path, sha256=d.sha256,
+                           page_count=d.page_count, pages=d.pages, status=d.status))
+        new_id = t.id
+    return back(f"/tenders/{new_id}")
+
+
+@app.post("/jobs/{jid}/recompile")
+def recompile_job(jid: int):
+    with session_scope() as s:
+        if not _running(s, job_id=jid):
+            preparation.enqueue(s, "recompile", jid)
+    return back(f"/jobs/{jid}")
+
+
+@app.post("/jobs/{jid}/rerun")
+def rerun_job(jid: int):
+    with session_scope() as s:
+        if not _running(s, job_id=jid):
+            preparation.enqueue(s, "prepare_rerun", jid)
+            s.get(Job, jid).status = "re_running"
+    return back(f"/jobs/{jid}")
+
+
+@app.post("/jobs/{jid}/gates")
+def set_gate(jid: int, family: str = F(...), gate: str = F(...), status: str = F(...), note: str = F("")):
+    preparation.mark_gate(jid, family, gate, status, note)
+    return back(f"/jobs/{jid}?tab=acceptance")
+
+
+@app.post("/jobs/{jid}/refresh_company")
+def refresh_company(jid: int):
+    preparation.refresh_company_snapshot(jid)
+    return back(f"/jobs/{jid}")
+
+
+@app.get("/tenders/{tid}", response_class=HTMLResponse)
+def tender_page(request: Request, tid: int):
+    with session_scope() as s:
+        t = s.get(Tender, tid)
+        if not t:
+            raise HTTPException(404)
+        docs = s.query(Document).filter_by(owner_type="tender", owner_id=tid).all()
+        facts = s.query(TenderFact).filter_by(tender_id=tid).all()
+        forms = s.query(Form).filter(Form.job_id.is_(None)).filter_by(tender_id=tid).order_by(Form.document_id, Form.page_start).all()
+        for fm in forms:
+            _ = fm.fields
+        tasks = [x for x in s.query(Task).filter(Task.kind == "ingest_tender").order_by(Task.id.desc()).all()
+                 if (x.payload or {}).get("tender_id") == tid][:5]
+        busy = any(x.status in ("pending", "running") for x in tasks)
+        cls_counts: dict = {}
+        for fm in forms:
+            if fm.status != "active":
+                continue
+            for f in fm.fields:
+                cls_counts[f.source_class] = cls_counts.get(f.source_class, 0) + 1
+        by_status: dict = {}
+        for fm in forms:
+            by_status.setdefault(fm.status, []).append(fm)
+        usage = s.query(func.sum(Usage.input_tokens), func.sum(Usage.output_tokens), func.sum(Usage.cost_usd)).filter(
+            Usage.scope == "tender", Usage.scope_id == tid).first()
+        companies = s.query(Company).filter_by(org_id=request.state.org_id).all()
+        has_jobs = s.query(Job).filter_by(tender_id=tid).count() > 0
+        criteria = s.query(Criterion).filter_by(tender_id=tid).order_by(Criterion.category, Criterion.id).all()
+        return page(request, "tender.html", t=t, docs=docs, facts=facts, forms=forms, tasks=tasks, busy=busy,
+                    cls_counts=cls_counts, usage=usage, companies=companies, has_jobs=has_jobs, by_status=by_status,
+                    criteria=criteria)
+
+
+@app.post("/tenders/{tid}/criteria")
+def reextract_criteria(tid: int):
+    """Re-read the tender's qualification criteria (one Level 2 pass over the qualification pages)."""
+    from .criteria import extract_criteria
+
+    extract_criteria(tid)
+    return back(f"/tenders/{tid}#criteria")
+
+
+# ---------------------------------------------------------------- jobs
+
+@app.post("/jobs")
+def create_job(request: Request, company_id: int = F(...), tender_id: int = F(...)):
+    with session_scope() as s:  # both must belong to this organisation
+        if auth.owner_org(s, "company", company_id) != request.state.org_id or \
+                auth.owner_org(s, "tender", tender_id) != request.state.org_id:
+            raise HTTPException(404)
+    jid = preparation.create_job(company_id, tender_id)
+    return back(f"/jobs/{jid}")
+
+
+def _question_view(s, job_id):
+    responses = latest_responses(s, job_id)
+    qs = s.query(Question).filter(Question.job_id == job_id, Question.status != "invalidated").order_by(Question.stage, Question.order, Question.id).all()
+    keyed_inputs = {q.question_key: q.id for q in qs}
+    view = []
+    for q in qs:
+        r = responses.get(q.question_key)
+        view.append(dict(q=q, response=r, visible=condition_met(q.condition, responses),
+                         current=r.value if r else q.suggested,
+                         deps=len(q.requirement_refs or [])))
+    return view, responses, keyed_inputs
+
+
+@app.get("/jobs/{jid}", response_class=HTMLResponse)
+def job_page(request: Request, jid: int, tab: str = "prepare", status: str = ""):
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        if not job:
+            raise HTTPException(404)
+        company, tender = s.get(Company, job.company_id), s.get(Tender, job.tender_id)
+        view, responses, keyed = _question_view(s, jid)
+        rows = (s.query(Answer, Field, Form).join(Field, Answer.field_id == Field.id).join(Form, Field.form_id == Form.id)
+                .filter(Answer.job_id == jid).order_by(Form.document_id, Form.page_start, Field.order).all())
+        if status:
+            rows = [r for r in rows if r[0].status == status]
+        tasks = s.query(Task).filter_by(job_id=jid).order_by(Task.id.desc()).limit(8).all()
+        busy = any(t.status in ("pending", "running") for t in tasks)
+        usage = s.query(Usage.prompt_name, Usage.model, func.count(), func.sum(Usage.input_tokens), func.sum(Usage.output_tokens),
+                        func.sum(Usage.cost_usd)).filter(Usage.job_id == jid).group_by(Usage.prompt_name, Usage.model).all()
+        rd = readiness(jid)
+        routed = s.query(Form).filter(Form.tender_id == job.tender_id, Form.status == "routed").order_by(Form.page_start).all()
+        gates = preparation.acceptance_matrix(jid) if tab == "acceptance" else []
+        score = preparation.scorecard(jid) if tab == "scorecard" else []
+        from . import quality
+        runs = quality.compare(jid) if tab == "runs" else None
+        requests_ = quality.evidence_requests(jid) if tab == "prepare" and job.stage != "A" else []
+        fin_notes = [t.get("note") or t.get("reason") for a in s.query(Answer).filter_by(job_id=jid).all()
+                     for t in (a.trace or []) if t.get("step") == "financial_examiner"] if tab == "inspector" else []
+        insp = inspector.summary(jid) if tab == "inspector" else None
+        proposals = [v for v in view if not v["response"] and v["q"].suggested is not None and
+                     preparation._base_key(v["q"].question_key) in preparation.PROPOSABLE]
+        current_master = company.master_version
+        groups: dict = {}
+        for v in view:
+            groups.setdefault((v["q"].stage, v["q"].group), []).append(v)
+        return page(request, "job.html", job=job, company=company, tender=tender, groups=groups, rows=rows, tasks=tasks,
+                    busy=busy, usage=usage, rd=rd, tab=tab, status=status, keyed=keyed, mandates=MANDATES,
+                    warn=job.spent_usd >= job.spend_limit_usd * settings.job_warn_share, routed=routed,
+                    current_master=current_master, gates=gates, score=score, insp=insp, proposals=proposals,
+                    runs=runs, requests=requests_, fin_notes=sorted(set(x for x in fin_notes if x)))
+
+
+@app.get("/jobs/{jid}/comparison.xlsx")
+def download_comparison(jid: int):
+    from . import quality
+
+    return Raw(quality.comparison_xlsx(jid), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+               headers={"Content-Disposition": f'attachment; filename="job-{jid}-run-comparison.xlsx"'})
+
+
+@app.get("/jobs/{jid}/benchmark.xlsx")
+def download_benchmark(jid: int):
+    from . import quality
+
+    return Raw(quality.benchmark_xlsx(jid), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+               headers={"Content-Disposition": f'attachment; filename="job-{jid}-benchmark-accuracy.xlsx"'})
+
+
+@app.post("/jobs/{jid}/confirm_proposals")
+async def confirm_proposals(jid: int, request: Request):
+    """Confirm Studio's proposals (team, commitment, projects, representative) in one step. Declarations and
+    commercial offers are never proposed, so they are never confirmed here."""
+    form = await request.form()
+    only = set(form.getlist("key"))
+    with session_scope() as s:
+        responses = latest_responses(s, jid)
+        answers = {q.id: q.suggested for q in s.query(Question).filter_by(job_id=jid).all()
+                   if q.question_key not in responses and q.suggested is not None and q.status != "invalidated"
+                   and preparation._base_key(q.question_key) in preparation.PROPOSABLE and (not only or q.question_key in only)}
+    preparation.submit_responses(jid, answers)
+    return back(f"/jobs/{jid}")
+
+
+@app.get("/jobs/{jid}/inspect/{aid}", response_class=HTMLResponse)
+def inspect_field(request: Request, jid: int, aid: int):
+    try:
+        data = inspector.inspect(jid, aid)
+    except KeyError:
+        raise HTTPException(404)
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        return page(request, "inspect.html", job=job, **data)
+
+
+@app.post("/jobs/{jid}/answers")
+async def submit_answers(jid: int, request: Request):
+    form = await request.form()
+    answers, promote = {}, set()
+    with session_scope() as s:
+        qs = {q.id: q for q in s.query(Question).filter_by(job_id=jid).all()}
+    for qid, q in qs.items():
+        name = f"q_{qid}"
+        if q.answer_type == "multi_selection":
+            vals = form.getlist(name)
+            if vals:
+                answers[qid] = vals
+        else:
+            v = form.get(name)
+            if v == "__other__":
+                v = form.get(f"{name}_other", "")
+            if v not in (None, ""):
+                answers[qid] = v.strip() if isinstance(v, str) else v
+        if form.get(f"promote_{qid}"):
+            promote.add(qid)
+    preparation.submit_responses(jid, answers, promote)
+    return back(f"/jobs/{jid}")
+
+
+@app.post("/jobs/{jid}/answers/{aid}/edit")
+def edit_answer(jid: int, aid: int, value: str = F("")):
+    preparation.edit_answer(jid, aid, value)
+    return back(f"/jobs/{jid}?tab=register#a{aid}")
+
+
+@app.post("/jobs/{jid}/answers/{aid}/approve")
+def approve_answer(jid: int, aid: int):
+    preparation.approve_answer(jid, aid)
+    return back(f"/jobs/{jid}?tab=register#a{aid}")
+
+
+@app.post("/jobs/{jid}/limit")
+def raise_limit(jid: int, limit: float = F(...)):
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        job.spend_limit_usd = max(limit, job.spent_usd)
+        for t in s.query(Task).filter_by(job_id=jid, status="blocked_budget").all():
+            t.status, t.attempts = "pending", 0
+        if job.status == "blocked_budget":
+            job.status = "resuming"
+    return back(f"/jobs/{jid}")
+
+
+@app.post("/tasks/{tid}/retry")
+def retry_task(tid: int):
+    with session_scope() as s:
+        t = s.get(Task, tid)
+        t.status, t.attempts, t.error = "pending", 0, None
+        return back(f"/jobs/{t.job_id}" if t.job_id else "/")
+
+
+@app.get("/jobs/{jid}/forms.docx")
+def download_forms(jid: int):
+    data = exports.forms_docx(jid, "clean")
+    return Raw(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+               headers={"Content-Disposition": f'attachment; filename="job-{jid}-forms-clean.docx"'})
+
+
+@app.get("/jobs/{jid}/forms-review.docx")
+def download_forms_review(jid: int):
+    data = exports.forms_docx(jid, "review")
+    return Raw(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+               headers={"Content-Disposition": f'attachment; filename="job-{jid}-forms-review.docx"'})
+
+
+@app.post("/jobs/{jid}/verdicts")
+async def upload_verdicts(jid: int, file: UploadFile = File(...)):
+    preparation.import_verdicts(jid, await file.read())
+    return back(f"/jobs/{jid}?tab=accuracy")
+
+
+@app.get("/jobs/{jid}/register.xlsx")
+def download_register(jid: int):
+    data = exports.register_xlsx(jid)
+    return Raw(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+               headers={"Content-Disposition": f'attachment; filename="job-{jid}-field-register.xlsx"'})
+
+
+# ---------------------------------------------------------------- JSON API (for Studio integration)
+
+@app.get("/api/jobs/{jid}")
+def api_job(jid: int):
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        if not job:
+            raise HTTPException(404)
+        view, responses, _ = _question_view(s, jid)
+        return JSONResponse({
+            "job": {"id": job.id, "company_id": job.company_id, "tender_id": job.tender_id, "stage": job.stage,
+                    "status": job.status, "mandate": job.mandate, "company_master_version": job.company_master_version,
+                    "spent_usd": job.spent_usd, "spend_limit_usd": job.spend_limit_usd},
+            "readiness": readiness(jid),
+            "questions": [{
+                "question_id": v["q"].id, "key": v["q"].question_key, "stage": v["q"].stage, "group": v["q"].group,
+                "text": v["q"].text, "answer_type": v["q"].answer_type, "options": v["q"].options,
+                "suggested": v["q"].suggested, "condition": v["q"].condition, "decision_authority": v["q"].decision_authority,
+                "requirement_refs": v["q"].requirement_refs, "dependent_tasks": v["q"].dependent_tasks,
+                "status": v["q"].status, "visible": v["visible"],
+                "response": v["response"].value if v["response"] else None} for v in view],
+        })
+
+
+@app.get("/api/jobs/{jid}/inspect/{aid}")
+def api_inspect(jid: int, aid: int):
+    try:
+        d = inspector.inspect(jid, aid)
+    except KeyError:
+        raise HTTPException(404)
+    a, f = d["answer"], d["field"]
+    return JSONResponse({"field": {"key": f.field_key, "label": f.label, "source_class": f.source_class,
+                                   "binding": f.attribute_hint, "decision": f.decision_key, "cell": f.cell},
+                         "status": a.status, "value": a.value, "diagnosis": d["diagnosis"], "steps": d["steps"],
+                         "evidence": d["evidence"], "financial_candidates": d["fin"], "conflicts": d["conflicts"]})
+
+
+@app.get("/api/version")
+def api_version():
+    return {"version": VERSION, "core": CORE_VERSION, "name": BUILD_NAME}
+
+
+@app.get("/health")
+def health():
+    return {"ok": True, "provider": settings.llm_provider, "version": VERSION, "core": CORE_VERSION}

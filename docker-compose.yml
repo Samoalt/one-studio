@@ -1,0 +1,52 @@
+# ONE STUDIO — a separate system. Its own project name, database, volumes and port, so it runs alongside the
+# existing Studio (3100/3110), Forms Lab (8096, db 5433) and the QS workbook (8091) without touching any of them.
+name: one-studio
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: studio
+      POSTGRES_PASSWORD: studio
+      POSTGRES_DB: studio
+    volumes:
+      - studio_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U studio"]
+      interval: 3s
+      retries: 20
+    ports:
+      - "127.0.0.1:5434:5432"   # this machine only
+
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://studio:studio@db:5432/studio
+      STORAGE_DIR: /data/storage
+    volumes:
+      - studio_files:/data
+    ports:
+      - "127.0.0.1:3200:8096"   # http://127.0.0.1:3200
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://studio:studio@db:5432/studio
+      STORAGE_DIR: /data/storage
+    volumes:
+      - studio_files:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  studio_db:
+  studio_files:

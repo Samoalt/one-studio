@@ -1,0 +1,5 @@
+<div class="card"><h2 style="margin-top:0">Preparation workspaces</h2>
+  <table><tr><th>Workspace</th><th>Company</th><th>Tender</th><th>Stage</th><th>Status</th><th>Spend</th></tr>
+  {% for j in jobs %}<tr><td><a href="/jobs/{{j.id}}">#{{j.id}}</a></td><td>{{names.get(j.company_id)}}</td><td>{{titles.get(j.tender_id)}}</td><td>{{j.stage}}</td><td><span class="status s-{{j.status}}">{{j.status.replace('_',' ')}}</span></td><td>${{'%.2f'|format(j.spent_usd)}}</td></tr>
+  {% else %}<tr><td colspan="6" class="muted">Start one from an analysed tender's page.</td></tr>{% endfor %}</table>
+</div>

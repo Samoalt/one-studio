@@ -1,0 +1,34 @@
+# Add to the existing ONE STUDIO stack:
+#   docker compose -f docker-compose.yml -f docker-compose.boq.yml up -d --build
+# Studio keeps port 3100. The BoQ service is internal on 8091 (exposed on the host for local testing).
+services:
+  qs-boq:
+    build: ./services/qs-boq
+    container_name: onestudio-qs-boq
+    restart: unless-stopped
+    ports:
+      - "8091:8091"
+    environment:
+      JOBS_DIR: /data/boq-jobs
+      RATE_LIBRARY_DIR: /data/rate-library      # named rate books: <library_id>.xlsx|.csv|.json (or upload per request)
+      KNOWLEDGE_DIR: /data/qs-knowledge         # company thesaurus, recipes, policy + learned QS mappings (must be writable)
+      AGENT_PROVIDER: ${QS_AGENT_PROVIDER:-none}   # openai to run the built-in QS agent (see .env.example)
+      AGENT_MODEL: ${QS_AGENT_MODEL:-gpt-5.4}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_API_STYLE: ${OPENAI_API_STYLE:-responses}
+      AGENT_REASONING_EFFORT: ${AGENT_REASONING_EFFORT:-}
+      AGENT_MAX_TOKENS_PER_RUN: ${AGENT_MAX_TOKENS_PER_RUN:-2000000}
+      MARKET_AGENT_MODEL: ${MARKET_AGENT_MODEL:-}  # market-price agent (OpenAI web_search); blank = AGENT_MODEL
+      MARKET_MAX_TOKENS_PER_RUN: ${MARKET_MAX_TOKENS_PER_RUN:-1500000}
+      MARKET_COUNTRY: ${MARKET_COUNTRY:-KE}
+      MARKET_CITY: ${MARKET_CITY:-Nairobi}
+      MARKET_VERIFY_PAGES: ${MARKET_VERIFY_PAGES:-1}
+      CORS_ORIGINS: http://localhost:3100
+      BOQ_API_KEY: ${BOQ_API_KEY:-}                # if set, Studio must send x_api_key / X-API-Key
+    volumes:
+      - boq-jobs:/data/boq-jobs
+      - ./data/rate-library:/data/rate-library:ro
+      - qs-knowledge:/data/qs-knowledge
+volumes:
+  boq-jobs:
+  qs-knowledge:

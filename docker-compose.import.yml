@@ -1,0 +1,26 @@
+# One-time import of Forms Lab data. Reads the Forms Lab database and files; writes nothing to Forms Lab.
+#   docker compose -f docker-compose.yml -f docker-compose.import.yml run --rm importer
+# Forms Lab must be running (its db is reached on the host at 5433). The Forms Lab files volume is mounted read-only.
+services:
+  importer:
+    build: .
+    command: ["python", "-m", "app.importer", "--org", "${IMPORT_ORG:-PAVICON}"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://studio:studio@db:5432/studio
+      STORAGE_DIR: /data/storage
+      SOURCE_DATABASE_URL: ${SOURCE_DATABASE_URL:-postgresql+psycopg://formslab:formslab@host.docker.internal:5433/formslab}
+      SOURCE_STORAGE_DIR: /source/storage
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - studio_files:/data
+      - formslab_files:/source:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  formslab_files:
+    external: true
+    name: ${FORMSLAB_FILES_VOLUME:-forms-lab-2_formslab_files}

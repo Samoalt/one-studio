@@ -1,0 +1,153 @@
+# ONE STUDIO
+
+One application for preparing a tender: one sign-in, one customer workspace, one Company Master, one Tender Master,
+one preparation process, one compiled tender.
+
+This repository is the **separate, consolidated system**. It is built on the Forms Lab 2.6.3 knowledge core, which is
+the most tested part of what we have. It runs alongside the existing applications and changes none of them:
+
+| Application | Port | Touched by this repo |
+|---|---|---|
+| Original Studio (`alternative-studio`) | 3100 | no (its design tokens were copied, read-only) |
+| Integrated Studio (4.0.1) | 3110 | no |
+| Forms Lab | 8096 (db 5433) | no. Read once by the importer |
+| QS Workbook + Market Agent | 8091 | no. Its code is in `services/qs-boq/` for build 2 |
+| **ONE STUDIO** | **3200** (db 5434) | this repo |
+
+When ONE STUDIO has passed acceptance with real tenders, the other four can be retired. Until then, nothing is turned off.
+
+---
+
+## 1. The picture: one application with specialist engines inside it
+
+The six specialist capabilities are not six products to connect together. They are **engines that read from and
+write to one shared record**. Getting that shared record right is what makes the integration work. Bridges between
+running applications, and migrations between their databases, are what slowed us down.
+
+```
+                         ONE STUDIO  (one app · one database · one sign-in · one worker queue)
+ ┌───────────────────────────────────────────────────────────────────────────────────────────────┐
+ │  Organisation ─ Users ─ Roles                                                                 │
+ │                                                                                               │
+ │  COMPANY MASTER            TENDER MASTER                 CUSTOMER DECISIONS                    │
+ │  facts · people ·          requirements · criteria ·     what the contractor intends to offer  │
+ │  equipment · projects ·    forms · security · BoQ ·      (questionnaire / wizard)              │
+ │  finances · evidence       submission rules                                                    │
+ │        ▲                         ▲                              │                              │
+ │  Company Intelligence      Tender Intelligence                  │                              │
+ │                                                                 ▼                              │
+ │  ══════════════════════  TENDER RESPONSE MASTER  (the spine) ═════════════════════════════   │
+ │   every answer, price, attachment and declaration for THIS tender, each with its source,      │
+ │   status, validation outcome and reviewer verdict                                              │
+ │     ▲ Forms Lab engine      ▲ QS engine (+ Market Agent)     ▲ Evidence Manager                │
+ │     forms & qualification   priced BoQ → tender price        attachments, expiry, gaps         │
+ │                                                                                               │
+ │  INDEPENDENT EXAMINER — reads only the spine: accuracy · completeness · compliance · gate     │
+ │                                                                                               │
+ │  SUBMISSION STUDIO — renders only from the spine: designed PDF package, themes, TOC            │
+ │  AUTOBONDS — tender security requested from the spine's security requirement + approved price │
+ └───────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Six rules come out of this picture:
+
+1. **One spine.** The Tender Response Master holds the response. The engines contribute to it; none of them keeps
+   its own copy. The tender price on the Form of Tender is the QS engine's *approved* total, stored once and referenced
+   wherever it is needed. It is never re-typed.
+2. **Engines are modules and worker tasks, not apps.** The Company and Tender Intelligence engines, Forms Lab, the
+   Examiner and the Compositor run as code inside this app and as tasks on its one worker queue. The *Preparation
+   Orchestrator* is that queue plus the stage gates. It does not need to be a new product.
+3. **One exception: QS stays an internal HTTP service for now**, because it is a tested engine with its own job model
+   (immutable re-pricing runs, stable item ids). ONE STUDIO owns users, tenders and files and proxies to it. The
+   browser never calls it directly, and it has no login of its own. The Market Agent ships inside it.
+4. **Company Vault = Evidence Manager.** These are one component: the documents table with document types, expiry
+   and the facts each document proves. They should not be two.
+5. **The Examiner gates; the Compositor only renders.** Nothing is designed until the Examiner's gate passes or the
+   remaining issues are knowingly accepted. The Compositor never decides content.
+6. **Every number has a source.** This is the Knowledge Inspector principle, applied to prices and attachments as well
+   as form answers.
+
+**This repo replaces the 4.0.1 migration.** 4.0.1 exported Forms Lab into the old Studio's workspace format. Here,
+Forms Lab's tables *are* the core schema. Moving the data is a straight copy with ids preserved (the importer below),
+and the copy proves itself by recompiling every job and comparing the results.
+
+---
+
+## 2. The six builds
+
+| # | Build | What it delivers | Acceptance |
+|---|---|---|---|
+| **1** | **Studio shell on the core** (this release) | Organisations, users, roles, sign-in; Companies, My Tenders, preparation workspace; Forms Lab 2.6.3 core; one-time Forms Lab import | Kajiado (job 2) opens with the same answers as in Forms Lab 2.6.3; ⟳ Recompile changes nothing |
+| 2 | **QS service** | `services/qs-boq` in compose; *Price BoQ* in the tender workspace; review table; approved total → Form of Tender price (one value, referenced); Market Agent behind a flag | Kajiado BoQ priced; reprice keeps history; tender price on the form = approved QS total |
+| 3 | **Evidence Manager** | Document types, expiry, "what this proves"; per-tender attachment list from the requirements; gaps → evidence requests | Each mandatory requirement shows the attachment that satisfies it, or the gap |
+| 4 | **Submission Studio** | The Document Design and Composition Engine (themes, covers, dividers, TOC, bookmarks) rendering forms + priced BoQ + attachments; submission gate from the Examiner | One designed PDF package for Kajiado, in order, with page numbers and bookmarks |
+| 5 | **AutoBonds** | Tender security request from the spine (amount, validity, beneficiary, approved price); status back into the workspace | Sandbox request and response round-trip. *Needs: AutoBonds API docs and sandbox credentials* |
+| 6 | **Commercial pilot hardening** | Backups, audit log, invitations and password reset, usage limits per organisation, deployment off the laptop | A second contractor prepares a real tender without our help |
+
+The later agents (Technical Proposal, Tender Evaluation, Project Financial Intelligence) are added as engines on the
+same spine **after** build 6, not before.
+
+**Inputs still needed from you:** `tender-template.zip` (the Document Design engine, for build 4); AutoBonds API
+docs and sandbox (build 5); and your verdicts on the Kajiado benchmark worksheet (verified accuracy).
+
+---
+
+## 3. Run it
+
+```bash
+cp .env.example .env          # add your OpenAI key; optionally STUDIO_OWNER_* for the first owner
+docker compose up -d --build  # project "one-studio": its own containers, database and volumes
+open http://127.0.0.1:3200    # first visit: set up your organisation (if STUDIO_OWNER_* was not set)
+```
+
+Ports are bound to `127.0.0.1` only. Database: `127.0.0.1:5434`, user/password/db `studio`.
+
+### Import your Forms Lab data (once)
+
+Forms Lab must be running, because the importer reads its database on 5433. It never writes to Forms Lab.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.import.yml run --rm importer
+# options (env): IMPORT_ORG=PAVICON  FORMSLAB_FILES_VOLUME=forms-lab-2_formslab_files
+#                SOURCE_DATABASE_URL=postgresql+psycopg://formslab:formslab@host.docker.internal:5433/formslab
+```
+
+Find your Forms Lab files volume name with `docker volume ls | grep formslab`. The importer:
+- copies every Forms Lab table with ids preserved, so job 2 is still job 2 and every source reference still points
+  at the same record;
+- gives the companies and tenders to the organisation `IMPORT_ORG`;
+- copies the document files;
+- **recompiles every job and compares each field's status, value and sources** with Forms Lab. It prints
+  `job 2: N fields, recompile changed 0` and exits non-zero if anything differs.
+
+It needs a ONE STUDIO with no companies or tenders yet. Run it straight after setup. Users are not copied: you sign
+up and add your team under **Organisation**.
+
+### Tests
+
+```bash
+LLM_PROVIDER=mock pytest -q                                             # SQLite
+DATABASE_URL=postgresql+psycopg://…/studio_test LLM_PROVIDER=mock pytest -q   # Postgres
+cd services/qs-boq && pytest -q                                         # QS engine (44 tests)
+```
+
+---
+
+## 4. What build 1 contains
+
+- **Sign-in** (`app/auth.py`): scrypt password hashes; an HMAC-signed session cookie (`STUDIO_SECRET_KEY`, or a
+  secret generated once in the storage volume); a one-time setup page, or an owner bootstrapped from `.env`.
+- **Organisation boundary**: one middleware checks which organisation owns any company, tender, job, fact or task in
+  the URL. Every route under those paths is covered, including future ones. Records of another organisation return
+  404, the same answer as a missing record, so their existence is not revealed. Lists show only your organisation's
+  records. A job can only pair a company and tender from the same organisation.
+- **Roles**: owner, admin and member can change data; viewers can only read. Owners and admins add members.
+- **Studio shell**: sidebar (Overview, My Tenders, Companies, Organisation) on the AutoBonds Studio design tokens
+  (`app/static/design/`). The preparation workspace is the Forms Lab job page, unchanged in behaviour.
+- **Core fix found by the import check**: ⟳ Recompile turned fields that are never asked of the customer (guarantor or
+  bank particulars, post-award items, BoQ lines, procuring-entity use) from *out of scope* back to *awaiting
+  decision*, because that rule only ran during question generation. Recompile now applies it too. This is the
+  Forms Lab 2.6.3 core plus that one fix.
+- **Version**: ONE STUDIO `1.0.0`, core `2.6.3` (`/api/version`). Run snapshots are stamped `1.0.0+core2.6.3`.
+
+The history of the knowledge core (Forms Lab 2.0 → 2.6.3) is in `docs/FORMS_LAB_CORE_HISTORY.md`.

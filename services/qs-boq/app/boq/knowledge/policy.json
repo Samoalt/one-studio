@@ -1,0 +1,39 @@
+{
+ "_doc": "Company pricing policy. These are DEFAULTS - set them to your own practice. Every line priced from policy is flagged 'Policy' in the output so the QS sees it.",
+ "region": "Central",
+ "rates_include_vat": true,
+ "match_threshold": 80,
+ "closest_floor": 50,
+ "profit_and_attendance_pct": 5.0,
+ "allowance_items_pct_of_section": 0.5,
+ "preliminaries": {
+  "_doc": "Preliminaries priced as a % of the measured works (excluding PC/provisional sums), split across the priceable clauses by weight. Informational clauses (parties, location, definitions...) are 'Included'.",
+  "total_pct_of_measured_works": 6.0,
+  "priceable": {
+   "insurance|all risk|indemnit|liabilit": 3,
+   "site office|engineer.?s office|offices? for|accommodation": 3,
+   "water for|temporary water": 1,
+   "electric|lighting and power|power for": 1,
+   "telephone|communication|internet": 0.5,
+   "security|watchm|guard": 2,
+   "hoarding|fencing|temporary fence": 1.5,
+   "signboard|sign board|notice board": 0.5,
+   "setting out|survey": 1,
+   "clean|clearing away|rubbish|debris": 1,
+   "temporary road|access road|haul": 1,
+   "scaffold|plant|tools": 2,
+   "supervision|site staff|site agent|foreman": 3,
+   "programme|progress report|photograph": 0.5,
+   "health|safety|first aid|ppe|covid|hiv": 1,
+   "sanitation|latrine|toilet": 0.5,
+   "testing|samples|test cubes": 1
+  }
+ },
+ "market_prices": {
+  "_doc": "How online/market prices from the sourcing module become bill rates. Set by the company: defaults are placeholders.",
+  "vat_pct": 16.0,
+  "supply_only_uplift_pct": 0.0,
+  "_uplift_doc": "Added to a supply-only price to get a supply-and-fix bill rate (fixing labour, accessories, transport, margin). 0 = not set: the line says so.",
+  "max_age_days": 90
+ }
+}

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}Workspace{% endblock %} · ONE STUDIO</title>
+<link rel="stylesheet" href="/static/design/tokens.css">
+<link rel="stylesheet" href="/static/style.css">
+{% if refresh %}<meta http-equiv="refresh" content="4">{% endif %}
+<script src="/static/app.js"></script>
+</head><body>
+{% if me and me.email %}
+<div class="shell">
+<aside class="side">
+  <a href="/" class="logo">ONE <b>STUDIO</b></a>
+  <div class="org">{{ me.org }}</div>
+  {% set p = request.url.path %}
+  <nav>
+    <a href="/" class="{{ 'on' if p == '/' }}">Overview</a>
+    <a href="/tenders" class="{{ 'on' if p.startswith('/tenders') or p.startswith('/jobs') }}">My Tenders</a>
+    <a href="/companies" class="{{ 'on' if p.startswith('/companies') }}">Companies</a>
+    <a href="/organisation" class="{{ 'on' if p.startswith('/organisation') }}">Organisation</a>
+  </nav>
+  <div class="later"><div class="lab">Coming in later builds</div>
+    <span>QS &amp; pricing</span><span>Evidence Manager</span><span>Submission Studio</span><span>AutoBonds security</span></div>
+  <div class="me"><div>{{ me.name }}</div><div class="small muted">{{ me.email }} · {{ me.role }}</div><a href="/logout" class="small">Sign out</a></div>
+</aside>
+<div class="content">
+<header class="top"><span class="sub">{{ build_name }}</span><span style="flex:1"></span>
+{% if provider == 'mock' %}<span class="pill">MOCK MODEL</span>{% endif %}<span class="pill" title="Running build">build {{ version }}</span></header>
+<main>{% block body %}{% endblock %}</main>
+</div></div>
+{% else %}
+<main class="bare">{% block bare %}{% endblock %}</main>
+{% endif %}
+</body></html>

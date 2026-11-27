@@ -1,0 +1,212 @@
+{
+ "_doc": "Build-up recipes for composite items. When an item's unit and description fit 'when', its rate is built from components priced from the rate library. 'qty' is a formula over the parameters captured by 'params' (regex groups, numbers) plus built-ins: coats, area_m2, thick_m. Add recipes without code changes.",
+ "recipes": [
+  {
+   "id": "plaster_by_thickness",
+   "name": "Plaster / render priced from the rate book by thickness (strips by girth)",
+   "when": {
+    "unit": [
+     "m2",
+     "m"
+    ],
+    "pattern": "(\\d+)\\s*mm[^.;]{0,40}?(coat|thick)[^.;]{0,60}?(plaster|render)|(plaster|render)[^.;]{0,40}?(\\d+)\\s*mm\\s*thick"
+   },
+   "components": [
+    {
+     "query": "{thick}mm thick cement sand plaster render",
+     "unit": "m2",
+     "qty": "per_m",
+     "work": [
+      "plaster",
+      "screed"
+     ],
+     "note": "plaster at the bill thickness"
+    },
+    {
+     "query": "expanded metal wire gauze strip",
+     "unit": "m",
+     "qty": "0.3*per_m",
+     "optional": true,
+     "if": "wire gauze|anti-crack|expanded metal",
+     "note": "allowance at wall/frame intersections"
+    }
+   ]
+  },
+  {
+   "id": "paint_n_coats",
+   "name": "Painting system: skim / undercoat / n finishing coats from per-coat rates (strips by girth)",
+   "when": {
+    "unit": [
+     "m2",
+     "m"
+    ],
+    "pattern": "(paint|emulsion|gloss|enamel|primer)"
+   },
+   "components": [
+    {
+     "query": "skim coat cement based",
+     "unit": "m2",
+     "qty": "per_m",
+     "optional": true,
+     "if": "\\bskim",
+     "work": [
+      "skim",
+      "plaster"
+     ],
+     "note": "skim coat"
+    },
+    {
+     "query": "emulsion undercoat water based",
+     "unit": "m2",
+     "qty": "per_m",
+     "optional": true,
+     "if": "undercoat.*emulsion|emulsion.*undercoat",
+     "work": [
+      "paint",
+      "emulsion",
+      "undercoat"
+     ],
+     "note": "undercoat"
+    },
+    {
+     "query": "universal undercoat oil based",
+     "unit": "m2",
+     "qty": "per_m",
+     "optional": true,
+     "if": "undercoat(?!.*emulsion)",
+     "work": [
+      "paint",
+      "undercoat"
+     ],
+     "note": "undercoat"
+    },
+    {
+     "query": "internal vinyl emulsion paint matt",
+     "unit": "m2",
+     "qty": "finish_coats*per_m",
+     "optional": true,
+     "if": "emulsion",
+     "work": [
+      "paint",
+      "emulsion"
+     ],
+     "note": "finishing coats (rate book: per coat)"
+    },
+    {
+     "query": "super gloss paint",
+     "unit": "m2",
+     "qty": "finish_coats*per_m",
+     "optional": true,
+     "if": "gloss|enamel|oil paint",
+     "work": [
+      "paint",
+      "gloss"
+     ],
+     "note": "finishing coats (rate book: per coat)"
+    },
+    {
+     "query": "{leadin} {item} primer",
+     "unit": "m2",
+     "qty": "per_m",
+     "optional": true,
+     "if": "primer|alkali|prime",
+     "work": [
+      "primer"
+     ],
+     "note": "primer"
+    }
+   ]
+  },
+  {
+   "id": "window_by_area",
+   "name": "Window priced per number from a per-m2 rate (overall size W x H)",
+   "when": {
+    "unit": [
+     "nr"
+    ],
+    "pattern": "window.*?(\\d{3,4})\\s*(?:mm)?\\s*x\\s*(\\d{3,4})"
+   },
+   "params": {
+    "w": 1,
+    "h": 2
+   },
+   "components": [
+    {
+     "query": "{leadin} window",
+     "unit": "m2",
+     "qty": "w*h/1e6",
+     "note": "overall window area",
+     "work": [
+      "window"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "door_by_area",
+   "name": "Door priced per number from a per-m2 rate (overall size W x H)",
+   "when": {
+    "unit": [
+     "nr"
+    ],
+    "pattern": "door.*?(\\d{3,4})\\s*(?:mm)?\\s*x\\s*(\\d{3,4})"
+   },
+   "params": {
+    "w": 1,
+    "h": 2
+   },
+   "components": [
+    {
+     "query": "{leadin} door and frame",
+     "unit": "m2",
+     "qty": "w*h/1e6",
+     "note": "overall door area",
+     "work": [
+      "door"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "screed_to_receive_tiles",
+   "name": "Screed bed to receive finishes",
+   "when": {
+    "unit": [
+     "m2"
+    ],
+    "pattern": "screed.*(receive|to take|ready for)"
+   },
+   "params": {},
+   "components": [
+    {
+     "query": "{thick}mm thick screed",
+     "unit": "m2",
+     "qty": "1",
+     "note": "screed only - the tiles are a separate bill item",
+     "work": [
+      "screed",
+      "plaster"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "steel_member_by_mass",
+   "name": "Steel section per metre priced from the per-kg steel rate (mass per metre from the section size)",
+   "when": {
+    "unit": [
+     "m"
+    ],
+    "pattern": "(chs|rhs|shs|angle|hollow section|tube|channel|flat bar|handrail)"
+   },
+   "components": [
+    {
+     "query": "structural steel hollow sections",
+     "unit": "kg",
+     "qty": "steel_kg_per_m",
+     "note": "mass per metre from section"
+    }
+   ]
+  }
+ ]
+}

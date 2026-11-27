@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block title %}Organisation{% endblock %}
+{% block body %}
+<h1>{{ me.org }}</h1><p class="muted">People who can work in this organisation's companies and tenders.</p>
+<div class="card"><table><tr><th>Name</th><th>E-mail</th><th>Role</th></tr>
+{% for m, u in members %}<tr><td>{{ u.name }}</td><td>{{ u.email }}</td><td><span class="pill">{{ m.role }}</span></td></tr>{% endfor %}</table></div>
+{% if me.role in ('owner','admin') %}
+<div class="card"><h2 style="margin-top:0">Add a member</h2>
+<form method="post" action="/organisation/members" class="grid">
+<label>Name<input type="text" name="name"></label><label>E-mail<input type="email" name="email" required></label>
+<label>Role<select name="role">{% for r in roles if r != 'owner' or me.role == 'owner' %}<option {{ 'selected' if r == 'member' }}>{{ r }}</option>{% endfor %}</select></label>
+<label>Temporary password<input type="password" name="password" minlength="10" required></label>
+<div><button>Add member</button></div></form>
+<p class="small muted">Viewers can read everything in the organisation but cannot change it.</p></div>
+{% endif %}
+{% endblock %}

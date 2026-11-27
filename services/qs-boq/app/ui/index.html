@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QS workbook · ONE STUDIO</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand"><span class="mark"></span>ONE STUDIO <span class="dim">· QS workbook</span></div>
+    <div class="top-right">
+      <select id="jobPick" aria-label="Open a priced BoQ"></select>
+      <button class="btn secondary" id="newBtn">New BoQ</button>
+      <span id="keyState" class="keystate"></span>
+    </div>
+  </header>
+
+  <section id="empty" class="empty" hidden>
+    <h1>Price a tender BoQ</h1>
+    <p>Give it the tender PDF and your QS rate book. The engine prices what it can, the QS agent works the rest, and the market agent finds supplier prices for products the rate book doesn't cover.</p>
+    <form id="newForm" class="newform">
+      <label>Tender PDF (with the Bills of Quantities)<input type="file" name="tender_pdf" accept=".pdf" required></label>
+      <label>QS rate book (.xlsx / .csv)<input type="file" name="rate_library" accept=".xlsx,.xlsm,.csv,.json"></label>
+      <label id="libIdWrap" hidden>…or a saved rate book<select name="library_id"><option value="">—</option></select></label>
+      <label>Company price list / supplier quotes (optional)<input type="file" name="company_rates" accept=".xlsx,.csv,.json"></label>
+      <label>Rate-book region column (optional)<input type="text" name="region" placeholder="e.g. S. Rift for Kajiado"></label>
+      <div class="formrow"><button class="btn primary" type="submit">Price the BoQ</button><span id="newMsg" class="dim"></span></div>
+    </form>
+  </section>
+
+  <main id="work" hidden>
+    <section class="head">
+      <div class="title">
+        <div class="crumb mono" id="crumb"></div>
+        <h1 id="tTitle"></h1>
+      </div>
+      <div class="stats" id="stats"></div>
+    </section>
+
+    <section class="agents">
+      <div class="agent" id="qsAgent">
+        <div class="agent-h"><span class="dot teal"></span><strong>QS agent</strong><span class="dim" id="qsSub">prices open lines from the rate book</span></div>
+        <div class="agent-b">
+          <span id="qsState" class="agent-state"></span>
+          <div class="agent-actions">
+            <label class="dim small">Lines <input id="qsLines" type="number" min="1" max="400" value="40" class="numin"></label>
+            <button class="btn on-dark" id="qsRun">Run QS agent</button>
+            <button class="btn ghost-dark" id="qsApply" hidden></button>
+          </div>
+        </div>
+        <div class="bar"><i id="qsBar"></i></div>
+      </div>
+      <div class="agent" id="mkAgent">
+        <div class="agent-h"><span class="dot violet"></span><strong>Market agent</strong><span class="dim">searches supplier prices online (Kenya)</span></div>
+        <div class="agent-b">
+          <span id="mkState" class="agent-state"></span>
+          <div class="agent-actions">
+            <label class="dim small" title="Added to supply-only prices for fixing labour, accessories, transport and margin">Fixing uplift <input id="mkUp" type="number" min="0" max="100" step="1" class="numin">%</label>
+            <label class="dim small"><input id="mkNone" type="checkbox"> also lines with no rate</label>
+            <button class="btn on-dark" id="mkRun">Search market prices</button>
+          </div>
+        </div>
+        <div class="bar"><i id="mkBar"></i></div>
+      </div>
+    </section>
+
+    <section class="toolbar">
+      <div class="segs" id="filters"></div>
+      <div class="tools">
+        <input id="q" type="search" placeholder="Find item or description" class="search">
+        <button class="btn secondary" id="acceptHigh">Accept agent ≥ 0.85</button>
+        <a class="btn secondary" id="xlsx">Export .xlsx</a>
+        <a class="btn secondary" id="pdf" target="_blank">Priced PDF</a>
+        <button class="btn primary" id="save" disabled>Save changes</button>
+      </div>
+    </section>
+
+    <div class="split">
+      <div class="sheetwrap">
+        <div class="fx"><span class="cell mono" id="fxRef">—</span><span class="mono dim fxl">fx</span><span class="mono fxv" id="fxVal"></span></div>
+        <div class="scroller" id="scroller">
+          <table class="sheet" id="sheet">
+            <colgroup><col style="width:44px"><col style="width:60px"><col><col style="width:54px"><col style="width:86px"><col style="width:138px"><col style="width:112px"><col style="width:112px"><col style="width:130px"><col style="width:150px"></colgroup>
+            <thead><tr><th class="rn"></th><th>Item</th><th>Description</th><th>Unit</th><th class="r">Qty</th><th class="r">Rate book</th><th class="r">Market rate</th><th class="r act">Our rate</th><th class="r">Amount (KES)</th><th>Source</th></tr></thead>
+            <tbody id="rows"></tbody>
+            <tfoot><tr><td></td><td></td><td id="footLabel"></td><td></td><td></td><td></td><td></td><td></td><td class="r mono" id="footSum"></td><td></td></tr></tfoot>
+          </table>
+        </div>
+        <nav class="billtabs" id="billtabs"></nav>
+        <p class="hint">Type in <b>Our rate</b> (or paste a column from Excel), Enter moves down. Edits are yellow until you save; saving re-prices the bill and remembers your rates for the same wording on future tenders. Rate book and market rate are filled by the agents.</p>
+      </div>
+      <aside class="panel" id="panel"></aside>
+    </div>
+  </main>
+  <div id="toast" class="toast" hidden></div>
+  <div id="busy" class="busy" hidden><div><span class="spin"></span><span id="busyMsg">Working…</span></div></div>
+</div>
+<script src="/ui/app.js"></script>
+</body>
+</html>

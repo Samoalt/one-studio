@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% block title %}Sign in{% endblock %}
+{% block bare %}
+<div class="auth card"><div class="logo big-logo">ONE <b>STUDIO</b></div>
+<h1>Sign in</h1>
+{% if error %}<div class="warn">That e-mail and password do not match.</div>{% endif %}
+<form method="post" action="/login"><input type="hidden" name="next" value="{{ next }}">
+<label>E-mail<input type="email" name="email" required autofocus></label>
+<label>Password<input type="password" name="password" required></label>
+<button style="width:100%;margin-top:8px">Sign in</button></form></div>
+{% endblock %}

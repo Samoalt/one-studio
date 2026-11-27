@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Overview</h1>
+<p class="muted">Register a company once, analyse a tender once, then prepare the tender in its workspace.</p>
+<div class="grid kpis">
+  <a class="card kpi" href="/tenders"><div class="lab">Tenders</div><div class="big">{{ tenders|length }}</div></a>
+  <a class="card kpi" href="/tenders"><div class="lab">In preparation</div><div class="big">{{ jobs|length }}</div></a>
+  <a class="card kpi" href="/companies"><div class="lab">Companies</div><div class="big">{{ companies|length }}</div></a>
+</div>
+{% include "_jobs.html" %}
+{% endblock %}

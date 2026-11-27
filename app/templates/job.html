@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% set refresh = busy %}
+{% block title %}Job #{{job.id}}{% endblock %}
+{% macro question(v) %}{% set q = v.q %}
+<div class="q {% if not v.visible %}hidden{% endif %}" id="q{{q.id}}" {% if q.condition %}data-cond='{{ q.condition|tojson_attr }}' data-server-visible="{{ '1' if v.visible else '0' }}"{% endif %}>
+  <div class="qt">{{q.text}} {% if v.response %}<span class="status s-confirmed">answered</span>{% endif %}
+    <span class="small muted" style="font-weight:400">· {{ 'explicit authorisation' if q.decision_authority=='explicit_authorisation' else 'confirm' }}{% if v.deps %} · fills {{v.deps}} field{{'s' if v.deps!=1}}{% endif %}</span></div>
+  {% if q.help_text %}<p class="help">{{q.help_text}}</p>{% endif %}
+  {% if q.suggested is not none and not v.response %}<div class="suggest">{% set sl = (q.options|selectattr('value','equalto',q.suggested)|map(attribute='label')|first) if q.options else none %}Suggested: <b>{{ sl or (q.suggested if q.suggested is string else q.suggested|join(', ')) }}</b>{% if q.suggestion_reason %} — {{q.suggestion_reason}}{% endif %}</div>{% endif %}
+  {% set name = 'q_' ~ q.id %}{% set cur = v.current %}
+  {% if q.answer_type in ('selection',) %}<div class="opts">{% for o in q.options %}<label><input type="radio" name="{{name}}" value="{{o.value}}" data-key="{{q.question_key}}" {% if cur==o.value %}checked{% endif %}> {{o.label}}</label>{% endfor %}</div>
+  {% elif q.answer_type == 'multi_selection' %}<div class="opts">{% for o in q.options %}<label><input type="checkbox" name="{{name}}" value="{{o.value}}" data-key="{{q.question_key}}" {% if cur and o.value in cur %}checked{% endif %}> {{o.label}}</label>{% endfor %}</div>
+  {% elif q.answer_type == 'person' %}
+    <select name="{{name}}" data-key="{{q.question_key}}" data-other="o{{q.id}}"><option value="">— choose —</option>
+      {% for o in q.options %}<option value="{{o.value}}" {% if cur==o.value %}selected{% endif %}>{{o.label}}</option>{% endfor %}
+      <option value="__other__">Someone not in the profile…</option></select>
+    <input type="text" id="o{{q.id}}" class="hidden" name="{{name}}_other" placeholder="Full name" style="margin-top:6px">
+  {% elif q.answer_type == 'narrative' %}<textarea name="{{name}}" data-key="{{q.question_key}}">{{cur or ''}}</textarea>
+  {% else %}<input type="text" name="{{name}}" data-key="{{q.question_key}}" value="{{cur or ''}}">{% endif %}
+  {% if q.promotable %}<label class="small muted"><input type="checkbox" name="promote_{{q.id}}"> Also save to my company profile</label>{% endif %}
+</div>{% endmacro %}
+{% block body %}
+<p class="small"><a href="/">← Workspace</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a> · <a href="/companies/{{company.id}}">{{company.name}}</a></p>
+<h1>Tender preparation · {{company.name}}</h1>
+{% if current_master > job.company_master_version %}<div class="warn">New company evidence is available (Company Master v{{current_master}}; this job uses v{{job.company_master_version}}).
+<form method="post" action="/jobs/{{job.id}}/refresh_company" style="display:inline"><button class="secondary">Use new evidence and re-check missing fields</button></form></div>{% endif %}
+<p class="muted">{{tender.title}} {% if tender.reference %}· {{tender.reference}}{% endif %} · Company Master v{{job.company_master_version}} snapshot{% if job.mandate %} · Mandate: <b>{{mandates.get(job.mandate, job.mandate)}}</b>{% endif %}</p>
+
+<div class="stages">
+  <div class="stage {{'on' if job.stage=='A' else 'done'}}"><b>A · Initial instructions</b><div class="small">Mandate and foundational decisions</div></div>
+  <div class="stage {{'on' if job.stage=='B' else ('done' if job.stage=='C' else '')}}"><b>B · Questionnaire</b><div class="small">Only what Studio cannot establish</div></div>
+  <div class="stage {{'on' if job.stage=='C' else ''}}"><b>C · Final review</b><div class="small">Exceptions, approvals, signatures</div></div>
+</div>
+
+{% if job.status == 'blocked_budget' %}<div class="warn"><b>Spending limit reached.</b> AI tasks are paused at ${{'%.2f'|format(job.spent_usd)}}.
+<form method="post" action="/jobs/{{job.id}}/limit" class="row" style="margin-top:6px"><input type="number" step="0.5" name="limit" value="{{'%.2f'|format(job.spend_limit_usd*1.5)}}" style="width:120px"><button>Raise limit and resume</button></form></div>
+{% elif warn %}<div class="warn">Past {{ (100*0.8)|int }}% of the spending limit: advanced reasoning now runs on the lightweight model.</div>{% endif %}
+{% for t in tasks if t.status in ('running','pending') %}<div class="warn" style="background:#eef4fb;border-color:#c7d7ee;color:#1d3f6e">Working: {{t.kind.replace('_',' ')}} — {{t.progress or 'queued'}}</div>{% endfor %}
+{% for t in tasks if t.status == 'failed' %}<div class="err"><b>{{t.kind}} failed.</b> {{t.error[:500]}}<form method="post" action="/tasks/{{t.id}}/retry"><button class="secondary">Retry</button></form></div>{% endfor %}
+
+{% set cv = rd.coverage %}
+<div class="grid" style="grid-template-columns:repeat(5,1fr)">
+  <div class="card kpi"><div class="lab">Form coverage</div><div class="big">{{cv.form_coverage.pct}}%</div><div class="small muted">{{cv.form_coverage.generated}} forms and instances · {{cv.form_coverage.with_content}} at least half prepared</div></div>
+  <div class="card kpi"><div class="lab">Preparation (attributes)</div><div class="big">{{cv.preparation.pct}}%</div><div class="bar"><i style="width:{{cv.preparation.pct}}%"></i></div><div class="small muted">{{cv.preparation.prepared}} of {{cv.preparation.applicable}} · fields {{rd.completeness}}%</div></div>
+  <div class="card kpi"><div class="lab">Evidence coverage</div><div class="big">{{cv.evidence_coverage.pct}}%</div><div class="small muted">prepared attributes with evidence</div></div>
+  <div class="card kpi"><div class="lab">Decision readiness</div><div class="big">{{cv.decision_readiness.pct}}%</div><div class="small muted">{{cv.decision_readiness.resolved}} of {{cv.decision_readiness.decisions}} · {{cv.decision_readiness.proposals_pending}} proposals pending</div></div>
+  <div class="card kpi"><div class="lab">Verified accuracy</div><div class="big">{{ '%.0f%%'|format(cv.verified_accuracy.pct) if cv.verified_accuracy.pct is not none else '—' }}</div><div class="small muted">{{cv.verified_accuracy.correct}} of {{cv.verified_accuracy.reviewed}} reviewed</div></div>
+</div>
+<div class="grid" style="grid-template-columns:repeat(3,1fr)">
+  <div class="card kpi"><div class="lab">Submission eligibility</div><div class="big" style="color:{{'var(--ok)' if rd.eligible else 'var(--bad)'}}">{{'Eligible' if rd.eligible else 'Not yet'}}</div><div class="small muted">{{rd.blockers|length}} blocking item{{'s' if rd.blockers|length!=1}}</div></div>
+  <div class="card kpi" style="display:none"></div>
+  <div class="card kpi"><div class="lab">Questions asked</div><div class="big">{{rd.questions}}</div><div class="small muted">covering {{rd.decision_fields}} decision fields · {{rd.proposed}} answer{{'s' if rd.proposed!=1}} proposed by Studio</div></div>
+  <div class="card kpi"><div class="lab">AI spend</div><div class="big">${{'%.2f'|format(job.spent_usd)}}</div><div class="small muted">limit ${{'%.2f'|format(job.spend_limit_usd)}}</div></div>
+</div>
+
+<div class="tabs">
+  <a href="?tab=prepare" class="{{'on' if tab=='prepare'}}">Prepare</a>
+  <a href="?tab=register" class="{{'on' if tab=='register'}}">Field coverage register</a>
+  <a href="?tab=blockers" class="{{'on' if tab=='blockers'}}">Blocking items ({{rd.blockers|length}})</a>
+  <a href="?tab=accuracy" class="{{'on' if tab=='accuracy'}}">Accuracy{% if rd.accuracy.accuracy is not none %} ({{rd.accuracy.accuracy}}%){% endif %}</a>
+  <a href="?tab=inspector" class="{{'on' if tab=='inspector'}}">Knowledge Inspector</a>
+  <a href="?tab=acceptance" class="{{'on' if tab=='acceptance'}}">Acceptance gates</a>
+  <a href="?tab=scorecard" class="{{'on' if tab=='scorecard'}}">Scorecard</a>
+  <a href="?tab=runs" class="{{'on' if tab=='runs'}}">Runs</a>
+  <a href="?tab=usage" class="{{'on' if tab=='usage'}}">Usage and tasks</a>
+  <span style="flex:1"></span>
+  {% if job.stage != 'A' and not busy %}<form method="post" action="/jobs/{{job.id}}/recompile" style="margin:0"><button class="link small" title="Same knowledge and decisions, no AI calls: identical answers unless rules changed">⟳ Recompile</button></form>
+  <form method="post" action="/jobs/{{job.id}}/rerun" style="margin:0"><button class="link small" title="Searches for new evidence, re-runs AI resolution and the latest rules; your answers and edits are kept">↻ Refresh intelligence</button></form>{% endif %}
+  <a href="/jobs/{{job.id}}/forms.docx">⬇ Clean forms</a><a href="/jobs/{{job.id}}/forms-review.docx">⬇ Review copy</a><a href="/jobs/{{job.id}}/register.xlsx">⬇ Register</a>
+</div>
+
+{% if tab == 'prepare' %}
+{% if proposals and job.stage != 'A' %}<div class="card" style="border-color:#c9dcd6;background:#f5faf8">
+<h2 style="margin-top:0">Studio has prepared your response</h2>
+<p class="small muted">Studio reviewed your company records against the tender's requirements and filled the forms with these proposals. They print in the draft and are marked <b>proposed</b> in the review copy until you confirm them. Declarations, prices and other commercial offers are never proposed — you answer those below.</p>
+<table>{% for v in proposals %}{% set q = v.q %}<tr><td style="width:32%"><b>{{q.text}}</b></td>
+<td>{% set sl = (q.options|selectattr('value','equalto',q.suggested)|map(attribute='label')|first) if q.options and q.suggested is string else none %}{{ sl or (q.suggested if q.suggested is string else q.suggested|join('; ')) }}
+<div class="small muted">{{q.suggestion_reason or ''}}</div>{% if q.help_text %}<details class="small"><summary>why</summary><pre style="white-space:pre-wrap;margin:4px 0">{{q.help_text}}</pre></details>{% endif %}</td>
+<td style="width:14%"><form method="post" action="/jobs/{{job.id}}/confirm_proposals" style="margin:0"><input type="hidden" name="key" value="{{q.question_key}}"><button class="secondary small" {% if busy %}disabled{% endif %}>Confirm</button></form><a class="small" href="#q{{q.id}}">change</a></td></tr>{% endfor %}</table>
+<form method="post" action="/jobs/{{job.id}}/confirm_proposals" style="margin-top:8px"><button {% if busy %}disabled{% endif %}>Confirm all {{proposals|length}} proposals</button></form>
+</div>{% endif %}
+{% if requests %}<div class="card" style="border-color:#e8d9b5;background:#fdf9ef">
+<h2 style="margin-top:0">Documents that would complete this tender</h2>
+<p class="small muted">Studio searched the Company Master and your uploaded documents first. Each document below resolves several items at once and joins your company profile, so the next tender starts with it. Upload on the <a href="/companies/{{company.id}}">company page</a>, then use "Use new evidence".</p>
+<table>{% for r in requests %}<tr><td style="width:36%"><b>{{r.document}}</b><div class="small muted">{{r.covers}}</div></td>
+<td class="small">Resolves {{r.count}} item{{'s' if r.count!=1}} in {{r.forms|join(', ')}}<details><summary>which</summary>{% for x in r.resolves[:30] %}<div>{{x}}</div>{% endfor %}{% if r.resolves|length > 30 %}<div>…</div>{% endif %}</details></td></tr>{% endfor %}</table></div>{% endif %}
+<form method="post" action="/jobs/{{job.id}}/answers">
+{% set shown = namespace(n=0) %}
+{% for (stage, group), items in groups.items() %}
+  {% if stage == job.stage or (job.stage == 'C' and stage == 'B') or (stage=='A' and job.stage!='A') %}
+  {% set shown.n = shown.n + 1 %}
+  <div class="card">{% if stage=='A' and job.stage!='A' %}<details><summary><b>Stage A · {{group}}</b> <span class="small muted">answered</span></summary>{% else %}<h2 style="margin-top:0">{{group}}</h2>{% endif %}
+  {% for v in items %}{{ question(v) }}{% endfor %}
+  {% if stage=='A' and job.stage!='A' %}</details>{% endif %}</div>
+  {% endif %}
+{% endfor %}
+{% if job.stage == 'B' and not busy %}<p class="muted small">Studio prepared everything it could. These answers complete the remaining fields; only affected fields are re-run.</p>{% endif %}
+{% if busy %}<p class="muted">Studio is preparing — this page refreshes automatically.</p>{% else %}
+<button>{{ 'Start preparation' if job.stage=='A' else 'Save answers and update tender' }}</button>{% endif %}
+</form>
+{% if routed %}<div class="card" style="margin-top:16px"><h2 style="margin-top:0">Handled outside the forms</h2>
+<table>{% for fm in routed %}<tr><td><b>{{fm.code}}</b> — {{fm.title}}</td><td class="small muted">pp {{fm.page_start}}–{{fm.page_end}}</td><td class="small">{% if fm.routed_to=='evidence' %}Attach from your documents{% elif fm.routed_to=='qs' %}Priced by the QS service{% else %}Tender security workflow (AutoBonds){% endif %}</td></tr>{% endfor %}</table></div>{% endif %}
+{% if job.stage == 'C' %}<div class="card" style="margin-top:16px"><h2 style="margin-top:0">Your tender is prepared</h2><p>Resolve the blocking items, approve proposed answers in the register, obtain tender security and sign. Download the unsigned draft forms when ready.</p></div>{% endif %}
+
+{% elif tab == 'register' %}
+<div class="row small" style="margin-bottom:8px">Filter:
+ <a href="?tab=register">all</a>{% for k in ['populated','proposed','approved','missing_evidence','conflicting_evidence','failed_validation','awaiting_decision','reserved_for_signature','out_of_scope','not_applicable'] %} · <a href="?tab=register&status={{k}}">{{k.replace('_',' ')}} ({{rd.counts.get(k,0)}})</a>{% endfor %}</div>
+<div class="card" style="padding:0"><table>
+<tr><th style="width:9%">Form</th><th style="width:26%">Field</th><th style="width:9%">Source</th><th>Answer</th><th style="width:13%">Status</th></tr>
+{% for a, f, fm in rows %}<tr id="a{{a.id}}"><td class="small"><b>{{fm.code}}</b><div class="muted">p{{f.page or fm.page_start}}</div></td>
+<td>{{f.label}}<div class="tag">{{f.field_key}}</div></td><td><span class="pill">{{f.source_class}}</span></td>
+<td>{% if a.value is string %}{{a.value}}{% elif a.value %}<table class="small">{% for r in a.value %}<tr>{% for k,val in r.items() %}<td><span class="muted">{{k}}:</span> {{val}}</td>{% endfor %}</tr>{% endfor %}</table>{% endif %}
+  {% if a.reason %}<div class="small muted">{{a.reason}}</div>{% endif %}
+  {% if a.source_refs %}<div class="tag">{{a.source_refs|join(', ')}}{% if a.derivation %} · {{a.derivation}}{% endif %}</div>{% endif %}
+  {% if f.field_type != 'table' and a.status not in ('not_applicable','out_of_scope','reserved_for_signature') %}
+  <details class="small"><summary>edit</summary><form method="post" action="/jobs/{{job.id}}/answers/{{a.id}}/edit" class="row"><input type="text" name="value" value="{{a.value if a.value is string else ''}}" style="flex:1"><button class="secondary">Save</button></form></details>{% endif %}</td>
+<td><span class="status s-{{a.status}}">{{a.status.replace('_',' ')}}</span>{% if a.stale %} <span class="status s-pending">updating</span>{% endif %}
+  <div><a class="small" href="/jobs/{{job.id}}/inspect/{{a.id}}">inspect</a></div>
+  {% if a.status in ('populated','proposed') %}<form method="post" action="/jobs/{{job.id}}/answers/{{a.id}}/approve"><button class="link small">approve</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">No fields prepared yet — complete Stage A.</td></tr>{% endfor %}
+</table></div>
+
+{% elif tab == 'accuracy' %}
+<div class="card"><h2 style="margin-top:0">Validated accuracy</h2>
+<p class="small muted">A filled field is not a correct field. Download the register, mark the last column <b>correct</b> or <b>incorrect</b> for each prepared answer, and upload it here. A form passes when every prepared answer has been reviewed and none is incorrect. ★ marks the 2.2 benchmark forms.</p>
+<p class="small"><a href="/jobs/{{job.id}}/benchmark.xlsx">⬇ Benchmark accuracy worksheet</a> — the seven benchmark forms with each answer's evidence excerpt, source page and automated check (Level 1 structure, Level 2 evidence). Mark the verdict column for what the checks cannot settle and upload it back; confirmed answers become the permanent regression baseline (a later run that changes them is flagged).</p>
+<form method="post" action="/jobs/{{job.id}}/verdicts" enctype="multipart/form-data" class="row"><input type="file" name="file" accept=".xlsx"><button class="secondary">Upload reviewed worksheet or register</button></form>
+<table style="margin-top:12px"><tr><th>Form</th><th>Prepared answers</th><th>Correct</th><th>Incorrect</th><th>Rejected by Examiner</th><th>Accuracy</th><th>Result</th></tr>
+{% for d in rd.accuracy.forms %}<tr><td>{% if d.benchmark %}★ {% endif %}<b>{{d.code}}</b> <span class="small muted">{{d.title[:60]}}</span></td><td>{{d.answers}}</td><td>{{d.correct}}</td><td>{{d.incorrect}}</td><td>{{d.rejected}}</td><td>{{ '%.1f%%'|format(d.accuracy) if d.accuracy is not none else '—' }}</td>
+<td>{% if d.passed %}<span class="status s-completed">passed</span>{% elif d.correct + d.incorrect %}<span class="status s-failed">{{ 'failed' if d.incorrect else 'in review' }}</span>{% else %}<span class="status s-pending">not reviewed</span>{% endif %}</td></tr>{% endfor %}
+</table></div>
+{% elif tab == 'acceptance' %}
+<div class="card"><h2 style="margin-top:0">Engineering acceptance — benchmark forms</h2>
+<p class="small muted">Gate 1 <b>Schema</b>: is the form definition a complete, correct representation of the tender's own form? Gate 2 <b>Answers</b>: are the answers correct and supported (use the Accuracy tab for field-level verdicts)? Gate 3 <b>Layout</b>: is the clean copy faithful, readable and usable? A form passes when all three pass.</p>
+<table><tr><th>Form</th><th>Template</th><th>Schema</th><th>Answers</th><th>Layout</th></tr>
+{% for g in gates %}<tr><td><b>{{g.family}}</b>{% if g.pages %}<div class="small muted">pp {{g.pages}}</div>{% endif %}</td>
+<td class="small">{% if g.template %}<span class="status s-completed">applied</span>{% else %}<span class="status s-failed">not located</span>{% endif %}<div class="muted">{{g.schema_note or ''}}</div>{% if g.accuracy and g.accuracy.accuracy is not none %}<div class="muted">reviewed accuracy {{g.accuracy.accuracy}}%</div>{% endif %}</td>
+{% for gate in ['schema','answers','layout'] %}<td>{% if g[gate] %}<span class="status s-{{ 'completed' if g[gate].status=='passed' else 'failed' }}">{{g[gate].status}}</span><div class="small muted">{{g[gate].note or ''}}</div>{% endif %}
+<form method="post" action="/jobs/{{job.id}}/gates" class="row small" style="gap:4px;margin-top:4px"><input type="hidden" name="family" value="{{g.family}}"><input type="hidden" name="gate" value="{{gate}}">
+<input type="text" name="note" placeholder="note" style="width:90px;padding:3px 5px"><button class="link small" name="status" value="passed">pass</button><button class="link small" name="status" value="failed">fail</button></form></td>{% endfor %}</tr>{% endfor %}
+</table>
+<p class="small muted">{{ gates|selectattr('schema')|list|length }} of {{gates|length}} schema gates marked · a form is accepted only when schema, answers and layout all pass.</p></div>
+{% elif tab == 'inspector' %}
+<div class="card"><h2 style="margin-top:0">Knowledge Inspector — where every field stands</h2>
+<p class="small muted">Each field's resolution history is recorded on every run, including failed attempts. Open a field to see its binding, every attempt, the evidence and the candidate facts.</p>
+<div class="row small" style="gap:8px;flex-wrap:wrap">{% for label, n, code in insp.counts %}<span class="pill">{{label}}: <b>{{n}}</b></span>{% endfor %}</div>
+{% if fin_notes %}<h3>Financial Examiner</h3><ul class="small">{% for n in fin_notes %}<li>{{n}}</li>{% endfor %}</ul>{% endif %}
+{% if insp.conflicts %}<h3>Financial conflicts on file</h3><table><tr><th>Year</th><th>Metric</th><th>Candidate figures</th></tr>
+{% for c in insp.conflicts %}<tr><td>{{c.year}}</td><td>{{c.metric.replace('_',' ')}}</td><td class="small">{% for v in c.candidates %}{{'{:,.2f}'.format(v[0])}} <span class="muted">({{v[2]}}, fact {{v[1]}})</span>{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>{% endfor %}</table>{% endif %}
+<h3>Fields that are not resolved</h3>
+<table><tr><th style="width:10%">Form</th><th>Field</th><th style="width:16%">Status</th><th style="width:22%">Where it stopped</th><th></th></tr>
+{% for it in insp['items'] %}<tr><td class="small"><b>{{it.form}}</b></td><td>{{it.label}}<div class="small muted">{{it.reason}}</div></td><td><span class="status s-{{it.status}}">{{it.status.replace('_',' ')}}</span></td><td class="small">{{it.origin}}</td><td><a class="small" href="/jobs/{{job.id}}/inspect/{{it.id}}">inspect</a></td></tr>
+{% else %}<tr><td colspan="5" class="muted">Every field is resolved, not applicable, or reserved for signature.</td></tr>{% endfor %}</table></div>
+{% elif tab == 'runs' %}
+<div class="card"><h2 style="margin-top:0">Run comparison</h2>
+<p class="small muted">Every preparation run is recorded. Comparing the last two: answers added, retained, changed, withdrawn and still unresolved. A change to an answer you verified as correct is flagged.</p>
+{% if runs.rows %}<p>From run #{{runs['from'][0]}} ({{runs['from'][1]}}, build {{runs['from'][2]}}) to run #{{runs['to'][0]}} ({{runs['to'][1]}}, build {{runs['to'][2]}})</p>
+<div class="row small" style="gap:8px;flex-wrap:wrap">{% for k, v in runs.summary|dictsort %}<span class="pill">{{k}}: <b>{{v}}</b></span>{% endfor %}</div>
+<p><a href="/jobs/{{job.id}}/comparison.xlsx">⬇ Comparison report</a></p>
+<table><tr><th>Field</th><th>Change</th><th>Before</th><th>After</th></tr>
+{% for r in runs.rows if r.change not in ('retained','not applicable','unresolved') %}<tr><td class="small">{{r.label}}<div class="tag">{{r.field}}</div></td><td><span class="pill">{{r.change}}</span></td><td class="small">{{r.before_status}} {{r.before}}</td><td class="small">{{r.after_status}} {{r.after}}</td></tr>{% else %}<tr><td colspan="4" class="muted">No added, changed or withdrawn answers.</td></tr>{% endfor %}</table>
+{% else %}<p class="muted">At least two runs are needed — re-run preparation.</p>{% endif %}
+<h3>Runs</h3><table>{% for r in runs.runs %}<tr><td>#{{r[0]}}</td><td>{{r[1]}}</td><td>build {{r[2]}}</td><td class="small muted">{{r[3]}}</td></tr>{% endfor %}</table></div>
+{% elif tab == 'scorecard' %}
+<div class="card"><h2 style="margin-top:0">Engineering scorecard</h2>
+<p class="small muted">Acceptance targets, measured on this workspace.</p>
+<table><tr><th>Metric</th><th>Target</th><th>This job</th><th></th><th>Detail</th></tr>
+{% for m in score %}<tr><td>{{m.metric}}</td><td class="small">{{m.target}}</td><td><b>{{m.value}}</b></td><td>{% if m.ok is none %}<span class="muted">—</span>{% elif m.ok %}<span class="status s-completed">met</span>{% else %}<span class="status s-failed">not met</span>{% endif %}</td><td class="small muted">{{m.detail or ''}}</td></tr>{% endfor %}</table></div>
+{% elif tab == 'blockers' %}
+<div class="card"><h2 style="margin-top:0">What stands between this draft and submission</h2>
+<ol>{% for b in rd.blockers %}<li>{{b}}</li>{% else %}<li>Nothing — eligible to submit once signed copies are produced.</li>{% endfor %}</ol></div>
+
+{% else %}
+<div class="card"><h2 style="margin-top:0">Model usage</h2><table><tr><th>Prompt</th><th>Model</th><th>Calls</th><th>Input tokens</th><th>Output tokens</th><th>Cost</th></tr>
+{% for u in usage %}<tr><td class="tag">{{u[0]}}</td><td class="small">{{u[1]}}</td><td>{{u[2]}}</td><td>{{'{:,}'.format(u[3] or 0)}}</td><td>{{'{:,}'.format(u[4] or 0)}}</td><td>${{'%.3f'|format(u[5] or 0)}}</td></tr>{% else %}<tr><td colspan="6" class="muted">No model calls for this job yet.</td></tr>{% endfor %}</table>
+<form method="post" action="/jobs/{{job.id}}/limit" class="row" style="margin-top:10px"><span class="small muted">Spending limit (USD)</span><input type="number" step="0.5" name="limit" value="{{job.spend_limit_usd}}" style="width:110px"><button class="secondary">Update</button></form></div>
+<div class="card"><h2 style="margin-top:0">Tasks</h2><table>{% for t in tasks %}<tr><td>#{{t.id}} {{t.kind}}</td><td><span class="status s-{{t.status}}">{{t.status}}</span></td><td class="small">{{t.progress or ''}}</td><td class="small muted">attempts {{t.attempts}}</td></tr>{% endfor %}</table></div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Inspect {{field.field_key}}{% endblock %}
+{% block body %}
+<p class="small"><a href="/jobs/{{job.id}}?tab=inspector">← Knowledge Inspector</a> · <a href="/jobs/{{job.id}}?tab=register#a{{answer.id}}">register</a></p>
+<h1>{{form.code}} — {{field.label}}</h1>
+<p><span class="status s-{{answer.status}}">{{answer.status.replace('_',' ')}}</span> <span class="pill">{{diagnosis.label}}</span>{% if diagnosis.provenance %} <span class="pill">origin: {{diagnosis.provenance}}</span>{% endif %}</p>
+<div class="grid">
+<div class="card"><h2 style="margin-top:0">Field contract</h2><table>
+<tr><td class="muted">Field</td><td class="tag">{{field.field_key}}{% if field.cell %} · cell {{field.cell}}{% endif %}</td></tr>
+<tr><td class="muted">Type</td><td>{{field.field_type}}</td></tr>
+<tr><td class="muted">Answer source</td><td><span class="pill">{{field.source_class}}</span></td></tr>
+<tr><td class="muted">Binding</td><td class="tag">{{field.attribute_hint or '—'}}</td></tr>
+<tr><td class="muted">Decision</td><td class="tag">{{field.decision_key or '—'}}</td></tr>
+<tr><td class="muted">Form</td><td>{{form.title}} · pp {{form.page_start}}–{{form.page_end}}{% if form.template_family %} · <span class="pill">template {{form.template_family}}</span>{% endif %}</td></tr>
+</table></div>
+<div class="card"><h2 style="margin-top:0">Final answer</h2>
+{% if answer.value is string %}<p><b>{{answer.value}}</b></p>{% elif answer.value %}<table class="small">{% for r in answer.value %}<tr>{% for k,v in r.items() %}<td><span class="muted">{{k}}:</span> {{v}}</td>{% endfor %}</tr>{% endfor %}</table>{% else %}<p class="muted">No answer.</p>{% endif %}
+{% if answer.derivation %}<p class="small">{{answer.derivation}}</p>{% endif %}
+{% if answer.reason %}<p class="small muted">{{answer.reason}}</p>{% endif %}
+{% if answer.customer_edited %}<p class="small">Edited by the customer — never overwritten by a re-run.</p>{% endif %}</div>
+</div>
+
+<div class="card"><h2 style="margin-top:0">Resolution history</h2>
+<table><tr><th style="width:4%">#</th><th style="width:24%">Step</th><th style="width:14%">Outcome</th><th>Detail</th></tr>
+{% for t in steps %}<tr><td class="muted">{{loop.index}}</td><td>{{t.label}}</td><td>{% if t.status %}<span class="status s-{{t.status}}">{{t.status.replace('_',' ')}}</span>{% endif %}</td>
+<td class="small">{% if t.value %}<b>{{t.value}}</b> {% endif %}{{t.derivation or ''}} {% if t.reason %}<span class="muted">{{t.reason}}</span>{% endif %} {% if t.note %}<i>{{t.note}}</i>{% endif %}
+{% if t.refs %}<div class="tag">{{t.refs|join(', ')}}</div>{% endif %}
+{% if t.rejected %}<div class="muted">Set aside: {{t.rejected.status}} — {{t.rejected.reason or ''}}</div>{% endif %}
+{% if t.previous %}<div class="muted">Previously: {{t.previous.status}} — {{t.previous.value}}</div>{% endif %}
+{% if t.candidates %}<div class="muted">{{t.candidates|length}} candidate figure(s) — see below</div>{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">No history yet — re-run preparation to record it (fields prepared before 2.4 have none).</td></tr>{% endfor %}</table></div>
+
+{% if fin %}<div class="card"><h2 style="margin-top:0">Financial candidates</h2>
+<table><tr><th>Year</th><th>Metric</th><th>Value</th><th>Source</th><th>Status</th></tr>
+{% for c in fin %}<tr><td>{{c.year}}</td><td>{{c.metric.replace('_',' ')}}</td><td>{{c.value}}</td><td class="small">{{c.source}} · fact {{c.fact}}</td><td><span class="pill">{{c.status}}</span></td></tr>{% endfor %}</table>
+<p class="small muted">Reported revenue can be proposed as a proxy for construction turnover; it is never shown as verified construction turnover. Conflicting figures are never chosen silently.</p></div>{% endif %}
+
+<div class="card"><h2 style="margin-top:0">Evidence behind the answer</h2>
+<table><tr><th style="width:18%">Kind</th><th style="width:22%">Record</th><th>Value</th><th style="width:28%">Excerpt</th></tr>
+{% for e in evidence %}<tr><td class="small">{{e.kind}}</td><td class="small">{{e.entity}}{% if e.attribute %} · {{e.attribute}}{% endif %}</td><td>{{e.value}}</td><td class="small muted">{% if e.excerpt %}“{{e.excerpt}}”{% endif %}{% if e.page %} p{{e.page}}{% endif %} {% if e.verified %}<span class="pill">verified</span>{% endif %}
+{% if e.used_by %}<div>Reached {{e.used_by|length}} field(s): {{ e.used_by[:8]|join(', ') }}{% if e.used_by|length > 8 %} …{% endif %}</div>{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">No evidence cited.</td></tr>{% endfor %}</table></div>
+
+{% if related %}<div class="card"><h2 style="margin-top:0">Related facts in the Company Master</h2>
+<p class="small muted">Facts sharing words with this field — check whether the information was extracted under another name.</p>
+<table><tr><th>Record</th><th>Attribute</th><th>Value</th><th>Page</th></tr>
+{% for x in related %}<tr><td class="small">{{x.entity}}</td><td class="tag">{{x.attribute}}</td><td>{{x.value}}</td><td class="small muted">{{x.page or ''}}</td></tr>{% endfor %}</table></div>{% endif %}
+{% endblock %}

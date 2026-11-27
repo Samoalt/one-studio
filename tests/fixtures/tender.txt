@@ -1,0 +1,90 @@
+Kajiado Modern Market — Invitation to Tender
+Tender Reference: KJD/CG/T/017/2026
+Tender Title: Construction of Kajiado Modern Market
+Procuring Entity: County Government of Kajiado
+Closing Date: 15/12/2026
+Bid Validity Days: 120 days
+Tender Security Amount: KES 2,000,000
+Tender Security Validity Days: 150 days
+Site Visit Required: Yes, mandatory site visit on 01/12/2026
+Joint Ventures Allowed: Yes
+Mandatory Requirements: Certificate of incorporation; Valid tax compliance certificate; NCA 3 or higher
+Key Personnel Requirements: Project Manager: degree and 10 years; Site Engineer: degree and 5 years; Safety Officer: safety certification
+Equipment Requirements: Excavator: 2; Concrete mixer: 2; Tipper truck: 4
+Financial Years Required: 3SECTION III EVALUATION AND QUALIFICATION CRITERIA
+Mandatory requirements checklist
+REF ELI-1.1: Tenderer Information Form
+ATTACH TAXCERT: Certified copy of valid tax compliance certificateSECTION IV TENDERING FORMS
+FORM ELI-1.1: Tenderer Information Form
+The Tenderer shall fill in this Form in accordance with the instructions indicated. No alterations to its format shall be permitted.
+[tender:tender_reference] Tender No. ________
+[company:company.legal_name] Tenderer legal name ________
+[company:company.registration_number] Registration number ________
+[company:company.bankers] Name of bankers ________
+[decision:bidder_structure] In case of JV, legal name of each member ________
+[decision:authorised_representative] Name of authorised representative ________
+[decision:custom:site_office] Location of site office in Kajiado ________
+[decision:custom:fin] Financial Data — Total assets Year 1 ________
+[decision:authorised_representative] Address of authorised representative ________
+[decision:authorised_representative] Telephone of authorised representative ________
+[decision:authorised_representative] E-mail of authorised representative ________
+[authorisation:signature] Signature ________
+REPEAT: Completed works of similar nature | {company:project.*} | Project | Client | ValueFORM CI-1: Conflict of Interest Declaration
+We, the undersigned, declare that we have no conflict of interest in this procurement and that we are not debarred from participating in public procurement. Name of tenderer, signature below.
+[decision:conflict_of_interest] We have no conflict of interest ________
+[decision:debarment] We are not debarred ________
+[decision:custom:site_office] Location of site office in Kajiado ________
+[authorisation:capacity] In the capacity of ________
+[authorisation:signature] Signature ________FORM KP-1: Proposed Key Personnel Schedule
+List the key personnel proposed for this contract. Tenderer name and signature required.
+TABLE: Key personnel | Position | Name | Years of experience
+ROW: Project Manager | {decision:key_personnel:project_manager} | {decision:key_personnel:project_manager}
+ROW: Site Engineer | {decision:key_personnel:site_engineer} | {decision:key_personnel:site_engineer}
+[derived:validity] Tender validity expiry date ________
+[decision:custom:guarantor] Guarantor: [Insert name of bank] ________FORM JV-1: Joint Venture Agreement Form
+Name of tenderer signature
+[decision:jv_partner] Name of JV partner ________BANK FORM TS-1: Form of Tender Security Demand Bank Guarantee
+Beneficiary name, guarantor signature and seal of the bank.FORM TSD: Tender-Securing Declaration
+We declare that we will be suspended if we withdraw our tender. Name of tenderer, signature.
+[authorisation:signature] Signature ________FORM FOT: Form of Tender
+To be printed on the tenderer's letterhead.
+We offer to execute the works for the sum stated below.
+[decision:tender_price] Amount in figures ________
+[decision:tender_price] Amount in words ________
+[decision:tender_price] Foreign currency - figures ________
+[decision:lots] Total price of each lot ________
+[tender:date] Date:​ ________
+[derived:page] Page ________
+[authorisation:signature] Signature of tenderer ________FORM CBQ: Confidential Business Questionnaire COND=jv
+You are requested to give the particulars indicated in Part 1 and either Part 2(a), 2(b) or 2(c), whichever applies to your type of business. Tenderer name and signature.
+[company:company.legal_name] Business name ________
+Part 2(a) - Sole Proprietor
+[company:person.name] Name in full ________
+[company:person.age] Age ________
+Part 2(c) - Registered Company
+[company:company.registration_number] Registration number ________FORM TEBQ: Tenderer's Eligibility - Confidential Business Questionnaire
+Tenderer name and signature
+[company:company.legal_name] Business name ________FORM QF: Qualification Form
+Qualification subject, requirement and document to be completed by tenderer. For procuring entity use; tenderer signature not required.FORM CV-2: Curriculum vitae of proposed staff
+Tenderer name and signature
+[decision:key_personnel:project_manager] Name ________
+[decision:key_personnel:project_manager] Position [title of position from Form PER-1] ________
+[decision:key_personnel:project_manager] Date of birth ________FORM CON-2: Historical Contract Non-Performance, Pending Litigation and Litigation History
+Tenderer name and signature
+[decision:litigation] No pending litigation in accordance with Section III ________
+[decision:litigation] Pending litigation in accordance with Section III ________FORM FS-1: Financial Situation and Performance
+Tenderer name and signature
+[company:financial_period.turnover] Total revenue Year 1 ________
+[company:financial_period.turnover] Total revenue Year 4 ________FORM EQU: Equipment
+FOREIGN TENDERERS 40% RULE
+Local content table for foreign tenderers
+[decision:custom:local_content] Description of local work item ________Schedule of equipment proposed for the works; tenderer signature
+[decision:equipment_commitment] Equipment items committed to the works ________FORM ELI-1.1: Tenderer Information Form (copy in appendix)
+Name of tenderer and signature details
+[company:company.legal_name] Tenderer legal name ________SECTION V BILLS OF QUANTITIES
+Mechanical installation BoQ: item, description, unit, qty, rate, amount
+Equipment Requirements: Fire extinguisher 9 litres: 1
+FORM BOQ-1: Mechanical installation BoQ totals signatureSECTION X CONTRACT FORMS
+CONTRACT FORM FORMNO.1: Notification of Intention to Award
+Name of successful tenderer, signature of the procuring entityCONTRACT FORM FORMNO.5: Performance Security Demand Bank Guarantee
+Guarantor name, signature, seal

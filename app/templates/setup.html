@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block title %}Set up{% endblock %}
+{% block bare %}
+<div class="auth card"><div class="logo big-logo">ONE <b>STUDIO</b></div>
+<h1>Set up your workspace</h1><p class="muted small">This page is shown once, while no user exists. You become the organisation's owner.</p>
+<form method="post" action="/setup">
+<label>Organisation<input type="text" name="org" required placeholder="e.g. PAVICON Construction"></label>
+<label>Your name<input type="text" name="name" required></label>
+<label>E-mail<input type="email" name="email" required></label>
+<label>Password (at least 10 characters)<input type="password" name="password" minlength="10" required></label>
+<button style="width:100%;margin-top:8px">Create workspace</button></form></div>
+{% endblock %}

@@ -1,0 +1,17 @@
+Legal Name: Pavicon Construction Limited
+Registration Number: PVT-2012-001234
+Incorporation Date: 14/03/2012
+KRA PIN: P051234567X
+Physical Address: Mombasa Road, Nairobi
+Email: info@pavicon.example
+NCA Category: NCA 2
+PERSON: Jane Wanjiku | role=Managing Director | qualification=BSc Civil Engineering | years_experience=18 | telephone=+254 722 000111 | email=jane@pavicon.example
+PERSON: Peter Otieno | role=Project Manager | qualification=BSc Civil Engineering, PMP | years_experience=12
+PERSON: Amina Hassan | role=Site Engineer | qualification=BEng Civil | years_experience=8
+PERSON: John Kamau | role=Quantity Surveyor | qualification=BSc QS, IQSK registered | years_experience=7
+EQUIPMENT: Excavator | quantity=5 | ownership=owned
+EQUIPMENT: Concrete mixer | quantity=3 | ownership=owned
+EQUIPMENT: Tipper truck | quantity=3 | ownership=owned
+PROJECT: Kitui Market | client=County Government of Kitui | contract_value=KES 180,000,000 | completion_year=2022
+FINANCIAL: FY2024 | turnover=KES 420,000,000 | net_profit=KES 31,000,000
+Bankers (narrative): KCB Bank, Moi Avenue branch

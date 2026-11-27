@@ -1,0 +1,25 @@
+Legal Name: PAVICON (K) LIMITED
+Incorporation Date: 14/03/2011
+Physical Address: Off Usiu Road, Nyati Drive, Nairobi
+Postal Address: P.O. Box 2365-01000 Thika
+Telephone: +254 110 000 086
+Email: info@pavicon.co.ke
+Country Of Registration: Kenya
+Issued Shares: 1000
+PERSON: Joel Kanyi Kimani | role=Director | nationality=Kenyan | shares=600 | telephone=+254 721 344 498 | email=joel@pavicon.co.ke
+PERSON: Josephine Njeri Ngugi | role=Director | nationality=Kenyan | shares=400
+PERSON: Alexander Kimani Kanyi | role=Project Manager | qualification=BSc Civil Engineering | years_experience=15 | email=kimani.kanyi@gmail.com
+PERSON: Grace Wambui | role=Site Agent | qualification=BSc Civil Engineering | years_experience=11
+PROJECT: Kiambu Road Apartments | project_manager=Alexander Kimani Kanyi | client=Meera Construction Company | contract_value=KES 2,303,872,945.70 | completion_year=2022 | role=Prime Contractor
+PROJECT: Krishna Valley Lavington | client=Deche Construction Company Limited | contract_value=KES 1,104,500,000 | completion_year=2022 | role=Prime Contractor
+PROJECT: Dennis Pritt Road Apartments | client=Eastman Properties Limited | contract_value=KES 1,291,810,345.65 | completion_year=2021 | role=Prime Contractor
+PROJECT: Thika Classroom Block | client=Kiambu County | contract_value=KES 12,000,000 | completion_year=2019
+FINANCIAL: FY2024 | turnover=KES 337,338,776 | total_assets=KES 500,000,000 | total_liabilities=KES 200,000,000 | current_assets=KES 300,000,000 | current_liabilities=KES 120,000,000 | profit_before_tax=KES 40,000,000
+FINANCIAL: FY2023 | turnover=KES 319,752,469 | total_assets=KES 450,000,000 | total_liabilities=KES 190,000,000
+FINANCIAL: FY2022 | turnover=KES 84,477,954
+FINANCIAL: FY2021 | turnover=KES 70,000,000
+EQUIPMENT: Excavator CAT 320 | quantity=1 | manufacturer=Caterpillar | model=320D | year_of_manufacture=2019 | ownership=Owned
+Statement of financial position — Current assets 2023 (narrative): KES 250,000,000
+Statement of financial position — Current liabilities 2023 (narrative): KES 100,000,000
+Branch office
+Building: Hughes Building

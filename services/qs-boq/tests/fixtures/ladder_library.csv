@@ -1,0 +1,10 @@
+Code,Section,Description,Unit,Rate
+PL12,Finishes,Cement and sand (1:4) plaster 12mm thick,SM,200
+PL24,Finishes,Cement and sand (1:4) plaster 24mm thick,SM,410
+PT1,Paint Works,Vinyl emulsion paint (one coat) to plastered surfaces,SM,170
+WN1,Windows,Steel casement window complete with glazing and ironmongery,SM,6870
+ST1,Structural Steel,Structural steel hollow sections (CHS / RHS / SHS) fabricated and fixed,KG,310
+CC15,Concrete,Plain insitu concrete class 15 (1:3:6),CM,9800
+CC25,Concrete,Reinforced insitu concrete class 25 (1:1.5:3),CM,18400
+PE25,Plumbing,25mm PPR elbow,NO,40
+PE32,Plumbing,32mm PPR elbow,NO,60

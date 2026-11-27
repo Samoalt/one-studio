@@ -1,0 +1,1690 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "ONE STUDIO QS BoQ Service",
+  "description": "Tender BoQ reading and pricing. See README.md and INTEGRATION.md.",
+  "version": "1.1.0"
+ },
+ "paths": {
+  "/health": {
+   "get": {
+    "summary": "Health",
+    "operationId": "health_health_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/extract": {
+   "post": {
+    "summary": "Boq Extract",
+    "description": "Read the Bills of Quantities only: bills, items, units, quantities, PC/provisional sums. No pricing.",
+    "operationId": "boq_extract_v1_boq_extract_post",
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_boq_extract_v1_boq_extract_post"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/price": {
+   "post": {
+    "summary": "Boq Price",
+    "description": "Price a tender's BoQ. Returns a job id, the summary and links to the priced files.",
+    "operationId": "boq_price_v1_boq_price_post",
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_boq_price_v1_boq_price_post"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}": {
+   "get": {
+    "summary": "Boq Get",
+    "description": "Full report: every line with status, rate, amount, basis, components and alternatives.",
+    "operationId": "boq_get_v1_boq__job__get",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/items": {
+   "get": {
+    "summary": "Boq Items",
+    "description": "The QS work queue (filter by status).",
+    "operationId": "boq_items_v1_boq__job__items_get",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Comma list, e.g. closest,none,market",
+       "title": "Status"
+      },
+      "description": "Comma list, e.g. closest,none,market"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/reprice": {
+   "post": {
+    "summary": "Boq Reprice",
+    "description": "QS rates / rate-book choices from Studio. Keeps earlier overrides on the job, re-prices, and (by default)\nlearns the new decisions so the same wording is priced the same way on future tenders.",
+    "operationId": "boq_reprice_v1_boq__job__reprice_post",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_boq_reprice_v1_boq__job__reprice_post"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/files/{name}": {
+   "get": {
+    "summary": "Boq File",
+    "operationId": "boq_file_v1_boq__job__files__name__get",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Name"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/sourcing": {
+   "get": {
+    "summary": "Boq Sourcing",
+    "description": "Lines the sourcing module should look up, with a clean search hint and the spec attributes the price must\nrespect. The search module returns prices to POST /v1/boq/{job}/market-prices.",
+    "operationId": "boq_sourcing_v1_boq__job__sourcing_get",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "description": "Which lines need a market price",
+       "default": "none,closest",
+       "title": "Status"
+      },
+      "description": "Which lines need a market price"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/market-prices": {
+   "post": {
+    "summary": "Boq Market Prices",
+    "description": "Prices found by the sourcing module. Each becomes a 'market' line (flagged for the QS to confirm), with its\nsources in the basis. Firm lines are not overwritten unless force=true. Market prices are never learned.",
+    "operationId": "boq_market_prices_v1_boq__job__market_prices_post",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "x-api-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Sent as the X-API-Key header (JSON endpoint)",
+       "title": "X-Api-Key"
+      },
+      "description": "Sent as the X-API-Key header (JSON endpoint)"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "examples": [
+         {
+          "prices": [
+           {
+            "item_id": "I0457",
+            "price": 2150,
+            "unit": "nr",
+            "vat": "incl",
+            "price_basis": "supply",
+            "confidence": 0.8,
+            "sources": [
+             {
+              "supplier": "Example Electricals",
+              "url": "https://example.co.ke/p/123",
+              "price": 2150,
+              "as_of": "2026-11-20"
+             }
+            ]
+           }
+          ],
+          "force": false
+         }
+        ],
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/qs/knowledge/{name}": {
+   "get": {
+    "summary": "Qs Get",
+    "description": "The effective knowledge (shipped defaults + company layer).",
+    "operationId": "qs_get_v1_qs_knowledge__name__get",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Name"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "summary": "Qs Put",
+    "description": "Company additions: synonyms {groups, phrases}, recipes {recipes}, policy {key: value}. Shipped defaults stay.",
+    "operationId": "qs_put_v1_qs_knowledge__name__put",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Name"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_qs_put_v1_qs_knowledge__name__put"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/qs/mappings/{library_key}": {
+   "get": {
+    "summary": "Qs Mappings",
+    "operationId": "qs_mappings_v1_qs_mappings__library_key__get",
+    "parameters": [
+     {
+      "name": "library_key",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Library Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "Qs Add Mapping",
+    "description": "Teach a mapping directly: this bill wording (lead-in > item) = this rate-book item or rate.",
+    "operationId": "qs_add_mapping_v1_qs_mappings__library_key__post",
+    "parameters": [
+     {
+      "name": "library_key",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Library Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_qs_add_mapping_v1_qs_mappings__library_key__post"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/agent/tools": {
+   "get": {
+    "summary": "Agent Tools",
+    "description": "Tool definitions (JSON schema) for an external agent - e.g. Studio's assistant - to drive the QS tools.",
+    "operationId": "agent_tools_v1_agent_tools_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/agent/tools/{name}": {
+   "post": {
+    "summary": "Agent Tool Call",
+    "description": "Run one QS tool on a priced job. Rates are always computed by the service, never accepted from the caller.",
+    "operationId": "agent_tool_call_v1_boq__job__agent_tools__name__post",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Name"
+      }
+     },
+     {
+      "name": "x-api-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "default": {},
+        "title": "Args"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/agent/run": {
+   "post": {
+    "summary": "Agent Run",
+    "description": "Start the built-in agent on the job's open lines (background). Needs AGENT_PROVIDER + key on the server.",
+    "operationId": "agent_run_v1_boq__job__agent_run_post",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "x-api-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "examples": [
+         {
+          "max_lines": 40,
+          "statuses": "none,closest",
+          "provider": "openai",
+          "model": "gpt-4.1"
+         }
+        ],
+        "default": {},
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/agent": {
+   "get": {
+    "summary": "Agent State",
+    "description": "Run status, proposals, questions for the QS, and lines routed to sourcing / provisional sums.",
+    "operationId": "agent_state_v1_boq__job__agent_get",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/agent/apply": {
+   "post": {
+    "summary": "Agent Apply",
+    "description": "Put the agent's proposals on the bill as 'Agent proposal - confirm' lines (own colour, own total row).\nNothing is learned. body: {\"item_ids\": [...]} or {} for all proposals.",
+    "operationId": "agent_apply_v1_boq__job__agent_apply_post",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "x-api-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "default": {},
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/agent/accept": {
+   "post": {
+    "summary": "Agent Accept",
+    "description": "The QS accepts agent lines. They become QS decisions (status 'user') and are learned for future tenders:\na single like-for-like rate-book item is remembered as that code, a build-up as its computed rate and recipe.",
+    "operationId": "agent_accept_v1_boq__job__agent_accept_post",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "x-api-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/agent/reject": {
+   "post": {
+    "summary": "Agent Reject",
+    "description": "Reject proposals (kept in rejected.json with the reason, so the agent does not propose them again).",
+    "operationId": "agent_reject_v1_boq__job__agent_reject_post",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "x-api-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/agent/answer": {
+   "post": {
+    "summary": "Agent Answer",
+    "description": "The QS answers one of the agent's questions. The answer is kept on the job and given to the agent when it\nworks the line again (POST /agent/run with {\"item_ids\": [...]}).",
+    "operationId": "agent_answer_v1_boq__job__agent_answer_post",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "x-api-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/market/run": {
+   "post": {
+    "summary": "Market Run",
+    "description": "Search the web for supplier prices: the lines the QS agent routed to sourcing, plus item_ids, plus any lines\nin `statuses` (e.g. \"none\"). Runs in the background; poll GET /market.",
+    "operationId": "market_run_v1_boq__job__market_run_post",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "x-api-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "examples": [
+         {
+          "max_lines": 20
+         }
+        ],
+        "default": {},
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/market": {
+   "get": {
+    "summary": "Market State",
+    "operationId": "market_state_v1_boq__job__market_get",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/market/accept": {
+   "post": {
+    "summary": "Market Accept",
+    "description": "The QS picks a market price for a line: a candidate index, \"suggested\" (the median), or {\"price\": n} for their own\nquote. It goes on the bill as a 'market' line (VAT and the fixing uplift from policy). Returns the new job.",
+    "operationId": "market_accept_v1_boq__job__market_accept_post",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     },
+     {
+      "name": "x-api-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "examples": [
+         {
+          "item_id": "I0654",
+          "candidate": 0
+         }
+        ],
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/qs/market-policy": {
+   "post": {
+    "summary": "Market Policy",
+    "description": "How supply prices become bill rates: the fixing uplift (labour, accessories, transport, margin) added to a\nsupply-only market price, and VAT. Saved in the company policy. With \"job\", re-prices that job's market lines.",
+    "operationId": "market_policy_v1_qs_market_policy_post",
+    "parameters": [
+     {
+      "name": "x-api-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "examples": [
+         {
+          "supply_only_uplift_pct": 15
+         }
+        ],
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/jobs": {
+   "get": {
+    "summary": "Jobs List",
+    "description": "Priced BoQs on this machine, newest first; only the latest version of each line of edits.",
+    "operationId": "jobs_list_v1_jobs_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/boq/{job}/sheet": {
+   "get": {
+    "summary": "Boq Sheet",
+    "description": "Everything the spreadsheet screen needs, in one call.",
+    "operationId": "boq_sheet_v1_boq__job__sheet_get",
+    "parameters": [
+     {
+      "name": "job",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/config": {
+   "get": {
+    "summary": "Config",
+    "description": "What is configured on this machine (never the keys themselves).",
+    "operationId": "config_v1_config_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "Body_boq_extract_v1_boq_extract_post": {
+    "properties": {
+     "tender_pdf": {
+      "type": "string",
+      "contentMediaType": "application/octet-stream",
+      "title": "Tender Pdf"
+     },
+     "x_api_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "X Api Key"
+     }
+    },
+    "type": "object",
+    "required": [
+     "tender_pdf"
+    ],
+    "title": "Body_boq_extract_v1_boq_extract_post"
+   },
+   "Body_boq_price_v1_boq_price_post": {
+    "properties": {
+     "tender_pdf": {
+      "type": "string",
+      "contentMediaType": "application/octet-stream",
+      "title": "Tender Pdf"
+     },
+     "rate_library": {
+      "anyOf": [
+       {
+        "type": "string",
+        "contentMediaType": "application/octet-stream"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rate Library"
+     },
+     "library_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Library Id"
+     },
+     "company_rates": {
+      "anyOf": [
+       {
+        "type": "string",
+        "contentMediaType": "application/octet-stream"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Company Rates",
+      "description": "Company price list / supplier quotes (.xlsx/.csv/.json); checked before the rate book"
+     },
+     "rate_overrides": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rate Overrides",
+      "description": "JSON {item_id: rate} or {item_id: {\"code\": \"R0041\", \"factor\": 1}}"
+     },
+     "region": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Region",
+      "description": "Rate-book region column, e.g. \"S. Rift\" for Kajiado"
+     },
+     "policy": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Policy",
+      "description": "JSON policy overrides for this run (see knowledge/policy.json)"
+     },
+     "remember": {
+      "type": "boolean",
+      "title": "Remember",
+      "description": "Save the QS decisions in rate_overrides as learned mappings",
+      "default": false
+     },
+     "x_api_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "X Api Key"
+     }
+    },
+    "type": "object",
+    "required": [
+     "tender_pdf"
+    ],
+    "title": "Body_boq_price_v1_boq_price_post"
+   },
+   "Body_boq_reprice_v1_boq__job__reprice_post": {
+    "properties": {
+     "rate_overrides": {
+      "type": "string",
+      "title": "Rate Overrides"
+     },
+     "remember": {
+      "type": "boolean",
+      "title": "Remember",
+      "default": true
+     },
+     "full": {
+      "type": "boolean",
+      "title": "Full",
+      "description": "Run the whole engine again (slower; renders PDFs, applies learned mappings)",
+      "default": false
+     },
+     "x_api_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "X Api Key"
+     }
+    },
+    "type": "object",
+    "required": [
+     "rate_overrides"
+    ],
+    "title": "Body_boq_reprice_v1_boq__job__reprice_post"
+   },
+   "Body_qs_add_mapping_v1_qs_mappings__library_key__post": {
+    "properties": {
+     "description": {
+      "type": "string",
+      "title": "Description"
+     },
+     "unit": {
+      "type": "string",
+      "title": "Unit"
+     },
+     "code": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Code"
+     },
+     "rate": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rate"
+     },
+     "factor": {
+      "type": "number",
+      "title": "Factor",
+      "default": 1.0
+     },
+     "note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Note"
+     },
+     "x_api_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "X Api Key"
+     }
+    },
+    "type": "object",
+    "required": [
+     "description",
+     "unit"
+    ],
+    "title": "Body_qs_add_mapping_v1_qs_mappings__library_key__post"
+   },
+   "Body_qs_put_v1_qs_knowledge__name__put": {
+    "properties": {
+     "body": {
+      "type": "string",
+      "title": "Body",
+      "description": "JSON for the company layer of this file"
+     },
+     "x_api_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "X Api Key"
+     }
+    },
+    "type": "object",
+    "required": [
+     "body"
+    ],
+    "title": "Body_qs_put_v1_qs_knowledge__name__put"
+   },
+   "HTTPValidationError": {
+    "properties": {
+     "detail": {
+      "items": {
+       "$ref": "#/components/schemas/ValidationError"
+      },
+      "type": "array",
+      "title": "Detail"
+     }
+    },
+    "type": "object",
+    "title": "HTTPValidationError"
+   },
+   "ValidationError": {
+    "properties": {
+     "loc": {
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "type": "array",
+      "title": "Location"
+     },
+     "msg": {
+      "type": "string",
+      "title": "Message"
+     },
+     "type": {
+      "type": "string",
+      "title": "Error Type"
+     },
+     "input": {
+      "title": "Input"
+     },
+     "ctx": {
+      "type": "object",
+      "title": "Context"
+     }
+    },
+    "type": "object",
+    "required": [
+     "loc",
+     "msg",
+     "type"
+    ],
+    "title": "ValidationError"
+   }
+  }
+ }
+}

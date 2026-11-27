@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% set refresh = busy %}
+{% block title %}{{t.title}}{% endblock %}
+{% block body %}
+<p class="small"><a href="/">← Workspace</a></p>
+<h1>{{t.title}}</h1>
+<p class="muted">{{t.reference or 'Reference not yet extracted'}} · <span class="status s-{{t.status}}">{{t.status}}</span>
+{% if usage and usage[0] %} · analysis used {{'{:,}'.format(usage[0] or 0)}} in / {{'{:,}'.format(usage[1] or 0)}} out tokens (${{'%.2f'|format(usage[2] or 0)}}){% endif %}</p>
+<div class="grid">
+<div class="card"><h2 style="margin-top:0">Tender documents</h2>
+  {% if not has_jobs %}
+  <form method="post" action="/tenders/{{t.id}}/documents" enctype="multipart/form-data"><input type="file" name="files" multiple accept=".pdf,.docx,.txt"> <button class="secondary">Upload</button></form>
+  {% endif %}
+  <table>{% for d in docs %}<tr><td>{{d.filename}}</td><td class="small muted">{{d.page_count}} pages</td></tr>{% else %}<tr><td class="muted">Upload the tender document and any addenda.</td></tr>{% endfor %}</table>
+  {% if docs and not has_jobs %}<form method="post" action="/tenders/{{t.id}}/analyse" style="margin-top:10px"><button {% if busy %}disabled{% endif %}>{{ 'Analysing…' if busy else 'Analyse tender' }}</button></form>{% endif %}
+  {% for x in tasks %}<div class="row small" style="margin-top:6px"><span class="status s-{{x.status}}">{{x.status}}</span> {{x.progress or ''}}</div>{% if x.error and x.status!='completed' %}<div class="err">{{x.error[:600]}}</div>{% endif %}{% endfor %}
+</div>
+<div class="card"><h2 style="margin-top:0">Prepare this tender</h2>
+  {% if forms %}
+  <form method="post" action="/jobs"><input type="hidden" name="tender_id" value="{{t.id}}">
+  <label class="small muted">Company</label><select name="company_id">{% for c in companies %}<option value="{{c.id}}">{{c.name}} (v{{c.master_version}})</option>{% endfor %}</select>
+  <p><button>Prepare my tender</button></p></form>
+  <p class="small muted">Starts Stage A: preparation mandate and foundational decisions.</p>
+  {% else %}<p class="muted">Analyse the tender first.</p>{% endif %}
+</div></div>
+
+<div class="card"><h2 style="margin-top:0">Tender Master</h2>
+<table><tr><th style="width:26%">Particular</th><th>Value</th><th style="width:10%">Page</th></tr>
+{% for f in facts %}<tr><td class="tag">{{f.key}}</td><td title="{{f.excerpt or ''}}">{{f.value}}</td><td class="small muted">{{f.page or ''}}</td></tr>{% else %}<tr><td colspan="3" class="muted">Not analysed yet.</td></tr>{% endfor %}</table></div>
+
+<div class="card" id="criteria"><h2 style="margin-top:0">Qualification criteria <span class="small muted">testable rules used to recommend projects, people and equipment</span></h2>
+<table><tr><th style="width:11%">Category</th><th style="width:20%">Subject</th><th>Requirement</th><th style="width:22%">Rule</th><th style="width:8%">Source</th></tr>
+{% for c in criteria %}<tr><td><span class="pill">{{c.category}}</span></td><td>{{c.subject}}</td><td class="small" title="{{c.excerpt or ''}}">{{c.requirement}}</td>
+<td class="tag">{% for k, v in (c.rule or {}).items() if v %}{{k.replace('_',' ')}}: {{ v|join(', ') if v is not string and v is iterable else ('{:,.0f}'.format(v) if k=='min_value' else v) }}{% if not loop.last %} · {% endif %}{% endfor %}</td>
+<td class="small muted">{{ 'p' ~ c.page if c.page else '' }} {{ 'tender' if c.source=='tender_document' else 'Tender Master' }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">{{ 'No criteria found.' if t.criteria_status else 'Extracted on the next preparation run.' }}</td></tr>{% endfor %}</table>
+{% if t.status == 'analysed' or criteria or t.criteria_status %}<form method="post" action="/tenders/{{t.id}}/criteria" style="margin-top:8px"><button class="secondary small">Re-read criteria from the tender</button></form>{% endif %}</div>
+
+{% if t.sections %}<div class="card"><h2 style="margin-top:0">Document structure</h2>
+<div class="row small">{% for r in t.sections %}<span class="pill" title="document {{r.document_id}}">{{r.section_type.replace('_',' ')}} · pp {{r.page_start}}–{{r.page_end}}</span>{% endfor %}</div></div>{% endif %}
+
+{% set labels = {'active':'Active preparation','routed':'Routed to another service','deferred':'Deferred (post-award)','duplicate':'Duplicates','reference':'References to forms','excluded':'Excluded'} %}
+<div class="card"><h2 style="margin-top:0">Form Master <span class="small muted">{{ (by_status.get('active') or [])|length }} active forms · {% for k,v in cls_counts.items() %}{{v}} {{k}}{% if not loop.last %}, {% endif %}{% endfor %} fields</span></h2>
+<div class="row small" style="margin-bottom:8px">{% for st in ['active','routed','deferred','duplicate','reference','excluded'] if by_status.get(st) %}<span class="status s-{{ 'completed' if st=='active' else ('pending' if st=='routed' else 'not_applicable') }}">{{labels[st]}}: {{by_status[st]|length}}</span> {% endfor %}</div>
+{% for fm in by_status.get('active', []) %}
+<details><summary><b>{{fm.code}}</b> — {{fm.title}} {% if fm.template_family %}<span class="pill">validated template</span>{% endif %} <span class="small muted">pp {{fm.page_start}}–{{fm.page_end}} · {{fm.fields|length}} fields · {{fm.applicability.replace('_',' ')}}</span></summary>
+<p class="small muted" style="margin:6px 0">{{fm.status_reason or ''}}{% if fm.schema_note %} · {{fm.schema_note}}{% endif %}</p>
+<table style="margin:4px 0 14px"><tr><th>Field</th><th>Type</th><th>Answer source</th><th>Hint / decision</th></tr>
+{% for f in fm.fields %}<tr><td>{{f.label}}<div class="tag">{{f.field_key}}{% if f.cell %} · cell {{f.cell}}{% endif %}</div></td><td class="small">{{f.field_type}}</td><td><span class="pill">{{f.source_class}}</span></td><td class="tag">{{f.decision_key or f.attribute_hint or ''}}</td></tr>{% endfor %}
+</table></details>
+{% endfor %}
+{% for st in ['routed','deferred','duplicate','reference','excluded'] if by_status.get(st) %}
+<details style="margin-top:10px"><summary><b>{{labels[st]}}</b> <span class="small muted">({{by_status[st]|length}})</span></summary>
+<table style="margin:6px 0"><tr><th>Form</th><th>Pages</th><th>Section</th><th>Reason</th></tr>
+{% for fm in by_status[st] %}<tr><td><b>{{fm.code}}</b> — {{fm.title}}</td><td class="small">{{fm.page_start}}–{{fm.page_end}}</td><td class="small muted">{{(fm.section_type or '').replace('_',' ')}}</td><td class="small">{{fm.status_reason}}{% if fm.routed_to %} <span class="pill">{{fm.routed_to.replace('_',' ')}}</span>{% endif %}</td></tr>{% endfor %}
+</table></details>
+{% endfor %}
+</div>
+{% if has_jobs %}<form method="post" action="/tenders/{{t.id}}/new_version"><button class="secondary">Re-analyse as a new version</button> <span class="small muted">Keeps existing jobs untouched; the new version uses the same documents.</span></form>{% endif %}
+{% endblock %}

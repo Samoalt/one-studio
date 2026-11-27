@@ -1,0 +1,132 @@
+"""Durable workflow manager: claims pending tasks from the database and runs them.
+
+Run with:  python -m app.worker
+Tasks survive restarts: a task left 'running' by a dead worker is reclaimed after STALE_MINUTES.
+"""
+import logging
+import os
+import socket
+import time
+import traceback
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import text
+
+from .config import settings
+from .db import engine, init_db, session_scope
+from .llm import BudgetExceeded
+from .models import Job, Task
+
+log = logging.getLogger("worker")
+WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
+STALE_MINUTES = 30
+
+
+def _handlers():
+    from . import extraction, preparation
+
+    return {
+        "ingest_company": lambda t, p: extraction.ingest_company(t.payload["company_id"], t.id, p),
+        "ingest_tender": lambda t, p: extraction.ingest_tender(t.payload["tender_id"], t.id, p),
+        "prepare_initial": lambda t, p: preparation.prepare_initial(t.job_id, t.id, p),
+        "prepare_rerun": lambda t, p: preparation.prepare_rerun(t.job_id, t.id, p),
+        "recompile": lambda t, p: preparation.recompile(t.job_id, t.id, p),
+        "prepare_followup": lambda t, p: preparation.prepare_followup(t.job_id, t.id, p, (t.payload or {}).get("keys")),
+    }
+
+
+def claim_next() -> Task | None:
+    """Safe claiming: SKIP LOCKED on Postgres; a single conditional update elsewhere."""
+    with session_scope() as s:
+        stale_before = datetime.now(timezone.utc) - timedelta(minutes=STALE_MINUTES)
+        s.query(Task).filter(Task.status == "running", Task.started_at < stale_before).update(
+            {"status": "pending", "locked_by": None}, synchronize_session=False)
+        if engine.dialect.name == "postgresql":
+            row = s.execute(text(
+                "SELECT id FROM tasks WHERE status='pending' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1")).first()
+            if not row:
+                return None
+            t = s.get(Task, row[0])
+        else:
+            t = s.query(Task).filter_by(status="pending").order_by(Task.id).first()
+            if not t:
+                return None
+            n = s.query(Task).filter_by(id=t.id, status="pending").update({"status": "running"}, synchronize_session=False)
+            if not n:
+                return None
+        t.status, t.locked_by = "running", WORKER_ID
+        t.started_at = datetime.now(timezone.utc)
+        t.attempts += 1
+        s.flush()
+        s.expunge(t)
+        return t
+
+
+def _progress(task_id: int):
+    def report(msg: str):
+        with session_scope() as s:
+            t = s.get(Task, task_id)
+            if t:
+                t.progress = msg[:300]
+    return report
+
+
+def run_task(t: Task) -> None:
+    handler = _handlers().get(t.kind)
+    try:
+        if handler is None:
+            raise ValueError(f"Unknown task kind {t.kind}")
+        result = handler(t, _progress(t.id))
+        with session_scope() as s:
+            x = s.get(Task, t.id)
+            x.status, x.finished_at, x.error = "completed", datetime.now(timezone.utc), None
+            x.progress = str(result)[:300]
+    except BudgetExceeded as e:
+        with session_scope() as s:
+            x = s.get(Task, t.id)
+            x.status, x.error = "blocked_budget", str(e)
+            if t.job_id:
+                s.get(Job, t.job_id).status = "blocked_budget"
+    except Exception as e:  # explicit errors; bounded retries
+        log.exception("task %s failed", t.id)
+        with session_scope() as s:
+            x = s.get(Task, t.id)
+            x.error = f"{e}\n{traceback.format_exc()[-1500:]}"
+            x.status = "pending" if x.attempts < x.max_attempts else "failed"
+            if x.status == "failed" and t.job_id:
+                s.get(Job, t.job_id).status = "error"
+
+
+def run_pending(limit: int = 100) -> int:
+    """Run queued tasks inline (used by tests and the 'run now' dev path)."""
+    n = 0
+    while n < limit:
+        t = claim_next()
+        if not t:
+            break
+        run_task(t)
+        n += 1
+    return n
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    for _ in range(30):
+        try:
+            init_db()
+            break
+        except Exception as e:
+            log.info("waiting for database: %s", e)
+            time.sleep(2)
+    log.info("worker %s started", WORKER_ID)
+    while True:
+        t = claim_next()
+        if t:
+            log.info("running task %s %s", t.id, t.kind)
+            run_task(t)
+        else:
+            time.sleep(settings.worker_poll_seconds)
+
+
+if __name__ == "__main__":
+    main()

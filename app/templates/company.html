@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% set refresh = busy %}
+{% block title %}{{c.name}}{% endblock %}
+{% block body %}
+<p class="small"><a href="/">← Workspace</a></p>
+<h1>{{c.name}}</h1>
+<p class="muted">Company Master v{{c.master_version}} · {{nfacts}} facts. Each fact keeps its source document, page and excerpt.</p>
+<div class="grid">
+<div class="card"><h2 style="margin-top:0">Evidence</h2>
+  <form method="post" action="/companies/{{c.id}}/documents" enctype="multipart/form-data">
+    <input type="file" name="files" multiple accept=".pdf,.docx,.txt"> <button>Upload and extract</button>
+    <p class="small muted">Company profile, CR12, incorporation certificate, NCA/AGPO certificates, CVs, financial statements, equipment and project lists. Only new files are processed.</p>
+  </form>
+  <table>{% for d in docs %}<tr><td>{{d.filename}}</td><td class="small muted">{{d.page_count}} pages</td><td><span class="status s-{{ 'completed' if d.status=='facts_extracted' else d.status }}">{{d.status.replace('_',' ')}}</span></td></tr>{% endfor %}</table>
+</div>
+<div class="card"><h2 style="margin-top:0">Processing</h2>
+  {% for t in tasks %}<div class="row small"><span class="status s-{{t.status}}">{{t.status}}</span> {{t.progress or ''}}</div>{% if t.error and t.status!='completed' %}<div class="err">{{t.error[:600]}}</div>{% endif %}{% else %}<p class="muted small">Nothing running.</p>{% endfor %}
+</div></div>
+{% for etype, ents in grouped.items() %}
+<div class="card"><h2 style="margin-top:0">{{etype.replace('_',' ')|title}} <span class="small muted">({{ents|length}})</span></h2>
+<table><tr><th style="width:22%">Entity</th><th style="width:18%">Attribute</th><th>Value</th><th style="width:22%">Source</th><th style="width:10%">Review</th></tr>
+{% for name, facts in ents.items() %}{% for f in facts %}<tr id="fact-{{f.id}}"><td>{% if loop.first %}<b>{{name}}</b>{% endif %}</td><td class="tag">{{f.attribute}}</td><td>{{f.value}}</td>
+<td class="small muted" title="{{f.excerpt or ''}}">{{doc_names.get(f.document_id, f.method)}}{% if f.page %} · p{{f.page}}{% endif %}</td>
+<td><span class="status s-{{f.review_status}}">{{f.review_status}}</span>{% if f.review_status!='verified' %}<form method="post" action="/facts/{{f.id}}/verify"><button class="link small">verify</button></form>{% endif %}</td></tr>{% endfor %}{% endfor %}
+</table></div>
+{% endfor %}
+{% endblock %}
