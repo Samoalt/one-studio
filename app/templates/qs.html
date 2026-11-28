@@ -20,6 +20,20 @@
     <div class="big">{{ latest.needs_qs if latest else '—' }}</div>
     <div class="small muted">{% if latest %}firm value {{latest.summary.firm_value_pct}}% · lines priced {{latest.summary.lines_priced_pct}}%{% endif %}</div></div>
 </div>
+<div class="card"><h2 style="margin-top:0">Budget control</h2>
+{% if controls %}
+  <table><tr><th>Control stated in the tender</th><th style="text-align:right">Amount (KES)</th><th style="text-align:right">BoQ total vs control</th><th>Assessment</th><th>Source</th></tr>
+  {% for kind, label in [('estimate',"Procuring Entity's estimate"),('budget','Approved budget'),('rate_cap','Cost cap')] if controls.get(kind) %}{% set c = controls[kind] %}
+  {% set r = (control_rows|selectattr('kind','equalto',kind)|first) if control_rows else none %}
+  <tr><td>{{ r.label if r else label }}{% if kind=='rate_cap' and not c.ceiling %}<div class="small muted">KES {{ '{:,.0f}'.format(c.rate) }} per m² — plinth area not stated</div>{% endif %}</td>
+    <td style="text-align:right">{{ '{:,.2f}'.format(c.amount if c.amount is defined else (c.ceiling or 0)) }}</td>
+    <td style="text-align:right">{% if r %}<b>{{ r.pct }}%</b>{% else %}—{% endif %}</td>
+    <td>{% if r %}<span class="{{ {'ok':'q-ok','review':'q-review','over':'q-missing'}[r.level] }}">{{ {'ok':'within','review':'check','over':'above'}[r.level] }}</span> <span class="small">{{ r.note }}</span>{% else %}<span class="small muted">price the BoQ to compare</span>{% endif %}</td>
+    <td class="small"><details><summary>page {{ c.page }}</summary><div class="muted">{{ c.document }}</div>“{{ c.quote }}”</details></td></tr>
+  {% endfor %}</table>
+  <p class="small muted">Read from the tender documents (no AI); open "page" to see the sentence each figure came from.</p>
+{% else %}<p class="small muted">No estimate, budget or cost cap found in this tender's documents.</p>{% endif %}
+</div>
 {% if stale %}<div class="warn"><b>The approved tender price is out of date.</b> The BoQ has been re-priced since it was approved. Approve the latest run to update the Form of Tender.</div>{% endif %}
 
 {% if current and current.status in ('pending','running') %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Pricing the BoQ… a large tender takes a few minutes. This page refreshes itself.</div>{% endif %}
@@ -54,6 +68,7 @@ rb.addEventListener('change',fill);fill()})();</script>
   <form method="post" action="/jobs/{{job.id}}/qs/approve" class="row" style="margin-top:12px"><input type="hidden" name="run_id" value="{{latest.id}}">
     <button {% if unpriced or (approved and approved.id == latest.id) %}disabled{% endif %}>Approve KES {{ '{:,.2f}'.format(latest.total or 0) }} as the tender price</button>
     <span class="small muted">{% if approved and approved.id == latest.id %}This run is the approved price.{% elif unpriced %}{{unpriced}} line(s) still have no rate — give each a rate below first.{% else %}Writes the total into the Form of Tender (figures and words).{% endif %}</span></form>
+  {% for r in control_rows if r.level == 'over' %}<div class="err" style="margin-top:8px"><b>Check before approving:</b> the total is {{ r.pct }}% of the {{ r.label|lower }} (page {{ r.page }}). {{ r.note }}.</div>{% endfor %}
 </div>
 
 <div class="card"><div class="row"><h2 style="margin:0">QS review</h2><span style="flex:1"></span>

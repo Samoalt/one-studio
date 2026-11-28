@@ -148,6 +148,9 @@ cd services/qs-boq && pytest -q                                         # QS eng
   - **Approve as the tender price**: only the latest run, and only once every line has a rate. The total becomes the
     workspace's `tender_price` answer (respondent `qs`). The Form of Tender's figures and words fill from that one
     value. Re-pricing after approval shows "approved price is out of date".
+- **Budget control**: the tender's own estimate, approved budget or cost cap per m² (e.g. Kajiado p38: estimate
+  KES 405,551,500; up to KES 40,000/m² on 11,111 m²) is found in the tender text without AI, with its page and
+  sentence, and the BoQ total is shown against each. Above a control: a warning beside Approve.
 - **The QS engine** (`services/qs-boq`) runs as the internal `qs-boq` service: no port on your computer, learned QS
   decisions kept in its own volume. Its QS agent and Market Agent stay switched off until they are wired in.
 - **Core fix:** a reviewer-verified answer resisted every change, including a new decision. It now gives way to a

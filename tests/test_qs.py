@@ -154,6 +154,32 @@ def test_price_review_approve(engine_url):
     assert "out of date" in client.get(f"/jobs/{jid}/qs").text
 
 
+def test_budget_control_on_the_pricing_page(engine_url):
+    """Kajiado's evaluation criteria state an estimate and a cost cap per m²; the QS sees the BoQ total against both."""
+    from app.budget import assess, find_controls
+    from app.models import Document
+    pages = ["Evaluation. d) Conformance with the estimated cost: The estimate for the project is Kshs 405,551,500 with a "
+             "plinth area of 11,111 Sqm. The development cost (all-inclusive) shall be up to Ksh. 40,000 per square metre "
+             "based on the plinth areas.", "Form of Tender. Amount: Kshs ..........."]
+    c = find_controls(pages)
+    assert c["estimate"]["amount"] == 405551500 and c["estimate"]["page"] == 1
+    assert c["rate_cap"]["ceiling"] == 444440000 and "budget" not in c
+    rows = {r["kind"]: r for r in assess(364210522, c)}
+    assert rows["estimate"]["pct"] == 89.8 and rows["estimate"]["level"] == "ok"
+    assert assess(500_000_000, c)[0]["level"] == "over"
+    assert find_controls(["The approved project budget is Ksh 100,000,000. Works over 24 months."])["budget"]["amount"] == 100_000_000
+    assert find_controls(["Tender security of Kshs 50,000 shall be provided."]) == {}  # not a budget
+    jid, tid = _job()
+    doc_path = os.path.join(settings.storage_dir, "tender", str(tid), "evaluation.pdf")
+    os.makedirs(os.path.dirname(doc_path), exist_ok=True)
+    open(doc_path, "wb").write(b"%PDF-1.4")
+    with session_scope() as s:
+        s.add(Document(owner_type="tender", owner_id=tid, filename="evaluation.pdf", path=doc_path, sha256="x",
+                       page_count=2, pages=["Introduction"] + pages[:1], status="extracted"))
+    page = client.get(f"/jobs/{jid}/qs").text
+    assert "Budget control" in page and "405,551,500.00" in page and "page 2" in page and "evaluation.pdf" in page
+
+
 def run_service_id(jid):
     with session_scope() as s:
         return qs.latest_run(s, jid, completed=True).service_id

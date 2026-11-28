@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func
 
-from . import auth, exports, inspector, preparation, qs
+from . import auth, budget, exports, inspector, preparation, qs
 from .version import CORE_VERSION, NAME as BUILD_NAME, VERSION
 from .config import settings
 from .db import init_db, session_scope
@@ -605,7 +605,17 @@ def qs_page(request: Request, jid: int, status: str = qs.REVIEW_STATUSES, msg: s
             except Exception as e:  # noqa: BLE001
                 engine_error = str(e)
         busy = bool(current and current.status in ("pending", "running"))
-        return page(request, "qs.html", job=job, company=company, tender=tender, books=books, runs=runs, latest=latest,
+        pages = []
+        for d in s.query(Document).filter_by(owner_type="tender", owner_id=job.tender_id).order_by(Document.id).all():
+            pages += [(d.filename, i + 1, t) for i, t in enumerate(d.pages or [])]
+        controls = budget.find_controls([t for _, _, t in pages])
+        for c in controls.values():  # page numbers within the right document
+            fname, pno, _ = pages[c["page"] - 1]
+            c["page"], c["document"] = pno, fname
+        control_rows = budget.assess(latest.total if latest else None, controls)
+        for r in control_rows:
+            r["document"] = controls[r["kind"]]["document"]
+        return page(request, "qs.html", controls=controls, control_rows=control_rows, job=job, company=company, tender=tender, books=books, runs=runs, latest=latest,
                     current=current, approved=approved, price=price, stale=stale, book_names=book_names, docs=docs,
                     lines=lines, status=status, engine_error=engine_error, engine_ok=qs.available(), busy=busy,
                     refresh=busy, groups=qs.STATUS_GROUP, review=qs.REVIEW_STATUSES, msg=msg, err=err, files=qs.FILES)
