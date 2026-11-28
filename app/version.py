@@ -3,7 +3,7 @@
 ONE STUDIO carries its own version; CORE_VERSION names the Forms Lab knowledge core it was built on, so imported
 Forms Lab runs can be compared like for like.
 """
-VERSION = "1.6.6"
+VERSION = "1.6.7"
 CORE_VERSION = "2.6.3"
 NAME = f"ONE STUDIO {VERSION} — Examiner and Submission Studio (build 5), on the Forms Lab {CORE_VERSION} core"
 BUILD = f"{VERSION}+core{CORE_VERSION}"

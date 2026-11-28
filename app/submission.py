@@ -173,7 +173,7 @@ def examine(jid,org,*,include_bytes=False):
         if j.company_master_version!=c.master_version or j.tender_version!=t.version: issue('masters','blocking','snapshot','Preparation snapshot differs from current master; refresh before release')
         if j.mandate not in (None,'complete'): issue('scope','exception','mandate',f'Workspace mandate is "{j.mandate}", not complete tender preparation')
         if any(x.kind!='submission_compile' and x.status in ('pending','running') for x in s.query(Task).filter_by(job_id=jid).all()): issue('workspace','blocking','tasks','Preparation jobs are still running')
-        ans={}; duplicates=Counter()
+        ans={}; duplicates=Counter(); eq_source={}; discount=None
         for a in s.query(Answer).filter_by(job_id=jid).order_by(Answer.id): ans[a.field_id]=a; duplicates[a.field_id]+=1
         for f in prep.job_forms(s,j).order_by(Form.document_id,Form.page_start,Form.id):
             applicable=prep.form_applicable(f,res)
@@ -186,6 +186,9 @@ def examine(jid,org,*,include_bytes=False):
             except ValueError as e: issue('forms','blocking',f.id,f'{f.code}: original source unavailable: {e}')
             for fld in f.fields:
                 a=ans.get(fld.id); name=f'{f.code}: {fld.label}'
+                if a and a.value not in (None,''):
+                    if 'source of the equipment' in (fld.label or '').lower(): eq_source[f.code]=str(a.value)
+                    if fld.field_key=='discounts': discount=str(a.value)
                 if duplicates[fld.id]>1: issue('forms','blocking',fld.id,f'{name}: duplicate answers')
                 if not a:
                     if fld.required: issue('forms','blocking',fld.id,f'{name}: missing answer record')
@@ -267,7 +270,18 @@ def examine(jid,org,*,include_bytes=False):
                     if blocking: issue('technical','blocking','programme',f'Technical proposal: {len(blocking)} blocking finding(s), e.g. {blocking[0]["message"]}')
                     if gaps: issue('technical','exception','completeness',f'Technical proposal: {len(gaps)} tender technical requirement(s) not addressed')
                     if st['approval']!='approved': issue('technical','action','approval','Approve the technical proposal (one approval authorises its assumptions and commitments)')
+                    # one tender, one story: an equipment form must agree with the commitments the technical proposal makes
+                    def slug(x): return re.sub(r'[^a-z0-9]+','',str(x).lower())
+                    for p in (st['model'] or {}).get('proposed_resources') or []:
+                        if not str(p.get('id','')).startswith('proposed:hire-'): continue
+                        item=slug(str(p['id'])[len('proposed:hire-'):])
+                        for code,val in eq_source.items():
+                            if '#' in code and slug(code.split('#',1)[1])==item and not re.search(r'hire|rent|leas',val,re.I):
+                                issue('forms','exception',code,f"{code}: the form says the source is '{val}', but the approved technical proposal commits to hiring "
+                                      f"{p.get('quantity')} ({p.get('basis','')}) — state the hired units and their agreements on the form")
             except Exception as e: issue('technical','blocking','adapter','Technical proposal unavailable: '+str(e)[:200])
+        if discount and not re.fullmatch(r'\s*(none|nil|n/?a|no|0\s*%?)\s*\.?\s*',discount,re.I):
+            issue('pricing','action','discount',f"Form of Tender offers a discount ('{discount}'): a commercial commitment that changes the evaluated price — confirm it is intended")
         instr=instructions(s,t)
         security_required='security' in routed or str(tf.get('tender_security_required').value if tf.get('tender_security_required') else '').strip().lower() in ('yes','true','required')
         route=res.get('tender_security_route'); security=None
@@ -778,7 +792,11 @@ def compile_package(jid,org,opt,progress=None):
     files.update({f'editable/{x["key"]}.docx':x['docx'] for x in inputs})
     if 'pricing_xlsx' in blobs: files['editable/priced-boq.xlsx']=blobs['pricing_xlsx']
     files['review/manifest.json']=json.dumps(manifest,indent=2,ensure_ascii=False,default=str).encode()
-    files['review/examiner.json']=json.dumps(data,indent=2,ensure_ascii=False,default=str).encode()
+    # the examiner's record, not a copy of the technical proposal (that is in the pack as documents)
+    tech=data.get('technical') or {}
+    slim=dict(data,technical={k:tech.get(k) for k in ('revision','approval')}|{'working_days':(tech.get('result') or {}).get('working_days'),
+                                                                              'findings':(tech.get('result') or {}).get('findings')} if tech else None)
+    files['review/examiner.json']=json.dumps(slim,indent=2,ensure_ascii=False,default=str).encode()
     files['review/examiner-report.pdf']=examiner_pdf(data)
     files['README.txt']=b'INTERNAL DRAFT PACK. Review files and editable sources are not submission attachments. The draft volume(s) are not for submission.'
     artifacts={'draft.zip':make_zip(files),'draft-examiner-report.pdf':files['review/examiner-report.pdf']}
