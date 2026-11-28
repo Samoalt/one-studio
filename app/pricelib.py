@@ -492,32 +492,75 @@ PUBLICATION_BASIS = {
 }
 
 
-def publish_catalogue(org_id: int, evidence_id: int, user: str | None, role: str | None, basis: str, note: str) -> int:
-    """Move a private catalogue into the verified supplier domain, with its publication authority on record.
-    Quotes and the contractor's own price lists can never be published."""
-    if role not in ("owner", "admin"):
-        raise ValueError("Only owners and admins can publish a catalogue")
-    if basis not in PUBLICATION_BASIS:
-        raise ValueError("Say on what authority the catalogue is published")
-    if len(note.strip()) < 10:
-        raise ValueError("Record the evidence of that authority (for example the supplier's web address or letter)")
+def catalogue_preview(org_id: int, evidence_id: int) -> dict:
+    """Exactly what would become shared if this catalogue were published: the number of prices and the rows themselves
+    (descriptions and supplier only — the person checks nothing confidential is in them)."""
     with session_scope() as s:
         ev = s.get(EvidenceRef, evidence_id)
         if not ev or ev.org_id != org_id:
             raise ValueError("Catalogue not found")
         if ev.kind != "supplier_catalogue_private":
             raise ValueError("Only a supplier catalogue can be published; quotes and your own price lists stay private")
-        auth_ref = EvidenceRef(org_id=org_id, kind="publication_authority", title=f"Publication of {ev.title}"[:500],
-                               supplier=ev.supplier, as_of=date.today().isoformat(), captured_by=user,
-                               excerpt=f"{PUBLICATION_BASIS[basis]}. {note.strip()}"[:2000])
-        s.add(auth_ref)
+        rows = s.query(PriceObservation).filter_by(evidence_id=ev.id, org_id=org_id, source="supplier_catalogue").all()
+        return dict(evidence_id=ev.id, title=ev.title, supplier=ev.supplier, prices=len(rows),
+                    sample=[dict(description=o.description[:160], unit=o.unit, price=o.price, supplier=o.supplier) for o in rows[:12]])
+
+
+def publish_catalogue(org_id: int, evidence_id: int, user: str | None, role: str | None, basis: str, note: str,
+                      expected_prices: int | None = None) -> int:
+    """Move a private catalogue into the verified supplier domain, with its publication authority on record
+    (CataloguePublication). Quotes and the contractor's own price lists can never be published. When the person
+    published from a preview, the number of prices must still match what they saw."""
+    if role not in ("owner", "admin"):
+        raise ValueError("Only owners and admins can publish a catalogue")
+    if basis not in PUBLICATION_BASIS:
+        raise ValueError("Say on what authority the catalogue is published")
+    if len(note.strip()) < 10:
+        raise ValueError("Record the evidence of that authority (for example the supplier's web address or letter)")
+    from .models import CataloguePublication
+    with session_scope() as s:
+        ev = s.get(EvidenceRef, evidence_id)
+        if not ev or ev.org_id != org_id:
+            raise ValueError("Catalogue not found")
+        if ev.kind != "supplier_catalogue_private":
+            raise ValueError("Only a supplier catalogue can be published; quotes and your own price lists stay private")
+        rows = s.query(PriceObservation).filter_by(evidence_id=ev.id, org_id=org_id, source="supplier_catalogue").all()
+        if expected_prices is not None and expected_prices != len(rows):
+            raise ValueError("The catalogue changed since the preview; preview it again")
+        pub = CataloguePublication(org_id=org_id, evidence_id=ev.id, supplier=ev.supplier, basis=basis, authority_note=note.strip(),
+                                   prices=len(rows), published_by=user or "unknown")
+        s.add(pub)
         s.flush()
+        s.add(EvidenceRef(org_id=org_id, kind="publication_authority", title=f"Publication of {ev.title}"[:500],
+                          supplier=ev.supplier, as_of=date.today().isoformat(), captured_by=user,
+                          excerpt=f"{PUBLICATION_BASIS[basis]}. {note.strip()} (publication {pub.id})"[:2000]))
         ev.kind = "supplier_catalogue"
-        ev.excerpt = ((ev.excerpt or "") + f"; published by {user} (authority record {auth_ref.id})")[:2000]
-        ev.org_id = None
-        n = 0
-        for o in s.query(PriceObservation).filter_by(evidence_id=ev.id, org_id=org_id, source="supplier_catalogue").all():
+        ev.excerpt = ((ev.excerpt or "") + f"; published by {user} (publication {pub.id})")[:2000]
+        for o in rows:
             o.scope, o.org_id = "supplier", None
+        return len(rows)
+
+
+def withdraw_catalogue(org_id: int, publication_id: int, user: str | None, role: str | None, reason: str) -> int:
+    """Take a published catalogue out of the shared library: its prices return to the publishing organisation only."""
+    if role not in ("owner", "admin"):
+        raise ValueError("Only owners and admins can withdraw a catalogue")
+    if not reason.strip():
+        raise ValueError("Give the reason for withdrawing")
+    from datetime import datetime, timezone
+
+    from .models import CataloguePublication
+    with session_scope() as s:
+        pub = s.get(CataloguePublication, publication_id)
+        if not pub or pub.org_id != org_id or pub.withdrawn_at:
+            raise ValueError("Publication not found")
+        pub.withdrawn_at, pub.withdrawn_by, pub.withdrawn_reason = datetime.now(timezone.utc), user, reason.strip()
+        ev = s.get(EvidenceRef, pub.evidence_id)
+        if ev:
+            ev.kind, ev.org_id = "supplier_catalogue_private", org_id
+        n = 0
+        for o in s.query(PriceObservation).filter_by(evidence_id=pub.evidence_id, source="supplier_catalogue", scope="supplier").all():
+            o.scope, o.org_id = "private", org_id
             n += 1
         return n
 

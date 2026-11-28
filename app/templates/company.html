@@ -6,6 +6,8 @@
 <h1>{{c.name}}</h1>
 <p class="muted">Company Master v{{c.master_version}}: everything ONE STUDIO knows about this company, organised by what it is about, whatever documents it came from.
 {{ cm.nentities }} entities · {{ nfacts }} facts · {{ cm.nrels }} relationships · {{ cm.originals }} original documents on file.</p>
+{% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
+{% if err %}<div class="err">{{err}}</div>{% endif %}
 <div class="tabs"><a href="/companies/{{c.id}}" class="on">Company Master</a><a href="/companies/{{c.id}}/vault">Evidence library</a></div>
 
 <div class="grid">
@@ -42,7 +44,14 @@
 <td class="small">{% for u in it.units %}<div>{% if u.holding == 'original' %}<span class="q-ok">●</span>{% else %}<span class="q-review">○</span>{% endif %}
   {{ types.get(u.doc_type,(u.doc_type,))[0] }}{% if u.document_id and u.holding == 'original' %} — <a href="/documents/{{u.document_id}}/source{% if u.page_from %}#page={{u.page_from}}{% endif %}" target="_blank">{{ doc_names.get(u.document_id,'?') }}{% if u.page_from %} p{{u.page_from}}{% endif %}</a>{% endif %}
   {% if u.holding == 'claim' %}<span class="muted">claim only</span>{% endif %}{% if u.certified %} · certified{% endif %}{% if u.expires_on %} · expires {{ u.expires_on }}{% endif %}{% if u.historical %} · <span class="muted">historical</span>{% endif %}{% if u.confirmed %} · <span class="q-ok">confirmed</span>{% endif %}</div>{% else %}<span class="muted">—</span>{% endfor %}</td></tr>
-{% endfor %}</table></div>
+{% endfor %}</table>
+{% set named = sec.rows|selectattr('entity')|list %}{% if sec.kind in ('person','project','equipment','organisation') and named|length > 1 %}
+<details class="small"><summary class="muted">Two of these are the same {{ sec.kind }}?</summary>
+<form method="post" action="/companies/{{c.id}}/entities/merge" class="row" style="gap:6px">
+<select name="merge_id">{% for it in named %}<option value="{{ it.entity.id }}">{{ it.entity.name }}</option>{% endfor %}</select> is the same as
+<select name="keep_id">{% for it in named %}<option value="{{ it.entity.id }}">{{ it.entity.name }}</option>{% endfor %}</select>
+<input type="text" name="reason" placeholder="how you know (e.g. same ID number on the CV and CR12)" required style="width:280px"><button class="secondary">Record</button></form>
+<span class="muted">Both keep their facts and history; ONE STUDIO treats them as one from now on. This can be undone.</span></details>{% endif %}</div>
 {% endfor %}
 
 <details class="card"><summary><b>All facts, as extracted</b> <span class="small muted">({{ nfacts }})</span></summary>

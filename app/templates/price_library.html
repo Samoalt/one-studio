@@ -25,9 +25,13 @@ public web prices (each linked to its source page) and verified supplier catalog
 {% if me.role in ('owner','admin') %}<button>Save</button>{% endif %}</form>
 <p class="small muted">Added to a supply-only price to make it a bill rate: fixing labour, accessories, transport and margin. Applies from the next pricing run.</p></div>
 {% if lists %}<div class="card"><h2 style="margin-top:0">Lists added</h2><table><tr><th>File</th><th>Kind</th><th>Supplier</th><th>Rows</th><th>Added</th><th>By</th></tr>
-{% for e in lists %}<tr><td>{{e.title}}</td><td class="small">{% if e.kind == 'supplier_catalogue' %}verified supplier catalogue (shared){% elif e.kind == 'supplier_catalogue_private' %}supplier catalogue — private
+{% for e in lists %}<tr><td>{{e.title}}</td><td class="small">{% if e.kind == 'supplier_catalogue' %}verified supplier catalogue (shared)
+  {% if e.id in pubs and me.role in ('owner','admin') %}<details><summary class="muted">withdraw</summary><form method="post" action="/price-library/withdraw">
+  <input type="hidden" name="publication_id" value="{{ pubs[e.id].id }}"><input type="text" name="reason" placeholder="reason" required><button class="link">withdraw</button></form></details>{% endif %}{% elif e.kind == 'supplier_catalogue_private' %}supplier catalogue — private
   {% if me.role in ('owner','admin') %}<details><summary class="muted">publish</summary><form method="post" action="/price-library/publish">
   <input type="hidden" name="evidence_id" value="{{e.id}}"><select name="basis">{% for k, v in basis.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select>
-  <input type="text" name="note" placeholder="evidence of authority (web address, letter)" required><button class="secondary">Publish</button></form></details>{% endif %}
+  <input type="text" name="note" placeholder="evidence of authority (web address, letter)" value="{{ preview.note if preview.id == e.id else '' }}" required>
+  {% if preview.id == e.id %}<input type="hidden" name="confirm_prices" value="{{ preview.n }}"><button>Publish these {{ preview.n }} prices</button>
+  {% else %}<button class="secondary">Preview</button>{% endif %}</form></details>{% endif %}
   {% else %}private list{% endif %}</td><td>{{e.supplier or '—'}}</td><td class="small">{{e.excerpt}}</td><td class="small">{{ e.captured_at|local('%d %b %Y') }}</td><td class="small">{{e.captured_by}}</td></tr>{% endfor %}</table></div>{% endif %}
 {% endblock %}

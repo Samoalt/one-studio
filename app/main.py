@@ -205,7 +205,7 @@ async def upload_company_docs(cid: int, files: list[UploadFile] = File(...), nex
 
 
 @app.get("/companies/{cid}", response_class=HTMLResponse)
-def company_page(request: Request, cid: int):
+def company_page(request: Request, cid: int, msg: str = "", err: str = ""):
     from . import company_master, kgraph
     with session_scope() as s:
         if not s.get(Company, cid):
@@ -224,7 +224,7 @@ def company_page(request: Request, cid: int):
         busy = any(t.status in ("pending", "running") for t in tasks)
         cm = company_master.view(s, cid)
         return page(request, "company.html", c=c, grouped=grouped, docs=docs, tasks=tasks, doc_names=doc_names,
-                    busy=busy, nfacts=len(facts), cm=cm, types=evidence.TYPES)
+                    busy=busy, nfacts=len(facts), cm=cm, types=evidence.TYPES, msg=msg, err=err)
 
 
 @app.post("/facts/{fid}/verify")
@@ -764,7 +764,7 @@ async def qs_market_accept(request: Request, jid: int):
 
 
 @app.get("/price-library", response_class=HTMLResponse)
-def price_library_page(request: Request, msg: str = "", err: str = ""):
+def price_library_page(request: Request, msg: str = "", err: str = "", preview: int = 0, basis: str = "", note: str = "", n: int = 0):
     org = request.state.org_id
     with session_scope() as s:
         own = (s.query(pricelib.PriceObservation.source, func.count()).filter_by(org_id=org)
@@ -775,17 +775,41 @@ def price_library_page(request: Request, msg: str = "", err: str = ""):
                  .filter((pricelib.EvidenceRef.org_id == org) | (pricelib.EvidenceRef.org_id.is_(None)))
                  .order_by(pricelib.EvidenceRef.id.desc()).limit(30).all())
         uplift = pricelib.org_settings(s, org).get("supply_only_uplift_pct", 0)
+        from .models import CataloguePublication
+        pubs = {p.evidence_id: p for p in s.query(CataloguePublication).filter_by(org_id=org, withdrawn_at=None).all()}
         return page(request, "price_library.html", own=dict(own), shared=dict(shared), lists=lists, uplift=uplift, msg=msg, err=err,
-                    basis=pricelib.PUBLICATION_BASIS)
+                    basis=pricelib.PUBLICATION_BASIS, pubs=pubs, preview=dict(id=preview, basis=basis, note=note, n=n))
 
 
 @app.post("/price-library/publish")
-def price_library_publish(request: Request, evidence_id: int = F(...), basis: str = F(""), note: str = F("")):
+def price_library_publish(request: Request, evidence_id: int = F(...), basis: str = F(""), note: str = F(""),
+                          confirm_prices: str = F("")):
+    """Two steps: the first shows exactly which prices would become shared; publishing needs that count confirmed."""
     try:
-        n = pricelib.publish_catalogue(request.state.org_id, evidence_id, _user(request), request.state.role, basis, note)
+        if not confirm_prices:
+            if request.state.role not in ("owner", "admin"):
+                raise ValueError("Only owners and admins can publish a catalogue")
+            if basis not in pricelib.PUBLICATION_BASIS or len(note.strip()) < 10:
+                raise ValueError("Say on what authority the catalogue is published, with the evidence of it "
+                                 "(for example the supplier's web address or letter)")
+            pv = pricelib.catalogue_preview(request.state.org_id, evidence_id)
+            rows = "; ".join(f"{x['description'][:60]} {x['unit']} KES {x['price']:,.0f}" for x in pv["sample"][:5])
+            return back("/price-library?preview=" + str(evidence_id) + "&basis=" + quote(basis) + "&note=" + quote(note) +
+                        "&n=" + str(pv["prices"]) + "&msg=" + quote(f"Preview: {pv['prices']} prices would become shared — {rows}"))
+        n = pricelib.publish_catalogue(request.state.org_id, evidence_id, _user(request), request.state.role, basis, note,
+                                       expected_prices=int(confirm_prices))
     except ValueError as e:
         return back("/price-library?err=" + quote(str(e)))
     return back("/price-library?msg=" + quote(f"{n} catalogue prices published as a verified supplier catalogue"))
+
+
+@app.post("/price-library/withdraw")
+def price_library_withdraw(request: Request, publication_id: int = F(...), reason: str = F("")):
+    try:
+        n = pricelib.withdraw_catalogue(request.state.org_id, publication_id, _user(request), request.state.role, reason)
+    except ValueError as e:
+        return back("/price-library?err=" + quote(str(e)))
+    return back("/price-library?msg=" + quote(f"Withdrawn: {n} prices are private to your organisation again"))
 
 
 @app.post("/price-library/import")
@@ -881,6 +905,24 @@ def evidence_withdraw(request: Request, cid: int, unit_key: str = F(...), note: 
     except ValueError as e:
         return back(f"/companies/{cid}/vault?err=" + quote(str(e)))
     return back(f"/companies/{cid}/vault?msg=" + quote("Withdrawn — its history is kept"))
+
+
+@app.post("/companies/{cid}/entities/merge")
+def entities_merge(request: Request, cid: int, keep_id: int = F(...), merge_id: int = F(...), reason: str = F("")):
+    try:
+        kgraph.merge_entities(cid, keep_id, merge_id, _user(request), reason)
+    except ValueError as e:
+        return back(f"/companies/{cid}?err=" + quote(str(e)))
+    return back(f"/companies/{cid}?msg=" + quote("Recorded as the same — both histories are kept"))
+
+
+@app.post("/companies/{cid}/entities/unmerge")
+def entities_unmerge(request: Request, cid: int, merge_id: int = F(...), reason: str = F("")):
+    try:
+        kgraph.unmerge_entity(cid, merge_id, _user(request), reason)
+    except ValueError as e:
+        return back(f"/companies/{cid}?err=" + quote(str(e)))
+    return back(f"/companies/{cid}?msg=" + quote("Separated again"))
 
 
 @app.get("/jobs/{jid}/evidence", response_class=HTMLResponse)

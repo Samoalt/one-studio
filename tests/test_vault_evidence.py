@@ -193,25 +193,25 @@ def test_consolidated_and_individual_documents_converge():
     sa, sb = _statuses(ja, org), _statuses(jb, org)
     assert sa == sb
     assert sa["MR1"][0] == sa["MR2"][0] == sa["MR3"][0] == "routed"
-    assert sa["MR4"] == ("supported", [("supported", ("nca_registration",)), ("supported", ("nca_practising",))])
+    assert sa["MR4"] == ("established", [("established", ("nca_registration",)), ("established", ("nca_practising",))])
     assert sa["MR5"][0] == "missing"                           # no power of attorney on file
-    assert sa["MR6"][0] == "supported"                         # certified incorporation certificate
-    assert sa["MR7"][0] == "supported"                         # valid on 15 Dec 2026, no certification asked
-    assert sa["MR9"][1][0][0] == "certification_unknown" or sa["MR9"][1][0][0] in ("supported", "needs_certified_copy")
+    assert sa["MR6"][0] == "established"                         # certified incorporation certificate
+    assert sa["MR7"][0] == "established"                         # valid on 15 Dec 2026, no certification asked
+    assert sa["MR9"][1][0][0] == "certification_unknown" or sa["MR9"][1][0][0] in ("established", "needs_certified_copy")
     assert sa["MR9"][1][1][0] == "not_applicable"              # ID cards: a limited company
     assert sa["MR10"][0] == "not_applicable"                   # sole bidder (the Prepare answer)
     pm = sa["Personnel 1"]  # (personnel choice for an unasked role is tested below)
-    assert pm[1][0] == ("supported", ("cv",)) and pm[1][1][0] == "missing"  # CV yes; academic certificate not on file
+    assert pm[1][0] == ("established", ("cv",)) and pm[1][1][0] == "missing"  # CV yes; academic certificate not on file
     exp = sa["Experience 1"]  # specific experience (criteria are numbered within their category)
-    assert ("supported", ("completion_certificate",)) in exp[1] and ("supported", ("award_letter",)) in exp[1]
-    assert exp[0] == "partial"                                 # 1 of 3 projects chosen
+    assert ("established", ("completion_certificate",)) in exp[1] and ("established", ("award_letter",)) in exp[1]
+    assert exp[0] == "not_met"                                 # 1 of 3 projects, KES 180m of the 405.6m cumulative
     fin = sa["Financial 1"]
-    assert [x[0] for x in fin[1]] == ["missing", "missing", "supported"]  # 2022, 2023 not on file; 2024 audited
+    assert [x[0] for x in fin[1]] == ["missing", "missing", "established"]  # 2022, 2023 not on file; 2024 audited
     eq = {k: v for k, v in sa.items() if k.startswith("Equipment")}
     assert eq["Equipment · Excavator"][0] == "partial" and eq["Equipment · Hoists"][0] == "missing"  # from the tender text
     assert "Technical 9" not in sa                            # subcontractors: the Tender Master has the criterion
     assert sa["Experience 3"][0] == "review"                   # a subcontractor's evidence is not the bidder's
-    assert sa["Experience 2"] == ("supported", [("supported", ("certificate_of_incorporation",))])  # 2010 → 16.8 years
+    assert sa["Experience 2"] == ("established", [("established", ("certificate_of_incorporation",))])  # 2010 → 16.8 years
     assert sa["Financial 2"][0] == "missing"                   # financial resources: no bank facility on file
     assert not any(k.startswith("Equipment · ") and k.strip() == "Equipment ·" for k in sa)
 
@@ -320,9 +320,9 @@ def test_confirm_decide_requests_and_manifest():
 
     # the manifest: the exact pages relied on, with hashes; never 'ready' before the rest of the submission
     m = client.get(f"/api/jobs/{jid}/evidence-manifest").json()
-    tc = next(i for i in m["items"] if i["requirement"] == "MR7")
+    tc = next(i for i in m["attachments"] if i["requirement"] == "MR7")
     assert tc["pages"] == [1, 1] and tc["sha256"] and tc["confirmed"] and tc["holding"] == "original"
-    assert m["ready"] is False and any(o["requirement"] == "MR5" for o in m["outstanding"]) is False
+    assert m["state"] == "draft" and m["approved"] is False and not any(o["requirement"] == "MR5" for o in m["outstanding"])
     with session_scope() as s:
         u = s.query(EvidenceUnit).filter_by(company_id=cid).first()
         assert ei.resolve_ref(s, org, f"unit:{u.id}")["kind"] == "evidence_unit"
@@ -377,7 +377,7 @@ def test_pipeline_company_keeps_its_answers_and_gains_identity():
 def test_validity_is_judged_on_the_closing_date():
     u = dict(doc_type="tax_compliance", holding="original", issued_on="2025-09-12", expires_on="2026-09-11", certified=None)
     st, note = ei._judge(u, {}, date(2026, 6, 11), TODAY)   # a past tender: valid when it closed
-    assert st == "supported" and "expired since 11 Sep 2026" in note
+    assert st == "established" and "expired since 11 Sep 2026" in note
     assert ei._judge(u, {}, date(2026, 12, 15), TODAY)[0] == "expired"
     assert ei._judge(dict(u, expires_on="2026-12-31"), {}, date(2027, 1, 15), TODAY)[0] == "expires_before_closing"
 

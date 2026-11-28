@@ -658,3 +658,38 @@ class EvidenceRequestEvent(Base):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     actor: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class EntityMerge(Base):
+    """Build 3b integrity: an audited decision that two identities are the same thing (e.g. 'A. Kanyi' from a CV and
+    'Alexander Kimani Kanyi' from the CR12). Nothing moves: the merged entity points at the kept one (merged_into) and
+    keeps its facts, aliases and history; readers follow the pointer. Reversible by recording an unmerge."""
+
+    __tablename__ = "kg_merges"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(Integer, index=True)
+    kept_id: Mapped[int] = mapped_column(Integer)
+    merged_id: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(10), default="merge")  # merge | unmerge
+    reason: Mapped[str] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class CataloguePublication(Base):
+    """Build 3b integrity: the structured record of a supplier catalogue entering the shared library — on what
+    authority, the evidence of it, who published, how many prices, and its withdrawal."""
+
+    __tablename__ = "catalogue_publications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)  # the organisation that published it
+    evidence_id: Mapped[int] = mapped_column(Integer, index=True)  # the catalogue file (EvidenceRef)
+    supplier: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    basis: Mapped[str] = mapped_column(String(40))  # published_by_supplier | supplier_authorised | uploaded_by_supplier
+    authority_note: Mapped[str] = mapped_column(Text)
+    prices: Mapped[int] = mapped_column(Integer, default=0)
+    published_by: Mapped[str] = mapped_column(String(300))
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawn_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    withdrawn_reason: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -88,8 +88,11 @@ def keys_for(facts: list, company: Company) -> dict:
         elif k == "certificate":
             # one instance per certificate number: a renewed TCC (new number) is a new entity; the same certificate
             # read from a profile and from its own file (same number) is one entity with two sources
-            num = cert_numbers.get((name, f.document_id)) or next((v for (n, _), v in cert_numbers.items() if n == name), None)
-            out[f.id] = ("certificate", f"{_cert_type(name)}:{num or norm(name)}", name, "key")
+            # a fact without its own number borrows one only when the name has exactly one number anywhere: with
+            # several (renewals) it stays with its own document's certificate instead of guessing
+            known = {v for (n, _), v in cert_numbers.items() if n == name}
+            num = cert_numbers.get((name, f.document_id)) or (next(iter(known)) if len(known) == 1 else None)
+            out[f.id] = ("certificate", f"{_cert_type(name)}:{num or norm(name)}"[:300], name, "key")
         elif k == "financial_period":
             y = _year(name) or _year(f.value) or norm(name)
             out[f.id] = ("financial_period", y, y if y and y.isdigit() else name, "key")
@@ -99,17 +102,31 @@ def keys_for(facts: list, company: Company) -> dict:
 
 
 def sync_entities(company_id: int) -> dict:
-    """Give every current fact of a company an entity. Idempotent; existing assignments never move."""
+    """Give every current fact of a company an entity. Idempotent; existing assignments never move. Safe when two
+    workers run it at once: the unique indexes reject the second writer, which then reads what the first wrote."""
+    from sqlalchemy.exc import IntegrityError
+    try:
+        return _sync_entities(company_id)
+    except IntegrityError:
+        return _sync_entities(company_id)
+
+
+def _sync_entities(company_id: int) -> dict:
     with session_scope() as s:
         company = s.get(Company, company_id)
         facts = s.query(CompanyFact).filter_by(company_id=company_id).all()  # all versions: history keeps its entity too
         have = {fe.fact_id: fe.entity_id for fe in
                 s.query(FactEntity).filter(FactEntity.fact_id.in_([f.id for f in facts])).all()} if facts else {}
-        ents = {(e.kind, e.key): e for e in s.query(Entity).filter_by(company_id=company_id, merged_into=None).all()}
+        every = {e.id: e for e in s.query(Entity).filter_by(company_id=company_id).all()}
+        live = live_ids(s, company_id)
+        ents = {(e.kind, e.key): e for e in every.values() if not e.merged_into}
+        for e in every.values():  # a key that belonged to a merged entity now leads to the entity it was merged into
+            if e.merged_into:
+                ents.setdefault((e.kind, e.key), every.get(live.get(e.id, e.id), e))
         alias = {}
         for a, e in (s.query(EntityAlias, Entity).join(Entity, EntityAlias.entity_id == Entity.id)
                      .filter(Entity.company_id == company_id).all()):
-            alias[(e.kind, a.norm)] = e
+            alias[(e.kind, a.norm)] = every.get(live.get(e.id, e.id), e)
         if ("company", "company") in ents and ents[("company", "company")].name != company.name:
             ents[("company", "company")].name = company.name[:400]  # the company is named from its documents
         if ("company", "company") not in ents:
@@ -125,7 +142,9 @@ def sync_entities(company_id: int) -> dict:
             kind, key, name, method = keys[f.id]
             numbered = kind == "certificate" and key.split(":", 1)[-1] != norm(f.entity_name)
             # a numbered certificate joins only the entity with its number: a renewed TCC is a new certificate
-            e = ents.get((kind, key)) or (None if numbered else alias.get((kind, norm(f.entity_name))))
+            # a certificate is an instance: it joins only by its key (number, or name when it has none), never by a
+            # name alias — "Tax Compliance Certificate" is the name of every TCC the company ever held
+            e = ents.get((kind, key)) or (None if numbered or kind == "certificate" else alias.get((kind, norm(f.entity_name))))
             if e is None:
                 e = Entity(company_id=company_id, kind=kind, key=key, name=(name or f.entity_name or kind)[:400])
                 s.add(e)
@@ -144,8 +163,67 @@ def sync_entities(company_id: int) -> dict:
         return {"entities_created": made, "facts_linked": linked, "entities": len(ents)}
 
 
+def live_ids(s, company_id: int) -> dict:
+    """entity id -> the id it resolves to after audited merges (itself when not merged)."""
+    merged = {e.id: e.merged_into for e in s.query(Entity).filter(Entity.company_id == company_id, Entity.merged_into.isnot(None)).all()}
+
+    def follow(i):
+        seen = set()
+        while i in merged and i not in seen:
+            seen.add(i)
+            i = merged[i]
+        return i
+    return {i: follow(i) for i in merged}
+
+
 def entity_of_facts(s, fact_ids: list[int]) -> dict:
-    return {fe.fact_id: fe.entity_id for fe in s.query(FactEntity).filter(FactEntity.fact_id.in_(fact_ids)).all()} if fact_ids else {}
+    """fact id -> live entity id. Facts never move: a merged entity keeps its facts; readers follow the merge."""
+    if not fact_ids:
+        return {}
+    rows = s.query(FactEntity, Entity.company_id).join(Entity, Entity.id == FactEntity.entity_id).filter(FactEntity.fact_id.in_(fact_ids)).all()
+    out, maps = {}, {}
+    for fe, cid in rows:
+        if cid not in maps:
+            maps[cid] = live_ids(s, cid)
+        out[fe.fact_id] = maps[cid].get(fe.entity_id, fe.entity_id)
+    return out
+
+
+def merge_entities(company_id: int, keep_id: int, merge_id: int, actor: str, reason: str) -> None:
+    """An audited decision that two identities are the same (the later document proves it). The merged entity points at
+    the kept one; its facts, aliases and history stay where they are, so every past reference still resolves."""
+    from .models import EntityMerge
+    if not (actor or "").strip() or not (reason or "").strip():
+        raise ValueError("A merge needs the person making it and the reason")
+    with session_scope() as s:
+        keep, gone = s.get(Entity, keep_id), s.get(Entity, merge_id)
+        if not keep or not gone or keep.company_id != company_id or gone.company_id != company_id or keep_id == merge_id:
+            raise ValueError("Both must be entities of this company")
+        if keep.kind != gone.kind:
+            raise ValueError(f"A {gone.kind} cannot be merged into a {keep.kind}")
+        if keep.merged_into or gone.merged_into:
+            raise ValueError("One of them is already merged")
+        gone.merged_into = keep.id
+        for a in s.query(EntityAlias).filter_by(entity_id=gone.id).all():
+            if not s.query(EntityAlias).filter_by(entity_id=keep.id, norm=a.norm).first():
+                s.add(EntityAlias(entity_id=keep.id, name=a.name, norm=a.norm, source="merge"))
+        s.add(EntityMerge(company_id=company_id, kept_id=keep.id, merged_id=gone.id, action="merge", reason=reason.strip(), actor=actor))
+    derive_relationships(company_id)
+
+
+def unmerge_entity(company_id: int, merged_id: int, actor: str, reason: str) -> None:
+    from .models import EntityMerge
+    if not (actor or "").strip() or not (reason or "").strip():
+        raise ValueError("An unmerge needs the person making it and the reason")
+    with session_scope() as s:
+        gone = s.get(Entity, merged_id)
+        if not gone or gone.company_id != company_id or not gone.merged_into:
+            raise ValueError("That entity is not merged")
+        s.add(EntityMerge(company_id=company_id, kept_id=gone.merged_into, merged_id=gone.id, action="unmerge", reason=reason.strip(), actor=actor))
+        s.query(EntityAlias).filter_by(entity_id=gone.merged_into, source="merge").filter(
+            EntityAlias.norm.in_([a.norm for a in s.query(EntityAlias).filter_by(entity_id=gone.id).all()])).delete(synchronize_session=False)
+        gone.merged_into = None
+    derive_relationships(company_id)
 
 
 def entities(s, company_id: int, kind: str | None = None) -> list[Entity]:

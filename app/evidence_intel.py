@@ -17,12 +17,14 @@ only a person's confirmation is stored (append-only, with revisions).
 import hashlib
 import json
 import re
+
+from sqlalchemy.exc import IntegrityError
 from datetime import date, datetime, timezone
 
 from . import evidence as ev
 from . import kgraph
 from .db import session_scope
-from .models import (Company, CompanyFact, Criterion, Document, EvidenceAssessment, EvidenceObligationRequest, EvidenceRef,
+from .models import (Company, CompanyFact, Criterion, Document, Entity, EvidenceAssessment, EvidenceObligationRequest, EvidenceRef,
                      EvidenceRequestEvent, EvidenceUnit, Job, Tender, TenderFact)
 
 CERT_STAMP = re.compile(r"commissioner\s+for\s+oaths|certified\s+(as\s+a\s+)?true\s+copy|certified\s+copy|notary\s+public|"
@@ -41,11 +43,27 @@ WORKFLOWS = [  # requirements met by another part of ONE STUDIO, not by a compan
     ("pricing", r"bills?\s+of\s+quantities|price\s+schedule|priced\s+bo?q", "Priced BoQ (Pricing tab)"),
     ("technical", r"works\s+program|methodology|work\s+programme", "Technical proposal (Technical Agent — later build)"),
 ]
-RANK = ["verified", "accepted", "supported", "needs_certified_copy", "certification_unknown", "dates_unknown", "category_mismatch",
-        "expires_before_closing", "too_old", "expired", "issued_after_closing", "claim_only", "partial", "missing"]
-GOOD = {"verified", "accepted", "supported"}
+# Status vocabulary. A component is one document for one requirement; a row is one requirement.
+#   verified      a person confirmed the evidence, and every check passes
+#   accepted      a person accepted the requirement as met, with a reason (goes stale when the basis changes)
+#   established   ONE STUDIO established it on its own: original pages, and every deterministic and substantive check
+#                 passes (dates on the closing date, category, certification, qualifications, values, quantities).
+#                 No click needed; the method and evidence are recorded.
+#   not_established  a substantive check could not be established from the records (e.g. the CV is found, the degree
+#                 is not read): Studio needs the customer's help
+#   not_met       a substantive check fails (the documents prove the requirement is NOT met)
+# Document-level gaps (claim only, needs certified copy, expired, …) and missing evidence keep their own statuses.
+RANK = ["verified", "accepted", "established", "not_established", "needs_certified_copy", "certification_unknown", "dates_unknown",
+        "category_mismatch", "expires_before_closing", "too_old", "expired", "issued_after_closing", "claim_only", "partial",
+        "missing", "not_met"]  # a failed substantive check is the most decisive state: the documents prove it is not met
+SATISFIED = {"verified", "accepted", "established"}
+GOOD = SATISFIED  # a document request closes when the requested document is identified and passes its checks
 GAP = {"needs_certified_copy", "certification_unknown", "dates_unknown", "category_mismatch", "expires_before_closing", "too_old",
        "expired", "issued_after_closing", "claim_only", "partial", "missing", "decision_needed", "not_in_master"}
+ATTENTION = GAP | {"not_established", "not_met", "review"}
+# autonomy levels (shown to the customer): 1 established automatically by deterministic checks; 2 resolved by matching
+# across sources; 3 needs the customer (missing, conflicting, uncertain); 4 a commitment the customer authorises
+AUTHORISE_WORKFLOWS = {"security", "forms", "pricing"}
 WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "nine": 9, "twelve": 12, "eighteen": 18, "twenty-four": 24}
 
 
@@ -238,7 +256,8 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
         u = dict(unit_key=digest(company_id, entity.id, doc_type, did, a, b, holding), entity_id=entity.id, entity_name=entity.name,
                  entity_kind=entity.kind, doc_type=doc_type, document_id=did, page_from=a, page_to=b, holding=holding,
                  certified=(_certified(pages, a, b) if holding == "original" and a else None), basis=basis,
-                 fact_ids=sorted(set(fids)), why=why, reference=None, category=None, issued_on=None, expires_on=None)
+                 fact_ids=sorted(set(fids)), why=why, reference=None, category=None, issued_on=None, expires_on=None,
+                 source_sha256=docs[did].sha256 if did in docs else None)
         u.update({k: v for k, v in extra.items() if v})
         u["content"] = digest(*[re.sub(r"\W+", "", (pages[i - 1] or "").lower()) for i in range(a, b + 1)]) if a and pages else None
         if holding == "original" and a and not (u.get("issued_on") and u.get("expires_on")):  # read the unit's own pages only
@@ -380,12 +399,14 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
                 for did, d in docs.items():
                     pages = _pages(d)
                     for i, t in enumerate(pages):
-                        if own and main in (t or "").lower() and own in kgraph.norm(t) and len(PLATE.findall(t or "")) >= 1 \
-                                and re.search(main + r".{0,120}" + PLATE.pattern + "|" + PLATE.pattern + r".{0,200}" + main, t or "", re.I | re.S):
-                            plates = sorted(set(PLATE.findall(t)))
+                        if own and main in (t or "").lower() and own in kgraph.norm(t) and PLATE.search(t or ""):
+                            plates = sorted({m.group(0) for m in PLATE.finditer(t)
+                                             if main in t[max(0, m.start() - 160):m.end() + 240].lower()})
+                            if not plates:
+                                continue
                             add(e, "equipment_ownership", did, i + 1, i + 1, "original", "company_master", [f.id for f in fs],
                                 f"motor vehicle record: {main} registered to {company.name} ({', '.join(plates[:4])})",
-                                reference=", ".join(plates[:6])[:120])
+                                reference=", ".join(plates)[:120])
                             found = True
             if not found and fs:
                 did, pgs = next(iter(loc.items()), (None, set()))
@@ -425,30 +446,56 @@ def confirmed_units(s, company_id: int) -> dict:
 
 
 def units(s, company_id: int, facts: list | None = None) -> list[dict]:
-    """Proposals overlaid with people's confirmations; withdrawn units drop out (their history stays)."""
+    """Proposals overlaid with people's confirmations; withdrawn units drop out (their history stays).
+    A confirmation applies only to the source it was made on: if the file's hash changed, or its pages no longer exist,
+    the confirmation is stale and the unit is judged afresh."""
     conf = confirmed_units(s, company_id)
+    docs = {d.id: d for d in s.query(Document).filter_by(owner_type="company", owner_id=company_id).all()}
+
+    def stale(c) -> str | None:
+        d = docs.get(c.document_id) if c.document_id else None
+        if c.document_id and not d:
+            return "its source document is no longer on file"
+        if d and c.source_sha256 and d.sha256 != c.source_sha256:
+            return "its source file changed after it was confirmed"
+        if d and c.page_to and c.page_to > len(d.pages or []):
+            return "its pages are beyond the end of the source file"
+        return None
     out, seen = [], set()
     for p in propose_units(s, company_id, facts):
         c = conf.get(p["unit_key"])
         seen.add(p["unit_key"])
         if c and c.status == "withdrawn":
             continue
-        if c:
+        why_stale = stale(c) if c else None
+        if c and not why_stale:
             p = dict(p, **{k: getattr(c, k) for k in ("doc_type", "document_id", "page_from", "page_to", "reference", "category",
                                                        "issued_on", "expires_on", "holding", "certified")},
                      confirmed=True, unit_id=c.id, revision=c.revision, reviewed_by=c.reviewed_by, note=c.note)
         else:
             p["confirmed"] = False
+            if why_stale:
+                p.update(stale_confirmation=why_stale, unit_id=c.id, revision=c.revision)
         out.append(p)
-    ents = {e.id: e for e in kgraph.entities(s, company_id)}
+    ents = {e.id: e for e in s.query(Entity).filter_by(company_id=company_id).all()}
+
+    def live_entity(eid):
+        seen_ids = set()
+        while eid in ents and ents[eid].merged_into and eid not in seen_ids:
+            seen_ids.add(eid)
+            eid = ents[eid].merged_into
+        return eid
     for k, c in conf.items():  # confirmed units the proposals no longer produce (manual, or source changed)
         if k not in seen and c.status != "withdrawn":
-            e = ents.get(c.entity_id)
-            out.append(dict(unit_key=k, entity_id=c.entity_id, entity_name=e.name if e else "?", entity_kind=e.kind if e else "?",
+            eid = live_entity(c.entity_id)
+            e = ents.get(eid)
+            why_stale = stale(c)
+            out.append(dict(unit_key=k, entity_id=eid, entity_name=e.name if e else "?", entity_kind=e.kind if e else "?",
                             doc_type=c.doc_type, document_id=c.document_id, page_from=c.page_from, page_to=c.page_to,
                             holding=c.holding, certified=c.certified, basis=c.basis, fact_ids=c.fact_ids, why=c.note or "",
                             reference=c.reference, category=c.category, issued_on=c.issued_on, expires_on=c.expires_on,
-                            confirmed=True, unit_id=c.id, revision=c.revision, reviewed_by=c.reviewed_by, note=c.note))
+                            source_sha256=c.source_sha256, confirmed=not why_stale, stale_confirmation=why_stale,
+                            unit_id=c.id, revision=c.revision, reviewed_by=c.reviewed_by, note=c.note))
     return out
 
 
@@ -466,7 +513,16 @@ def _file_sha(path: str) -> str | None:
 def confirm_unit(company_id: int, org_id: int, user: str | None, unit_key: str, changes: dict | None = None,
                  withdraw: bool = False, note: str = "") -> int:
     """One click: store the proposal as reviewed (a new revision), with any corrections. Withdrawal is a revision too."""
-    changes = changes or {}
+    if not (user or "").strip():
+        raise ValueError("Evidence must be confirmed by a signed-in person")
+    try:
+        return _confirm_unit(company_id, org_id, user, unit_key, changes, withdraw, note)
+    except IntegrityError:  # two confirmations at once: the revision number was taken; read again and append after it
+        return _confirm_unit(company_id, org_id, user, unit_key, changes, withdraw, note)
+
+
+def _confirm_unit(company_id, org_id, user, unit_key, changes, withdraw, note) -> int:
+    changes = dict(changes or {})
     with session_scope() as s:
         if s.get(Company, company_id).org_id != org_id:
             raise ValueError("Company not in your organisation")
@@ -513,7 +569,15 @@ def checklist_rows(pages: list[str]) -> list[dict]:
     for i, p in enumerate(pages):
         marks.append((len(text), i + 1))
         text += re.sub(r"\s+", " ", p or "") + " "
-    found = list(re.finditer(r"(?<![A-Za-z0-9])MR\s?(\d{1,2})(?![0-9])\s", text))
+    # the tender's own numbering: MR1 / MR-1 / Mandatory Requirement 1 / M1 — a scheme counts only when it runs 1, 2, 3
+    found, prefix = [], "MR"
+    for pre, rx in (("MR", r"(?<![A-Za-z0-9])MR\s?-?\s?(\d{1,2})(?![0-9])[\s.:)]"),
+                    ("MR", r"Mandatory\s+Requirement\s*(?:No\.?\s*)?(\d{1,2})(?![0-9])[\s.:)]"),
+                    ("M", r"(?<![A-Za-z0-9])M\s?-?(\d{1,2})(?![0-9])[\s.:)]")):
+        hits = list(re.finditer(rx, text, re.I if pre == "MR" and "Mandatory" in rx else 0))
+        if {1, 2, 3} <= {int(h.group(1)) for h in hits}:
+            found, prefix = hits, pre
+            break
     rows, seen = [], set()
     for j, m in enumerate(found):
         n = int(m.group(1))
@@ -527,8 +591,8 @@ def checklist_rows(pages: list[str]) -> list[dict]:
         if len(body) < 15:
             continue
         seen.add(n)
-        rows.append(dict(label=f"MR{n}", text=body[:1500], page=max(pg for off, pg in marks if off <= m.start())))
-    return sorted(rows, key=lambda r: int(r["label"][2:]))
+        rows.append(dict(label=f"{prefix}{n}", n=n, text=body[:1500], page=max(pg for off, pg in marks if off <= m.start())))
+    return sorted(rows, key=lambda r: r["n"])
 
 
 PARAM_CLASS = [("subcontractor", r"sub-?\s*contractor"), ("personnel", r"personnel|staff"), ("experience", r"experience"), ("equipment", r"equipment|plant|machinery"),
@@ -606,15 +670,20 @@ def parse_clause(text: str) -> dict:
         types = []
     comps = []
     if types:
-        alt = re.split(r"\bOR\b", t)  # an upper-case OR is the tender's own alternative
-        groups = []
-        if len(alt) > 1:
-            for part in alt:
-                pt = [x for x in ev.requirement_types(part)[0] if x in types]
-                if pt:
-                    groups.append(pt)
+        def kinds(part):
+            return [x for x in ev.requirement_types(part)[0] if x in types]
+        # "A and either B or C": A is required; then one of the groups. "Either A and B, or C and D": two groups of
+        # documents, each complete on its own. An upper-case OR is the tender's own alternative.
+        either = re.search(r"\beither\b(.+?)\bor\b(.+)$", t, re.I | re.S)
+        parts = [either.group(1), either.group(2)] if either else re.split(r"\bOR\b", t)
+        groups = [g for g in (kinds(p) for p in parts) if g]
         if len(groups) > 1:
-            comps.append(dict(types=sorted({x for g in groups for x in g}), alternatives=True))
+            base = kinds(t[:either.start()]) if either else []
+            in_groups = {x for g in groups for x in g}
+            for x in base:
+                if x not in in_groups:
+                    comps.append(dict(types=[x], alternatives=False))
+            comps.append(dict(types=sorted(in_groups), alternatives=True, groups=groups))
         else:
             for x in types:
                 comps.append(dict(types=[x], alternatives=False))
@@ -724,7 +793,7 @@ def obligations(s, job: Job) -> tuple[list[dict], dict]:
         added.append(text)
     # completeness: every labelled row printed in the tender is in the register; every summarised item is accounted for
     labels = [r["label"] for r in checklist]
-    numbers = sorted(int(x[2:]) for x in labels)
+    numbers = sorted(int(re.sub(r"\D", "", x)) for x in labels)
     gaps_in_numbering = [f"MR{i}" for i in range(1, (numbers[-1] if numbers else 0) + 1) if i not in numbers]
     unmatched = []
     for item in listed:
@@ -773,8 +842,36 @@ def _judge(u: dict, clause: dict, close: date | None, today: date) -> tuple[str,
         return ("needs_certified_copy" if u.get("certified") is False else "certification_unknown",
                 "the tender asks for a copy certified by a Commissioner for Oaths; no certification stamp on these pages")
     since = f"; valid at closing, expired since {exp:%d %b %Y} — use a current one for any new tender" if exp and exp < today else ""
-    return ("verified" if u.get("confirmed") else "supported",
-            (("confirmed by " + (u.get("reviewed_by") or "a reviewer")) if u.get("confirmed") else "found — confirm it in the Vault") + since)
+    return ("verified" if u.get("confirmed") else "established",
+            (("confirmed by " + (u.get("reviewed_by") or "a reviewer")) if u.get("confirmed") else
+             "established automatically: original pages, valid on the closing date" + (", certified" if u.get("certified") else "")) + since)
+
+
+def _amount(text: str) -> float | None:
+    """The largest KES amount in a requirement ('cumulative value equal to Kshs. 405,551,500.00')."""
+    vals = []
+    for m in re.finditer(r"(?:kshs?|kes)\.?\s*([\d,]{5,}(?:\.\d+)?)|(?<![\d,])(\d{1,3}(?:,\d{3}){2,}(?:\.\d+)?)", text or "", re.I):
+        try:
+            vals.append(float((m.group(1) or m.group(2)).replace(",", "")))
+        except ValueError:
+            pass
+    return max(vals) if vals else None
+
+
+def _check_state(checks: list[dict], skip=("Role", "Supporting evidence")) -> tuple[str | None, str]:
+    """The substantive checks of a criterion (qualification, years, value, period, scope …), as one state.
+    A failed check means the documents prove the requirement is NOT met; an unknown one means it is not established."""
+    rel = [c for c in checks if c.get("result") in ("met", "not_met", "unknown")
+           and not str(c.get("criterion", "")).split(" — ")[-1].startswith(skip)]
+    failed = [c for c in rel if c["result"] == "not_met"]
+    unknown = [c for c in rel if c["result"] == "unknown"]
+    if failed:
+        return "not_met", "not met: " + "; ".join(f"{c['criterion']} ({c.get('detail', '')})" for c in failed)
+    if unknown:
+        return "not_established", "not established from the records: " + "; ".join(str(c["criterion"]) for c in unknown)
+    if rel:
+        return "established", "checks met: " + "; ".join(str(c["criterion"]) for c in rel)
+    return None, ""
 
 
 def _best(results: list[tuple]) -> tuple:
@@ -786,6 +883,7 @@ def _worst(states: list[str]) -> str:
     if not states:
         return "not_applicable"
     order = RANK + ["decision_needed", "not_in_master", "review"]
+    # a failed substantive check outranks any document state: the documents prove the requirement is not met
     return max(states, key=lambda x: order.index(x) if x in order else len(order))
 
 
@@ -801,7 +899,10 @@ def assess(job_id: int, org_id: int, today: date | None = None) -> dict:
             raise ValueError("Workspace not in your organisation")
         tf = tender_facts(s, job.tender_id)
         close = ev.parse_date(tf["closing_date"].value) if "closing_date" in tf else None
-        facts = [f for f in snapshot_facts(s, job) if f.review_status not in ("quarantined",)]
+        # evidence is judged on the Company Master as it stands now (a document uploaded after the workspace was created
+        # is exactly what an evidence request asks for); prepared forms keep their own frozen snapshot
+        facts = [f for f in s.query(CompanyFact).filter_by(company_id=company.id, superseded_in=None).all()
+                 if f.review_status not in ("quarantined",)]
         us = units(s, company.id, facts)
         ents = {e.id: e for e in kgraph.entities(s, company.id)}
         company_entity = next(e for e in ents.values() if e.kind == "company")
@@ -836,7 +937,8 @@ def assess(job_id: int, org_id: int, today: date | None = None) -> dict:
                 if structure == "joint_venture":
                     pass
                 elif structure:
-                    r.update(status="not_applicable", note=f"{company.name} bids as {structure.replace('_', ' ')} (your answer in Prepare) — applies to joint ventures only")
+                    r.update(status="not_applicable", level=1, note=f"{company.name} bids as {structure.replace('_', ' ')} (your answer in Prepare) — applies to joint ventures only")
+                    _apply_decision(r, dec, close, structure, legal)
                     continue
                 else:
                     r.update(status="decision_needed", note="Applies to joint ventures only: answer 'How are you participating?' in Prepare")
@@ -852,8 +954,7 @@ def assess(job_id: int, org_id: int, today: date | None = None) -> dict:
                     ap = qs.approved_run(s, job_id)
                     note += f"; approved run {ap.id}" if ap else "; not approved yet"
                 r.update(status="routed", note=note, workflow=cl["workflow"])
-                if dec and dec.decision == "not_applicable":
-                    r.update(status="not_applicable", note=dec.note)
+                _apply_decision(r, dec, close, structure, legal)
                 continue
             cat = r.get("category")
             if cat in ("personnel", "experience", "equipment", "financial"):
@@ -866,9 +967,19 @@ def assess(job_id: int, org_id: int, today: date | None = None) -> dict:
                         r["components"].append(dict(types=c["types"], status="not_applicable", note=f"{company.name} is a {legal}", units=[]))
                         states.append("not_applicable")
                         continue
-                    judged = [(*_judge(u, cl, close, today), u) for u in doc_units(c["types"], {company_entity.id} | {
-                        e.id for e in ents.values() if e.kind in ("company",)})]
-                    st, note, u = _best(judged)
+                    if c.get("groups"):
+                        options = []
+                        for g in c["groups"]:
+                            per = [_best([(*_judge(u, cl, close, today), u) for u in doc_units([t], {company_entity.id})]) for t in g]
+                            gst = _worst([x[0] for x in per])
+                            options.append((gst, "; ".join(f"{ev.TYPES[t][0]}: {x[1] or 'not on file'}" for t, x in zip(g, per)),
+                                            next((x[2] for x in per if x[2]), None)))
+                        st, note, u = min(options, key=lambda o: RANK.index(o[0]) if o[0] in RANK else 99)
+                        judged = [(st, note, u)] if u else []
+                    else:
+                        judged = [(*_judge(u, cl, close, today), u) for u in doc_units(c["types"], {company_entity.id} | {
+                            e.id for e in ents.values() if e.kind in ("company",)})]
+                        st, note, u = _best(judged)
                     r["components"].append(dict(types=c["types"], alternatives=c["alternatives"], status=st,
                                                 note=note or f"no {' or '.join(ev.TYPES[x][0] for x in c['types'])} in the Company Master or Vault",
                                                 units=[j[2] for j in judged], best=u))
@@ -879,7 +990,7 @@ def assess(job_id: int, org_id: int, today: date | None = None) -> dict:
                 inc = next((u for u in live if u["doc_type"] == "certificate_of_incorporation" and u.get("issued_on")), None)
                 if inc and close:
                     yrs = (close - _iso(inc["issued_on"])).days / 365.25
-                    r["components"] = [dict(types=["certificate_of_incorporation"], status="supported" if yrs >= 10 else "partial",
+                    r["components"] = [dict(types=["certificate_of_incorporation"], status="established" if yrs >= 10 else "partial",
                                             note=f"in business {yrs:.1f} years at closing (incorporated {inc['issued_on']}); "
                                                  "the tender scores years as a contractor", units=[inc], best=inc)]
                     r.update(status="review", note=r["components"][0]["note"] + " — record your review")
@@ -889,23 +1000,79 @@ def assess(job_id: int, org_id: int, today: date | None = None) -> dict:
                 r.update(status="review", note=f"To be calculated: {r['calculation']} — record your review")
             else:
                 r.update(status="review", note="This requirement does not name a document ONE STUDIO recognises: record your review")
-            # a person's decision overrides, with its reason; it goes stale when the evidence it rested on changes
-            fp = digest(r["key"], [(c.get("status"), (c.get("best") or {}).get("unit_key")) for c in r.get("components", [])], str(close))
-            r["fingerprint"] = fp
-            if dec and dec.decision == "not_applicable":
-                r.update(status="not_applicable", note=f"{dec.note} — {dec.reviewed_by}")
-            elif dec and dec.decision == "accepted":
-                if dec.fingerprint == fp:
-                    r.update(status="accepted", note=f"accepted by {dec.reviewed_by}: {dec.note}")
-                else:
-                    r["stale"] = f"{dec.reviewed_by}'s acceptance no longer matches the evidence — review again"
+            _apply_decision(r, dec, close, structure, legal)
         counts: dict = {}
+        levels = {1: 0, 2: 0, 3: 0, 4: 0, "human": 0, "elsewhere": 0}
+        help_items = []
         for r in rows:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
-        docs_ready = all(r["status"] in ("verified", "accepted", "not_applicable", "routed") for r in rows) and bool(rows)
+            r["level"] = _level(r)
+            levels[r["level"]] += 1
+            if r["level"] in (3, 4):
+                help_items.append(dict(label=r["label"], level=r["level"], ask=_help(r), key=r["key"]))
+        docs_ready = all(r["status"] in SATISFIED | {"not_applicable", "routed"} for r in rows) and bool(rows)
         people = sorted(e.name for e in ents.values() if e.kind == "person")
         return dict(job_id=job_id, company=company.name, company_id=company.id, tender=tender.title, closing=close, rows=rows, people=people,
-                    counts=counts, check=check, units=us, docs_ready=docs_ready, structure=structure, legal_form=legal)
+                    counts=counts, check=check, units=us, docs_ready=docs_ready, structure=structure, legal_form=legal,
+                    levels=levels, help=help_items)
+
+
+def _basis(r: dict, close, structure, legal) -> str:
+    """Everything a decision on this requirement rests on. Any change makes an earlier acceptance or not-applicable
+    decision stale: the tender wording, the closing date, how the company bids, its legal form, who or what was chosen,
+    each document used (unit, revision, file hash, pages, number, dates, certification) and every check result."""
+    comps = []
+    for c in r.get("components", []):
+        u = c.get("best") or {}
+        comps.append((c.get("status"), tuple(c.get("types") or []), c.get("entity"), u.get("unit_key"), u.get("revision"),
+                      u.get("source_sha256"), u.get("document_id"), u.get("page_from"), u.get("page_to"), u.get("reference"),
+                      u.get("issued_on"), u.get("expires_on"), u.get("certified"), u.get("holding"), u.get("confirmed")))
+    return digest(r["key"], kgraph.norm(r["text"]), str(close), structure, legal, sorted(map(str, r.get("selected") or [])), comps,
+                  sorted((str(c.get("criterion")), c.get("result"), str(c.get("detail"))) for c in r.get("checks") or []),
+                  r.get("status"), r.get("shortfall"))
+
+
+def _apply_decision(r: dict, dec, close, structure, legal) -> None:
+    """A person's decision overrides the computed status, with its reason — only while its basis is unchanged."""
+    r["fingerprint"] = _basis(r, close, structure, legal)
+    if not dec or dec.decision == "withdrawn":
+        return
+    if dec.fingerprint != r["fingerprint"]:
+        r["stale"] = (f"{dec.reviewed_by}'s decision ({dec.decision.replace('_', ' ')}: {dec.note}) was made on different evidence "
+                      "or answers — it no longer applies; review again")
+        return
+    if dec.decision == "not_applicable":
+        r.update(status="not_applicable", decided=True, note=f"not applicable — {dec.note} ({dec.reviewed_by})")
+    elif dec.decision == "accepted":
+        r.update(status="accepted", decided=True, note=f"accepted by {dec.reviewed_by}: {dec.note}")
+
+
+def _level(r: dict):
+    st = r["status"]
+    if st in ("verified", "accepted") or (st == "not_applicable" and r.get("decided")):
+        return "human"
+    if st == "routed":
+        return 4 if r.get("workflow") in AUTHORISE_WORKFLOWS else "elsewhere"
+    if st in SATISFIED or st == "not_applicable":
+        return r.get("level") or 1
+    return 3
+
+
+def _help(r: dict) -> str:
+    """What Studio needs from the customer for this requirement, in one line."""
+    st = r["status"]
+    if r["level"] == 4:
+        return {"security": "Approve the tender security (AutoBonds)", "forms": "Review and sign the prepared form",
+                "pricing": "Approve the tender price"}.get(r.get("workflow"), "Authorise")
+    if st == "decision_needed":
+        return r.get("note") or "A decision is needed"
+    asks = []
+    if r.get("check_state") in ("not_established", "not_met") and r.get("check_note"):
+        asks.append(r["check_note"])
+    if r.get("shortfall"):
+        asks.append(r["shortfall"])
+    asks += [_ask(c, r["clause"]) for c in (r.get("components") or []) if c.get("status") not in SATISFIED | {"not_applicable"}][:3]
+    return "; ".join(asks) if asks else (r.get("note") or "")[:200]
 
 
 def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses, close, today, tender, matching, equipment_words,
@@ -943,17 +1110,27 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
         if not person:
             r.update(status="not_in_master", note=f"{name} (your choice) is not in the Company Master: upload their CV and certificates")
             return
+        matched = False
         try:
             for row in matching.assess_people(r.get("subject") or "", text, r.get("rule") or {}, facts):
                 if kgraph.norm(row.get("name", "")) == kgraph.norm(person.name) or len(_tokens(row.get("name", "")) & _tokens(person.name)) >= 2:
                     r["checks"] = row.get("checks") or []
+                    matched = True
                     break
         except Exception:  # noqa: BLE001
             pass
         comps = [evidence_for(person, ["cv"], "CV"), evidence_for(person, ["professional_certificate"], "academic / professional certificate")]
+        # documents prove who the person is; the checks decide whether they qualify. Both must pass.
+        cs, cnote = _check_state(r["checks"])
+        if cs is None and (not matched or (r.get("rule") or {}).get("qualifications") or (r.get("rule") or {}).get("min_years")
+                           or re.search(r"degree|bachelor|diploma|registered|years", text, re.I)):
+            cs, cnote = "not_established", "qualifications and experience not established from the records"
         r["components"] = comps
-        r["status"] = _worst([c["status"] for c in comps])
-        r["note"] = f"{person.name}: " + "; ".join(f"{ev.TYPES[c['types'][0]][0]}: {c['note']}" for c in comps)
+        r["status"] = _worst([c["status"] for c in comps] + ([cs] if cs else []))
+        r["check_state"], r["check_note"] = cs, cnote
+        r["level"] = 2 if r["status"] in SATISFIED and cs == "established" else None
+        r["note"] = f"{person.name}: " + "; ".join(f"{ev.TYPES[c['types'][0]][0]}: {c['note']}" for c in comps) + \
+            (f" — qualification: {cnote}" if cnote else "")
     elif cat == "experience" and re.search(r"sub-?\s*contractor", f"{r.get('subject')} {text}", re.I):
         r.update(status="review", note="A nominated subcontractor's own NCA practising licence and projects: they are not "
                  "the bidder's evidence and are not in PAVICON's Company Master — attach the subcontractor's documents "
@@ -973,7 +1150,7 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
             when = _iso(inc_fact.value) or date(int(str(inc_fact.value).strip()), 12, 31)
             yrs = (close - when).days / 365.25
             page = next((u for u in us if u["doc_type"] == "certificate_of_incorporation" and u["holding"] == "original"), None)
-            st = ("supported" if page else "claim_only") if yrs >= need else "partial"
+            st = ("established" if page else "claim_only") if yrs >= need else "not_met"
             c = dict(types=["certificate_of_incorporation"], entity=company.name, status=st, units=[page] if page else [], best=page,
                      note=f"{inc_fact.attribute.replace('_', ' ')} {inc_fact.value} (Company Master, p{inc_fact.page}): {yrs:.1f} years "
                           f"at closing vs {need} required" + ("" if page else "; the certificate itself is not on file"))
@@ -981,7 +1158,7 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
             return
         if inc and close:
             yrs = (close - _iso(inc["issued_on"])).days / 365.25
-            st = "supported" if yrs >= need else "partial"
+            st = "established" if yrs >= need else "not_met"
             c = dict(types=["certificate_of_incorporation"], entity=company.name, status=st, units=[inc], best=inc,
                      note=f"incorporated {inc['issued_on']}: {yrs:.1f} years at closing vs {need} required")
         else:
@@ -1015,56 +1192,114 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
         if len(names) < need:
             states.append("partial")
             r["shortfall"] = f"{len(names)} of {need} projects chosen"
+        cumulative = bool(re.search(r"cumulative|aggregate|combined|total\s+value", text, re.I))
+        required = _amount(text) or (r.get("rule") or {}).get("min_value")
+        values, seen_projects = {}, set()
         try:
             crit = s.get(Criterion, r["criterion_id"])
             for row in matching.assess_projects(facts, [crit], tender.title, close.year if close else None):
-                if any(len(_tokens(row.get("name", "")) & _tokens(n)) >= 2 for n in names):
-                    r["checks"] += [dict(c, criterion=f"{row['name']} — {c['criterion']}") for c in row.get("checks") or []]
+                n_hit = next((n for n in names if kgraph.norm(row.get("name", "")) == kgraph.norm(n)
+                              or len(_distinct(row.get("name", "")) & _distinct(n)) >= min(2, len(_distinct(n)) or 1)), None)
+                if not n_hit or n_hit in seen_projects:
+                    continue
+                seen_projects.add(n_hit)
+                values[n_hit] = row.get("value")
+                for c in row.get("checks") or []:
+                    if cumulative and c["criterion"] == "Contract value":
+                        continue  # judged on the sum below, not project by project
+                    r["checks"].append(dict(c, criterion=f"{row['name']} — {c['criterion']}"))
         except Exception:  # noqa: BLE001
             pass
+        for n in names:
+            if n not in seen_projects:
+                r["checks"].append(dict(criterion=f"{n} — record", result="unknown", detail="not assessed: project not matched in the records"))
+        if cumulative and required:
+            known = [v for v in values.values() if v]
+            total = sum(known)
+            res = "met" if total >= required else ("unknown" if len(known) < len(names) else "not_met")
+            r["checks"].append(dict(criterion="Cumulative contract value", result=res,
+                                    detail=f"KES {total:,.0f} from {len(known)} of {len(names)} projects vs KES {required:,.0f} required"))
+        cs, cnote = _check_state(r["checks"])
+        if cs:
+            states.append(cs)
         r["components"] = comps
         r["status"] = _worst(states)
+        r["check_state"], r["check_note"] = cs, cnote
+        r["level"] = 2 if r["status"] in SATISFIED else None
         r["note"] = (r.get("shortfall", "") + "; " if r.get("shortfall") else "") + "; ".join(
-            f"{c['entity']} — {ev.TYPES[c['types'][0]][0]}: {c['note']}" for c in comps)
+            f"{c['entity']} — {ev.TYPES[c['types'][0]][0]}: {c['note']}" for c in comps) + (f" — {cnote}" if cnote else "")
     elif cat == "equipment":
+        # three different numbers: claimed (the Company Master's equipment list), evidenced (logbooks, vehicle records,
+        # hire agreements — one per unit, or the plates they list) and required by the tender
         item = r.get("subject") or ""
         rule = r.get("rule") or {}
-        m = re.search(r"(\d+)\s*No\b|quantity[^0-9]{0,10}(\d+)", text, re.I)
-        need = int(rule.get("quantity") or rule.get("count") or (m.group(1) or m.group(2) if m else 1) or 1)
-        size = re.findall(r"\d+", re.sub(r"\b(19|20)\d{2}\b", "", item))
-        assets = []
+        m = re.search(r"(\d+)\s*No\b|quantity[^0-9]{0,10}(\d+)|:\s*(\d+)\s*$", text, re.I)
+        need = int(rule.get("quantity") or rule.get("count") or (next(g for g in m.groups() if g) if m else 1) or 1)
+
+        def sizes(v):
+            return set(re.findall(r"\d+", re.sub(r"\b(19|20)\d{2}\b", "", v or "")))
+        size = sizes(item)
+        assets, unsized = [], []
         for e in ents.values():
             if e.kind == "equipment" and same_equipment(e.name, item):
-                es = re.findall(r"\d+", re.sub(r"\b(19|20)\d{2}\b", "", e.name))
-                if size and es and set(size) != set(es):
+                es = sizes(e.name)
+                if size and es and es != size:
                     continue  # a 10-ton roller is not a 20-ton roller
-                assets.append(e)
-        have = 0
-        comps = []
-        for a in assets:
-            q = next((f.value for f in facts if f.attribute in ("quantity", "number", "units", "no") and kgraph.norm(f.entity_name) == kgraph.norm(a.name)), None)
+                (unsized if size and not es else assets).append(e)
+        claimed = evidenced = 0
+        comps, notes = [], []
+        for a in assets + unsized:
+            q = next((f.value for f in facts if f.attribute in ("quantity", "number", "units", "no", "qty")
+                      and kgraph.norm(f.entity_name) == kgraph.norm(a.name)), None)
             try:
-                have += max(1, int(float(str(q).split()[0]))) if q else 1
+                n = max(1, int(float(str(q).replace(",", "").split()[0]))) if q else 1
             except ValueError:
-                have += 1
-            comps.append(evidence_for(a, ["equipment_ownership"], "logbook or hire agreement"))
-        r["selected"] = [a.name for a in assets]
+                n = 1
+            if not q:
+                notes.append(f"{a.name}: quantity not stated (counted as 1)")
+            c = evidence_for(a, ["equipment_ownership"], "logbook or hire agreement")
+            proven = [u for u in c["units"] if u["holding"] == "original"]
+            units_proven = sum(max(1, len([p for p in (u.get("reference") or "").split(", ") if PLATE.fullmatch(p)])) for u in proven)
+            if a in unsized:
+                c = dict(c, status="not_established", note=f"size not stated: the tender asks for {item}")
+            else:
+                claimed += n
+                evidenced += min(n, units_proven) if proven and c["status"] in SATISFIED else 0
+            c["claimed"], c["evidenced"] = n, units_proven
+            comps.append(c)
+        r["selected"] = [a.name for a in assets + unsized]
+        r["quantities"] = dict(required=need, claimed=claimed, evidenced=evidenced)
         states = [c["status"] for c in comps] or ["missing"]
-        if have < need:
+        if claimed < need:
             states.append("partial")
-            r["shortfall"] = f"{have} of {need} {item} in the Company Master"
+            r["shortfall"] = f"{claimed} of {need} {item} in the Company Master"
+        elif evidenced < need:
+            states.append("not_established")
+            r["shortfall"] = f"{claimed} {item} claimed, ownership or hire evidence for {evidenced} of the {need} required"
         r["components"] = comps
-        r["status"] = _worst(states)
-        r["note"] = (r.get("shortfall", "") + "; " if r.get("shortfall") else "") + ("; ".join(f"{c['entity']}: {c['note']}" for c in comps) or f"no {item} in the Company Master")
+        r["status"] = _worst(states) if comps else "missing"
+        r["level"] = 1 if r["status"] in SATISFIED else None
+        r["note"] = "; ".join(x for x in [r.get("shortfall", "")] + notes if x) + ("; " if comps and (r.get("shortfall") or notes) else "") + \
+            ("; ".join(f"{c['entity']}: {c['note']}" for c in comps) or f"no {item} in the Company Master")
     elif cat == "financial" and re.search(r"financial\s+resources|line\s+of\s+credit|lines\s+of\s+credit|overdraft|cash\s+in\s+hand|cash\s+flow", f"{r.get('subject')} {text}", re.I):
         found = [u for u in us if u["doc_type"] in ("bank_facility", "bank_statement") and not u.get("duplicate_of") and not u.get("historical")]
         judged = [(*_judge(u, cl, close, today), u) for u in found]
         st, note, u = _best(judged)
         specific = bool(re.search(r"specific\s+to\s+the\s+project", text + " " + r.get("context", ""), re.I))
+        need = _amount(text)
         c = dict(types=["bank_facility", "bank_statement"], entity=company.name, status=st, units=[j[2] for j in judged], best=u,
-                 note=(note or "no bank facility letter or bank statement on file") +
-                 ("; the tender requires a line of credit / overdraft specific to this project" if specific else ""))
-        r["components"], r["status"], r["note"] = [c], st, c["note"]
+                 note=note or "no bank facility letter or bank statement on file")
+        r["components"] = [c]
+        # a bank document is not financial capacity: the amount available, and (here) a facility for this project
+        r["checks"] = [dict(criterion="Amount available", result="unknown",
+                            detail=f"not read from the bank document; KES {need:,.0f} required" if need else "not read from the bank document")]
+        if specific:
+            r["checks"].append(dict(criterion="Facility specific to this project", result="unknown",
+                                    detail="the tender requires a line of credit / overdraft specific to this project"))
+        cs, cnote = _check_state(r["checks"])
+        r["status"] = _worst([st, cs]) if u else st
+        r["check_state"], r["check_note"] = cs, cnote
+        r["note"] = c["note"] + (f" — {cnote}" if cnote else "")
     elif cat == "financial" and re.search(r"ebitda|debt\s+profile|interest\s+cover", f"{r.get('subject')} {text}", re.I):
         r.update(status="review", calculation=True,
                  note="Calculated from the audited statements (EBITDA / interest for each year): see the audited-years "
@@ -1087,15 +1322,43 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
             c = evidence_for(p, ["audited_accounts"], f"audited statements for {y}")
             comps.append(c)
             states.append(c["status"])
+        need = _amount(text) if re.search(r"turnover|revenue|sales", text, re.I) else None
+        if need:
+            from .binding import num
+            figs = {}
+            for y in years:
+                p = next((e for e in ents.values() if e.kind == "financial_period" and e.key == y), None)
+                fs = [f for f in kgraph.facts_by_entity(s, company.id, facts).get(p.id, [])] if p else []
+                v = next((num(f.value) for f in fs if re.search(r"turnover|revenue|sales", f.attribute, re.I) and num(f.value)), None)
+                figs[y] = v
+            avg = re.search(r"average", text, re.I)
+            known = {y: v for y, v in figs.items() if v}
+            if len(known) < len(years):
+                res, det = "unknown", f"turnover not read for {', '.join(y for y in years if not figs[y])}"
+            elif avg:
+                mean = sum(known.values()) / len(known)
+                res, det = ("met" if mean >= need else "not_met"), f"average KES {mean:,.0f} vs KES {need:,.0f}"
+            else:
+                below = [y for y, v in known.items() if v < need]
+                res = "not_met" if below else "met"
+                det = "; ".join(f"{y}: KES {v:,.0f}" for y, v in sorted(known.items())) + f" vs KES {need:,.0f} each year"
+            r["checks"] = [dict(criterion="Turnover", result=res, detail=det)]
+            cs, cnote = _check_state(r["checks"])
+            states.append(cs)
+            r["check_state"], r["check_note"] = cs, cnote
         r["selected"] = years
         r["components"] = comps
         r["status"] = _worst(states)
-        r["note"] = "; ".join(f"{c['entity']}: {c['note']}" for c in comps)
+        r["level"] = 2 if r["status"] in SATISFIED and need else (1 if r["status"] in SATISFIED else None)
+        r["note"] = "; ".join(f"{c['entity']}: {c['note']}" for c in comps) + (f" — {r['check_note']}" if r.get("check_note") else "")
 
 
 # ================================================================== decisions, requests, resolver, manifest
 
 def decide(job_id: int, org_id: int, user: str | None, obligation_key: str, decision: str, note: str) -> None:
+    """A person's decision on one requirement, stored with the full basis it was made on (see _basis)."""
+    if not (user or "").strip():
+        raise ValueError("A decision must be made by a signed-in person")
     if decision not in ("accepted", "not_applicable", "withdrawn"):
         raise ValueError("Unknown decision")
     if not note.strip():
@@ -1137,6 +1400,15 @@ def _ask(c: dict, clause: dict) -> str:
 
 
 def sync_requests(job_id: int, org_id: int, assessed: dict | None = None) -> list[EvidenceObligationRequest]:
+    """See _sync_requests. Safe when two page loads sync at once (unique request keys; the second re-reads)."""
+    a = assessed or assess(job_id, org_id)
+    try:
+        return _sync_requests(job_id, org_id, a)
+    except IntegrityError:
+        return _sync_requests(job_id, org_id, a)
+
+
+def _sync_requests(job_id: int, org_id: int, assessed: dict | None = None) -> list[EvidenceObligationRequest]:
     """One request per gap in one component of one obligation; history kept. Resolved only by positive evidence
     (verified, accepted) or a recorded not-applicable decision — never by an upload alone."""
     a = assessed or assess(job_id, org_id)
@@ -1209,30 +1481,51 @@ def update_request(job_id: int, rid: int, status: str, note: str, user: str | No
         s.add(EvidenceRequestEvent(request_id=q.id, status=status, note=note.strip() or None, actor=user))
 
 
+def check_source(s, org_id: int, document_id: int | None, page_from: int | None = None, page_to: int | None = None) -> Document:
+    """The integrity gate for one source: it exists, belongs to the organisation, the file on disk is readable and is
+    byte-for-byte the file that was read (SHA-256), and the pages exist. Raises ValueError with the reason."""
+    d = s.get(Document, document_id) if document_id else None
+    if not d:
+        raise ValueError("Source document not on file")
+    owner = s.get(Company, d.owner_id) if d.owner_type in ("company", "company_section") else s.get(Tender, d.owner_id)
+    if not owner or owner.org_id != org_id:
+        raise ValueError("Source outside your organisation")
+    if d.owner_type == "company":
+        sha = _file_sha(d.path)
+        if sha is None:
+            raise ValueError(f"Source file cannot be read: {d.filename}")
+        if not d.sha256 or sha != d.sha256:
+            raise ValueError(f"Source file changed since it was read: {d.filename}")
+    n = len(d.pages or [])
+    for p in (page_from, page_to):
+        if p is not None and not (1 <= int(p) <= max(n, 1)):
+            raise ValueError(f"Page {p} is outside {d.filename} ({n} pages)")
+    if page_from and page_to and page_to < page_from:
+        raise ValueError("Page range is reversed")
+    return d
+
+
 def resolve_ref(s, org_id: int, ref, job_id: int | None = None) -> dict:
     """What a reference points at, checked: unit:<id>, an evidence_ref id, fact:<id>, doc:<id>:p<n>. A reference is
-    provenance, not approval; documents are checked against their stored hash."""
-    def own_doc(d):
-        owner = s.get(Company, d.owner_id) if d.owner_type in ("company", "company_section") else s.get(Tender, d.owner_id)
-        if not owner or owner.org_id != org_id:
-            raise ValueError("Source outside your organisation")
-        if d.sha256 and len(d.sha256) == 64 and d.owner_type == "company" and _file_sha(d.path) not in (None, d.sha256):
-            raise ValueError("Source file changed since it was read")
-        return d
+    provenance, not approval; every document behind it passes check_source."""
     m = re.fullmatch(r"unit:(\d+)", str(ref))
     if m:
         u = s.get(EvidenceUnit, int(m.group(1)))
         if not u or u.org_id != org_id:
             raise ValueError("Evidence not found")
-        d = own_doc(s.get(Document, u.document_id)) if u.document_id else None
-        return dict(kind="evidence_unit", id=u.id, revision=u.revision, status=u.status, document_id=u.document_id,
-                    page_from=u.page_from, page_to=u.page_to, sha256=d.sha256 if d else None, holding=u.holding, certified=u.certified)
+        latest = s.query(EvidenceUnit).filter_by(company_id=u.company_id, unit_key=u.unit_key).order_by(EvidenceUnit.revision.desc()).first()
+        d = check_source(s, org_id, u.document_id, u.page_from, u.page_to) if u.document_id else None
+        if d and u.source_sha256 and d.sha256 != u.source_sha256:
+            raise ValueError("The source changed after this evidence was confirmed")
+        return dict(kind="evidence_unit", id=u.id, revision=u.revision, latest_revision=latest.revision if latest else u.revision,
+                    status=latest.status if latest else u.status, document_id=u.document_id, page_from=u.page_from,
+                    page_to=u.page_to, sha256=d.sha256 if d else None, holding=u.holding, certified=u.certified)
     if isinstance(ref, int) or str(ref).isdigit():
         e = s.get(EvidenceRef, int(ref))
         if not e or not (e.org_id == org_id or (e.org_id is None and e.kind == "web_page")):
             raise ValueError("Reference outside your organisation")
         if e.document_id:
-            own_doc(s.get(Document, e.document_id))
+            check_source(s, org_id, e.document_id)
         return dict(kind=e.kind, id=e.id, document_id=e.document_id, url=e.url, excerpt=e.excerpt, sha256=e.sha256)
     m = re.fullmatch(r"fact:(\d+)", str(ref))
     if m:
@@ -1243,32 +1536,56 @@ def resolve_ref(s, org_id: int, ref, job_id: int | None = None) -> dict:
                     page=f.page, excerpt=f.excerpt, verified_quote=f.verified_quote)
     m = re.fullmatch(r"doc:(\d+):p(\d+)", str(ref))
     if m:
-        d = own_doc(s.get(Document, int(m.group(1))))
+        d = check_source(s, org_id, int(m.group(1)), int(m.group(2)), int(m.group(2)))
         return dict(kind="page", document_id=d.id, page=int(m.group(2)), sha256=d.sha256)
     raise ValueError("Unsupported reference")
 
 
 def manifest(job_id: int, org_id: int) -> dict:
-    """The exact original pages the response relies on, per requirement, and what is still outstanding. Submission
-    Studio assembles from this; it is a working manifest until every requirement is verified."""
+    """The attachment manifest Submission Studio assembles from: for every satisfied requirement, the exact original
+    pages it relies on, each passed through the integrity gate (file present and unchanged, pages exist, evidence not
+    withdrawn or stale, decision basis current). Anything that fails the gate is listed under 'rejected' with its reason
+    and never appears as an attachment. The manifest is always a DRAFT: approval is Submission Studio's final step."""
     a = assess(job_id, org_id)
+    attachments, rejected, outstanding = [], [], []
     with session_scope() as s:
-        docs = {d.id: d for d in s.query(Document).filter(Document.id.in_({u["document_id"] for u in a["units"] if u.get("document_id")} or {0})).all()}
-    items, outstanding = [], []
-    for r in a["rows"]:
-        used = [c["best"] for c in r.get("components", []) if c.get("best") and c["status"] in GOOD | {"needs_certified_copy"}]
-        if r["status"] in ("verified", "accepted", "supported") and used:
-            for u in used:
-                d = docs.get(u.get("document_id"))
-                items.append(dict(requirement=r["label"], text=r["text"][:200], status=r["status"], entity=u["entity_name"],
-                                  document=ev.TYPES.get(u["doc_type"], (u["doc_type"],))[0], document_id=u.get("document_id"),
-                                  file=d.filename if d else None, sha256=d.sha256 if d else None, pages=[u.get("page_from"), u.get("page_to")],
-                                  holding=u["holding"], certified=u.get("certified"), confirmed=u.get("confirmed", False)))
-        elif r["status"] not in ("not_applicable",):
-            outstanding.append(dict(requirement=r["label"], status=r["status"], note=r.get("note", "")[:400]))
-    return dict(job_id=job_id, closing=str(a["closing"]) if a["closing"] else None, documents_ready=a["docs_ready"],
-                ready=False, items=items, outstanding=outstanding,
-                note="Working manifest: 'ready' stays false until forms, pricing, tender security and submission are complete")
+        for r in a["rows"]:
+            if r["status"] in ("not_applicable", "routed"):
+                continue
+            if r["status"] not in SATISFIED or r.get("stale"):
+                outstanding.append(dict(requirement=r["label"], status=r["status"], level=r.get("level"),
+                                        note=(r.get("stale") or r.get("note") or "")[:400]))
+                continue
+            for c in r.get("components", []):
+                u = c.get("best")
+                if c.get("status") == "not_applicable":
+                    continue
+                if not u or c.get("status") not in SATISFIED or not u.get("document_id"):
+                    rejected.append(dict(requirement=r["label"], reason=f"component not satisfied: {c.get('status')}"))
+                    continue
+                if u.get("stale_confirmation"):
+                    rejected.append(dict(requirement=r["label"], reason=u["stale_confirmation"]))
+                    continue
+                try:
+                    d = check_source(s, org_id, u["document_id"], u.get("page_from"), u.get("page_to"))
+                    if u.get("unit_id"):
+                        latest = (s.query(EvidenceUnit).filter_by(unit_key=u["unit_key"]).order_by(EvidenceUnit.revision.desc()).first())
+                        if latest and (latest.status == "withdrawn" or latest.revision != u.get("revision")):
+                            raise ValueError("the evidence was withdrawn or revised after this assessment")
+                except ValueError as e:
+                    rejected.append(dict(requirement=r["label"], reason=str(e)))
+                    continue
+                attachments.append(dict(requirement=r["label"], text=r["text"][:200], status=r["status"], level=r.get("level"),
+                                        entity=u["entity_name"], document=ev.TYPES.get(u["doc_type"], (u["doc_type"],))[0],
+                                        document_id=d.id, file=d.filename, sha256=d.sha256,
+                                        pages=[u.get("page_from"), u.get("page_to")], holding=u["holding"],
+                                        certified=u.get("certified"), confirmed=u.get("confirmed", False),
+                                        unit_key=u["unit_key"], revision=u.get("revision"),
+                                        method="confirmed by a person" if u.get("confirmed") else "established automatically"))
+    return dict(job_id=job_id, state="draft", approved=False, closing=str(a["closing"]) if a["closing"] else None,
+                documents_ready=a["docs_ready"] and not rejected, attachments=attachments, rejected=rejected,
+                outstanding=outstanding, generated=datetime.now(timezone.utc).isoformat(),
+                note="Draft: every attachment passed the integrity gate at the time shown. Approval happens in Submission Studio.")
 
 
 def choose_person(job_id: int, org_id: int, user: str | None, key: str, name: str) -> None:

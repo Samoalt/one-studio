@@ -78,18 +78,34 @@ def test_price_library_end_to_end(qs_engine):
     r = client.post("/price-library/publish", data={"evidence_id": own_ev, "basis": "published_by_supplier", "note": "https://example.com"},
                     follow_redirects=False)
     assert "stay+private" in r.headers["location"] or "stay%20private" in r.headers["location"]
-    client.post("/price-library/publish", data={"evidence_id": cat_ev, "basis": "published_by_supplier",
+    r = client.post("/price-library/publish", data={"evidence_id": cat_ev, "basis": "published_by_supplier",
+                                                    "note": "Price list on https://muthokinju.example/prices"}, follow_redirects=False)
+    assert "preview=" in r.headers["location"] and "n=1" in r.headers["location"]  # step 1: what would become shared
+    with session_scope() as s:
+        assert s.query(PriceObservation).filter_by(source="supplier_catalogue").one().scope == "private"
+    client.post("/price-library/publish", data={"evidence_id": cat_ev, "basis": "published_by_supplier", "confirm_prices": "1",
                                                 "note": "Price list on https://muthokinju.example/prices"})
     with session_scope() as s:
         cat = s.query(PriceObservation).filter_by(source="supplier_catalogue").one()
         assert cat.scope == "supplier" and cat.org_id is None
         assert s.query(EvidenceRef).filter_by(kind="publication_authority").count() == 1
+        from app.models import CataloguePublication
+        pub = s.query(CataloguePublication).one()
+        assert pub.prices == 1 and pub.basis == "published_by_supplier" and pub.evidence_id == cat_ev
+        pub_id = pub.id
 
     # another organisation sees the verified catalogue, never our private list
     with session_scope() as s:
         found_b = pricelib.find_for_lines(s, org_b, [l1, l2], None)
     assert l1["item_id"] in found_b and l2["item_id"] not in found_b
     assert "Muthokinju" in b.get("/price-index?q=" + l1["search_hint"].split()[0]).text
+    # withdrawal: back to our organisation only; the record stays
+    client.post("/price-library/withdraw", data={"publication_id": pub_id, "reason": "supplier asked us to"})
+    with session_scope() as s:
+        assert l1["item_id"] not in pricelib.find_for_lines(s, org_b, [l1], None)
+        assert l1["item_id"] in pricelib.find_for_lines(s, org_a, [l1], None)
+    client.post("/price-library/publish", data={"evidence_id": cat_ev, "basis": "published_by_supplier", "confirm_prices": "1",
+                                                "note": "Price list on https://muthokinju.example/prices"})
 
     # 3. batching: identical wording + unit + spec is searched once
     dup = dict(l3, item_id="IDUP")

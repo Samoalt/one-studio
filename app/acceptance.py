@@ -67,7 +67,12 @@ def report(job_id: int) -> int:
         for r in a["rows"]:
             if r["stage"] != stage:
                 continue
-            print(f"\n{r['label']} [{r['status'].upper()}]  tender p{r.get('page')}: {r['text'][:160]}")
+            lv = {1: "auto", 2: "matched", 3: "NEEDS HELP", 4: "AUTHORISE", "human": "decided", "elsewhere": "elsewhere"}.get(r.get("level"), "")
+            print(f"\n{r['label']} [{r['status'].upper()} · {lv}]  tender p{r.get('page')}: {r['text'][:160]}")
+            if r.get("stale"):
+                print("   STALE:", r["stale"])
+            if r.get("quantities"):
+                print("   quantity:", r["quantities"])
             cl = r["clause"]
             flags = [x for x in (cl["certified"] and "certified copy", cl["categories"] and f"NCA {cl['categories']} only",
                                  cl["recency_months"] and f"issued within {cl['recency_months']} months", cl["condition"]) if x]
@@ -87,6 +92,17 @@ def report(job_id: int) -> int:
             for ch in (r.get("checks") or [])[:5]:
                 print(f"     check {ch.get('criterion')}: {ch.get('result')} — {ch.get('detail')}")
     print("\nstatus counts:", a["counts"])
+    L = a["levels"]
+    print(f"autonomy: established automatically {L[1]}, resolved by matching {L[2]}, needs your help {L[3]}, "
+          f"to authorise {L[4]}, decided by a person {L['human']}, elsewhere {L['elsewhere']}")
+    print("\n--- Studio needs your help with ---")
+    for h in a["help"]:
+        print(f" {'[authorise] ' if h['level'] == 4 else ''}{h['label']}: {h['ask'][:220]}")
+    m = ei.manifest(job_id, org)
+    print(f"\nmanifest (draft): {len(m['attachments'])} attachments passed the integrity gate; {len(m['rejected'])} rejected; "
+          f"{len(m['outstanding'])} requirements outstanding")
+    for x in m["rejected"]:
+        print("  rejected:", x["requirement"], "—", x["reason"])
     return 0 if same else 1
 
 
