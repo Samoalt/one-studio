@@ -47,10 +47,10 @@ def load_handbook(src, region="S. Rift"):
             v = float(v)
         except (TypeError, ValueError):
             continue
-        sub = (r[2] or "").strip()
+        sub = str(r[2] or "").strip()
         rates.append({"code": r[0], "description": f"{sub} - {r[3]}" if sub and sub.lower() not in r[3].lower() else r[3],
                       "attr_text": r[3], "display": r[3], "unit": unit_of(str(r[4] or "")), "raw_unit": r[4], "rate": v,
-                      "trade": r[1], "notes": note, "source": f"Costs Handbook 2025/26 p{r[pg]} ({region})"})
+                      "trade": str(r[1]) if r[1] is not None else None, "notes": note, "source": f"Costs Handbook 2025/26 p{r[pg]} ({region})"})
     ws = wb["CPU Rates"]
     prev = {}
     for r in list(ws.iter_rows(values_only=True))[1:]:
@@ -64,8 +64,8 @@ def load_handbook(src, region="S. Rift"):
             v = float(r[5])
         except (TypeError, ValueError):
             continue
-        sub = (r[2] or "").strip()
+        sub = str(r[2] or "").strip()
         rates.append({"code": r[0], "description": f"{sub} - {r[3]}" if sub and sub.lower() not in r[3].lower() else r[3],
                       "attr_text": r[3], "display": r[3], "unit": unit_of(str(r[4] or "")), "raw_unit": r[4], "rate": v,
-                      "trade": r[1], "notes": r[8], "source": f"Costs Handbook 2025/26 p{r[6]} (CPU rate)"})
+                      "trade": str(r[1]) if r[1] is not None else None, "notes": r[8], "source": f"Costs Handbook 2025/26 p{r[6]} (CPU rate)"})
     return rates

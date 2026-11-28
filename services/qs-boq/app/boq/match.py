@@ -197,6 +197,10 @@ class Library:
     def __init__(self, rates):
         self.rates = rates
         for r in self.rates:
+            # rate books carry numbers where text is expected (a trade coded 12, a description that is a size):
+            # always text from here on
+            r["trade"] = str(r["trade"]).strip() if r.get("trade") not in (None, "") else None
+            r["description"] = str(r.get("description") if r.get("description") is not None else "")
             r["_norm"] = " ".join(tokens(((r.get("trade") or "") + " " + r["description"])))
             r["_own"] = " ".join(tokens(r["description"]))
             r["_attrs"] = attrs(r.get("attr_text") or r["description"])
