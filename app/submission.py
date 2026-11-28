@@ -193,13 +193,16 @@ def examine(jid,org,*,include_bytes=False):
                             strict_pdf(s,j,int(did),int(pnum[1:]),int(pnum[1:]),owner=d.owner_type,cache=cache)
                         except ValueError as e: issue('forms','blocking',fld.id,f'{name}: {e}')
                 for trace in a.trace or []:
-                    if trace.get('step')=='financial_examiner' and (trace.get('note') or trace.get('reason')): issue('financial','exception',fld.id,str(trace.get('note') or trace.get('reason')))
+                    if trace.get('step')=='financial_examiner' and (trace.get('note') or trace.get('reason')): issue('financial','exception','statements',str(trace.get('note') or trace.get('reason')))
         if not forms: issue('forms','exception','empty','No bidder forms prepared for this tender yet')
         try: assessment=ei.assess(jid,org)
         except Exception as e:
             assessment={'rows':[],'check':{},'closing':None}; issue('evidence','blocking','assessment','Evidence assessment unavailable: '+type(e).__name__)
         check=assessment.get('check',{})
-        if not assessment.get('rows') or check.get('numbering_gaps') or check.get('summary_items_not_in_checklist'): issue('requirements','exception','register','Requirement register empty or incomplete; reconcile tender instructions')
+        if not assessment.get('rows'): issue('requirements','blocking','register','Requirement register empty: the tender has not been read')
+        elif check.get('numbering_gaps') or check.get('summary_items_not_in_checklist'):
+            gaps=', '.join(map(str,check.get('numbering_gaps') or []))[:200]; extra='; '.join(map(str,check.get('summary_items_not_in_checklist') or []))[:300]
+            issue('requirements','exception','register','Requirement register may be incomplete'+(f' — numbering gaps: {gaps}' if gaps else '')+(f' — in the tender summary but not the checklist: {extra}' if extra else ''))
         items,register=evidence_checks(s,j,org,assessment,issue,cache)
         # Read routed obligations; routing is not satisfaction.
         routed={r.get('workflow') for r in register if r['status']=='routed'}

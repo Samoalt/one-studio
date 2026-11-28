@@ -260,11 +260,23 @@ def submission(job_id: int) -> int:
             print(f"tender instruction — {k}: {v[:200]}")
     print(f"forms {len(exam['forms'])}; evidence page references {len(exam['evidence'])}; pricing {'approved' if (exam.get('pricing') or {}).get('approved') else 'not approved'}; "
           f"technical {'revision ' + str(exam['technical']['revision']) + ' ' + exam['technical']['approval'] if exam.get('technical') else 'none'}")
+    import re as _re
+    from collections import OrderedDict
     for sev in ("blocking", "exception", "action"):
         fs = [f for f in exam["findings"] if f["severity"] == sev]
         print(f"\n{sev}: {len(fs)}")
-        for f in fs[:60]:
-            print(f"   [{f['domain']}] {f['message'][:220]}")
+        # form fields are grouped per form and reason, so the list reads as work to do, not as a field dump
+        groups, other = OrderedDict(), []
+        for f in fs:
+            m = _re.match(r"(.+?): (.+): ([a-z_ ]+|authorised signature/seal required|outstanding proposed commitment)$", f["message"])
+            if f["domain"] in ("forms", "execution") and m:
+                groups.setdefault((f["domain"], m.group(1), m.group(3)), []).append(m.group(2))
+            else:
+                other.append(f)
+        for f in other:
+            print(f"   [{f['domain']}] {f['message'][:400]}")
+        for (dom, form, why), fields in groups.items():
+            print(f"   [{dom}] {form} — {why.replace('_', ' ')}: {len(fields)} field(s): {'; '.join(dict.fromkeys(fields))[:300]}")
     opt = sub.default_options(exam)
     print(f"\ncomposition: {opt}")
     rid = sub.queue(job_id, org, "acceptance", opt)
