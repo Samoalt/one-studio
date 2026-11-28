@@ -35,7 +35,9 @@ TYPES = {
                        r"tax compliance|\btcc\b", 12),
     "nca_registration": ("NCA registration certificate", r"national construction authority|\bnca\s?\d\b|contractor registration certificate|certificate of registration as a contractor",
                          r"\bnca\b.{0,60}registration|registration certificate.{0,60}(national construction|\bnca\b)|registered with the national construction|\bnca\s*(category\s*)?\d", 12),
-    "nca_practising": ("NCA practising licence", r"practi[cs]ing licen[cs]e|annual practi[cs]ing", r"practi[cs]ing licen[cs]e", 12),
+    "nca_practising": ("NCA practising licence", r"practi[cs]ing licen[cs]e|annual practi[cs]ing|"
+                                                 r"this licen[cs]e is the property of the national construction authority",
+                       r"practi[cs]ing licen[cs]e", 12),
     "business_permit": ("Single business permit / trade licence", r"single business permit|unified business permit|trade licen[cs]e|business permit",
                         r"business permit|trade licen[cs]e|single business", "calendar_year"),
     "agpo": ("AGPO certificate", r"\bagpo\b|access to government procurement opportunities",

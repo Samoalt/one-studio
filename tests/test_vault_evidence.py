@@ -404,3 +404,16 @@ def test_choose_a_person_the_tender_evaluates_but_prepare_did_not_ask():
     client.post(f"/jobs/{jid}/evidence/person", data={"key": row["choose_key"], "name": "Peter Otieno"})
     row = next(r for r in ei.assess(jid, org, today=TODAY)["rows"] if r.get("subject") == "Site Agent")
     assert row["selected"] == ["Peter Otieno"] and row["status"] != "decision_needed"
+
+
+def test_nca_licence_pages_and_vehicle_records_are_originals():
+    lic = "NCA NATIONAL CONSTRUCTION AUTHORITY 1. This license is the property of the National Construction Authority"
+    assert evidence.page_type(lic) == "nca_practising"
+    cid = _onboard([
+        ("profile.txt", "legal_name: Acme Builders Limited\nEQUIPMENT: Tipper Truck 15 ton | quantity=2 | ownership=owned\f"
+                        "S005164W 7500 Commercial Goods Paid KBT678Q ISUZU TXD71 ACME BUILDERS LIMITED PICK-UP Tipper Diesel 2011\f" + lic)])
+    with session_scope() as s:
+        us = ei.units(s, cid)
+    tip = [u for u in us if u["entity_name"] == "Tipper Truck 15 ton" and u["holding"] == "original"]
+    assert tip and tip[0]["page_from"] == 2 and "KBT678Q" in tip[0]["reference"]
+    assert any(u["doc_type"] == "nca_practising" and u["page_from"] == 3 for u in us)

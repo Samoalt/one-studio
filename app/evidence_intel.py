@@ -29,6 +29,7 @@ CERT_STAMP = re.compile(r"commissioner\s+for\s+oaths|certified\s+(as\s+a\s+)?tru
                         r"advocate\s*(&|and)\s*commissioner", re.I)
 CERT_CLAUSE = re.compile(r"certified\s+(true\s+)?(cop|letter|joint|agreement|statement)|certified\s+by\s+(a\s+)?commissioner|"
                          r"commissioner\s+for\s+oaths|notari[sz]ed", re.I)
+PLATE = re.compile(r"\bK[A-Z]{2}\s?\d{3}[A-Z]\b")  # Kenyan registration plates: KBT 678Q
 CV_MARKERS = re.compile(r"curriculum vitae|\bc\.?v\b|personal (details|information|profile)|date of birth|nationality|"
                         r"(academic|educational) (qualifications|background)|work experience|employment (history|record)|"
                         r"professional experience|key qualifications", re.I)
@@ -372,6 +373,20 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
                         add(e, k, did, i + 1, _run(pages, i + 1, {k}, 2), "original", "company_master", [f.id for f in fs],
                             f"logbook / agreement naming {e.name}")
                         found = True
+            if not found and words:
+                # a motor vehicle record (NTSA search / logbook register): rows of Kenyan plates in the company's name
+                main = sorted(words, key=len, reverse=True)[0]
+                own = kgraph.norm(company.name).split()[0] if company.name else ""
+                for did, d in docs.items():
+                    pages = _pages(d)
+                    for i, t in enumerate(pages):
+                        if own and main in (t or "").lower() and own in kgraph.norm(t) and len(PLATE.findall(t or "")) >= 1 \
+                                and re.search(main + r".{0,120}" + PLATE.pattern + "|" + PLATE.pattern + r".{0,200}" + main, t or "", re.I | re.S):
+                            plates = sorted(set(PLATE.findall(t)))
+                            add(e, "equipment_ownership", did, i + 1, i + 1, "original", "company_master", [f.id for f in fs],
+                                f"motor vehicle record: {main} registered to {company.name} ({', '.join(plates[:4])})",
+                                reference=", ".join(plates[:6])[:120])
+                            found = True
             if not found and fs:
                 did, pgs = next(iter(loc.items()), (None, set()))
                 add(e, "equipment_ownership", did, min(pgs) if pgs else None, max(pgs) if pgs else None, "claim", "company_master",
