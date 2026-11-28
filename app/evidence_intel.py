@@ -1297,8 +1297,8 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
         r["components"] = comps
         r["status"] = _worst(states) if comps else "missing"
         r["level"] = 1 if r["status"] in SATISFIED else None
-        r["note"] = "; ".join(x for x in [r.get("shortfall", "")] + notes if x) + ("; " if comps and (r.get("shortfall") or notes) else "") + \
-            ("; ".join(f"{c['entity']}: {c['note']}" for c in comps) or f"no {item} in the Company Master")
+        r["note"] = "; ".join(x for x in [r.get("shortfall", "")] + notes
+                              + ["; ".join(f"{c['entity']}: {c['note']}" for c in comps) or ("" if r.get("shortfall") else f"no {item} in the Company Master")] if x)
     elif cat == "financial" and re.search(r"financial\s+resources|line\s+of\s+credit|lines\s+of\s+credit|overdraft|cash\s+in\s+hand|cash\s+flow", f"{r.get('subject')} {text}", re.I):
         found = [u for u in us if u["doc_type"] in ("bank_facility", "bank_statement") and not u.get("duplicate_of") and not u.get("historical")]
         judged = [(*_judge(u, cl, close, today), u) for u in found]

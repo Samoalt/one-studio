@@ -113,8 +113,28 @@ def evidence_checks(s,j,org,assessment,issue,cache):
             issue('evidence' if status not in ('not_met','not_established') else 'qualification',
                   'blocking' if mandatory else 'exception',key,f'{label}: {status.replace("_"," ")} — {(r.get("note") or "")[:300]}')
         for c in comps:
-            if c.get('status') not in ei.SATISFIED: continue
             u=c.get('best') or {}
+            if c.get('status') not in ei.SATISFIED:
+                # the draft still shows where this requirement stands: the best pages on record (marked, never in an
+                # execution copy), or a page saying what is to be inserted
+                if status in ('routed','not_applicable') or c.get('status') in ('not_applicable','routed'): continue
+                why=(c.get('note') or c.get('status') or '').replace('_',' ')[:300]
+                if u.get('document_id') and u.get('page_from'):
+                    try:
+                        d,raw=strict_pdf(s,j,u['document_id'],u.get('page_from'),u.get('page_to'),u.get('source_sha256'),cache=cache)
+                        items.append(dict(requirement=label,requirement_key=key,stage=r.get('stage'),document_id=d.id,filename=d.filename,sha256=d.sha256,
+                                          pages=[u['page_from'],u['page_to']],unit_key=u.get('unit_key'),unit_revision=u.get('revision'),
+                                          status=c['status'],holding=u.get('holding'),entity=u.get('entity_name'),draft_only=why,
+                                          method='best available — not yet acceptable'))
+                        continue
+                    except ValueError: pass
+                from .evidence import TYPES as _DT
+                names=[(_DT.get(x) or (x.replace('_',' '),))[0] for x in c.get('types') or []]
+                what=' or '.join(names) or 'document'
+                if c.get('entity') and str(c['entity']) not in what: what=f"{what} — {c['entity']}"
+                items.append(dict(requirement=label,requirement_key=key,stage=r.get('stage'),missing=what,
+                                  draft_only=why,status=c.get('status')))
+                continue
             if u.get('holding')!='original' or not u.get('document_id'): continue
             try:
                 if u.get('historical') or u.get('duplicate_of'): raise ValueError('historical or duplicate evidence selected')
@@ -266,7 +286,7 @@ def examine(jid,org,*,include_bytes=False):
         if not tf.get('submission_method'): issue('submission','action','instructions','Confirm delivery, volume order, signing and packaging against original tender in consolidated review')
         # Source integrity check for selected pages even if no human review was needed.
         for item in items:
-            if include_bytes: blobs[f'doc:{item["document_id"]}']=cache[item['document_id']]
+            if include_bytes and item.get('document_id'): blobs[f'doc:{item["document_id"]}']=cache[item['document_id']]
         # Re-read with a fresh session; SQLAlchemy's identity map must not hide concurrent edits.
         with session_scope() as fresh:
             j2,c2,t2=owned(fresh,jid,org); after=source_state(fresh,j2,c2,t2)
@@ -280,7 +300,7 @@ def examine(jid,org,*,include_bytes=False):
 
 # ----- Render only from examiner's captured sources --------------------------------
 from docx import Document as Docx
-from docx.shared import Pt, Cm
+from docx.shared import Pt, Cm, Inches
 from .config import settings
 
 
@@ -350,12 +370,21 @@ def technical_inputs(technical):
         d=doc('Work programme')
         c=result.get('contract') or {}
         d.add_paragraph(f"Programme: {result.get('working_days')} working days. Time for completion: {c.get('period') or 'not stated'} ({c.get('basis') or ''}).")
-        table=d.add_table(rows=1,cols=7); table.style='Light Grid Accent 1'
-        for cell,label in zip(table.rows[0].cells,['No.','Work package','Start','Finish','Days','Float','How the duration was set']): cell.text=label
+        table=d.add_table(rows=1,cols=7); table.style='Light Grid Accent 1'; table.autofit=False
+        widths=[Inches(w) for w in (0.55,2.75,0.7,0.7,0.45,0.45,0.9)]
+        for cell,label in zip(table.rows[0].cells,['No.','Work package','Start','Finish','Days','Float','Basis']): cell.text=label
         for x in result['schedule']:
+            basis=('calculated' if x.get('duration_basis','').startswith(('cost','milestone','spans')) else
+                   'agent' if 'Agent' in x.get('duration_basis','') else 'set')+(' · critical' if x.get('critical') else '')
             vals=[x['id'],x['title'],x.get('start') or f"day {x['early_start']+1}",x.get('finish') or f"day {x['early_finish']}",x['duration'],
-                  x['float'],x.get('duration_basis','')+(' · CRITICAL' if x.get('critical') else '')]
+                  x['float'],basis]
             for cell,v in zip(table.add_row().cells,vals): cell.text=str(v)
+        for col,w in zip(table.columns,widths): col.width=w
+        for row in table.rows:
+            for cell,w in zip(row.cells,widths):
+                cell.width=w
+                for par in cell.paragraphs:
+                    for run in par.runs: run.font.size=Pt(8.5)
         out.append(save(d,'programme','Work programme'))
     names={r['id']:r['name'] for r in ctx.get('resources',[])}|{p['id']:p['name'] for p in model.get('proposed_resources') or []}
     alloc=[(a,x) for a in model.get('activities') or [] for x in a.get('allocations') or []]
@@ -414,6 +443,11 @@ def _runs(pages):
     return runs
 
 
+def _short(t,n=70):
+    t=re.sub(r'\s+',' ',str(t or '')).strip()
+    return t if len(t)<=n else t[:n].rsplit(' ',1)[0]+'…'
+
+
 def _words(t): return set(re.findall(r'[a-z]{4,}',(t or '').lower()))-{'form','tender','with','from','that','this','shall','provide','duly','signed','stamped','format'}
 
 
@@ -428,10 +462,18 @@ def section_inputs(data,blobs,forms=(),opt=None):
     placed_forms=set(); placed={}  # (document_id, page) -> requirement key that placed it
     def evidence_part(kind,items,title_prefix=''):
         by_doc={}
+        for it in [x for x in items if x.get('missing')]:
+            sections[kind].append(dict(kind=kind,key=f"missing-{it['requirement_key']}-{len(sections[kind])}",
+                                       title=f"{title_prefix}{it['missing']} (to be inserted)",
+                                       pdf=_notice_pdf(f"{it['requirement']}: {it['missing']}",[f"To be inserted: {it['missing']}.",f"Why: {it['draft_only']}",
+                                                                                                'This page is a placeholder in the draft and is never part of an execution copy.']),
+                                       source={'placeholder':True,'requirement_keys':[it['requirement_key']]}))
+        items=[x for x in items if not x.get('missing')]
         for it in items:
-            d=by_doc.setdefault(it['document_id'],dict(filename=it['filename'],sha256=it['sha256'],pages={}))
+            d=by_doc.setdefault((it['document_id'],bool(it.get('draft_only'))),dict(id=it['document_id'],filename=it['filename'],sha256=it['sha256'],pages={},
+                                                                                     draft_only=it.get('draft_only')))
             for p in range(it['pages'][0],it['pages'][1]+1): d['pages'].setdefault(p,[]).append(it['requirement_key'])
-        for doc_id,d in by_doc.items():
+        for (doc_id,_),d in by_doc.items():
             raw=blobs[f'doc:{doc_id}']
             if sha(raw)!=d['sha256']: raise ValueError('Captured source hash changed')
             new=[p for p in d['pages'] if (doc_id,p) not in placed]
@@ -439,9 +481,13 @@ def section_inputs(data,blobs,forms=(),opt=None):
                 placed.setdefault((doc_id,p),d['pages'][p][0])
             for pp in _runs(new):
                 reqs=sorted({k for p in pp for k in d['pages'][p]})
-                sections[kind].append(dict(kind=kind,key=f'evidence-{doc_id}-{pp[0]}',title=f'{title_prefix}{d["filename"]} · source pages {pp[0]}–{pp[-1]}',
-                                           pdf=extract_pages(raw,pp),source={'document_id':doc_id,'sha256':d['sha256'],'pages':pp,'requirement_keys':reqs,
-                                                                             'page_requirements':{str(p):d['pages'][p] for p in pp}}))
+                what=title_prefix or f'{d["filename"]} · '
+                sections[kind].append(dict(kind=kind,key=f'evidence-{doc_id}-{pp[0]}{"-draft" if d["draft_only"] else ""}',
+                                           title=f'{what}{"[to resolve] " if d["draft_only"] else ""}source pages {pp[0]}–{pp[-1]}',
+                                           pdf=_flag_pages(extract_pages(raw,pp),d['draft_only']) if d['draft_only'] else extract_pages(raw,pp),
+                                           source={'document_id':doc_id,'filename':d['filename'],'sha256':d['sha256'],'pages':pp,'requirement_keys':reqs,
+                                                                             'page_requirements':{str(p):d['pages'][p] for p in pp},
+                                                                             **({'placeholder':True,'draft_only':d['draft_only']} if d['draft_only'] else {})}))
     if arrangement=='register':
         reg=data.get('requirements') or []
         for r in reg:
@@ -452,7 +498,7 @@ def section_inputs(data,blobs,forms=(),opt=None):
                     if f['source']['id'] not in placed_forms and len(_words(f['title'])&want)>=2:
                         placed_forms.add(f['source']['id']); sections[kind].append(dict(f,kind=kind,title=f"{r['label']}: {f['title']}"))
             items=[e for e in data['evidence'] if e['requirement_key']==r['key']]
-            if items: evidence_part(kind,items,f"{r['label']}: ")
+            if items: evidence_part(kind,items,f"{r['label']}: {_short(r.get('text'))} — ")
         for f in forms:
             if f['source']['id'] not in placed_forms: sections['forms'].append(f)
     else:
@@ -469,6 +515,16 @@ def section_inputs(data,blobs,forms=(),opt=None):
                                                                          'This page is a placeholder in the draft and is never part of an execution copy.']),
                                          source={'placeholder':True}))
     return sections
+
+
+def _flag_pages(raw,why):
+    """Draft only: a red band on pages that are on record but not yet acceptable (the reason in it). Never in an execution copy."""
+    with fitz.open(stream=raw,filetype='pdf') as d:
+        for p in d:
+            r=fitz.Rect(p.rect.x0+20,p.rect.y0+8,p.rect.x1-20,p.rect.y0+30)
+            p.draw_rect(r,color=(.75,.1,.1),fill=(1,.93,.93),width=.8)
+            text(p,(r.x0+6,r.y0+14),('TO RESOLVE: '+str(why))[:150],7.5,(.6,.05,.05),True)
+        return d.tobytes()
 
 
 def _notice_pdf(title,lines):
@@ -499,13 +555,25 @@ def examiner_pdf(data):
         ins=data.get('instructions') or {}
         for k,lbl in (('serialise','Serial numbering'),('binding','Binding'),('soft_copy','Soft copy'),('envelopes','Envelopes')):
             if ins.get(k): line(f'{lbl}: {ins[k]}',9)
-        y+=8; line(f"Evidence pages captured: {len(data['evidence'])} references · forms: {len(data['forms'])}",9)
+        ready=[e for e in data['evidence'] if not e.get('draft_only')]
+        y+=8; line(f"Evidence pages captured: {len(ready)} references ready, {len(data['evidence'])-len(ready)} to resolve (shown in the draft, marked) · forms: {len(data['forms'])}",9)
         cur=None
         for f in rows:
             if f['severity']!=cur:
                 cur=f['severity']; y+=8; line({'blocking':'Blocking — must be resolved','exception':'Exceptions — Studio needs your help',
                                                'action':'Actions — authorise, sign or deliver'}.get(cur,cur),12,True)
-            line(f"[{f['domain']}] {f['message']}",9)
+            if f.get('_grouped'): continue
+            m=re.match(r"(.+?): (.+): ([a-z_ ]+|authorised signature/seal required|outstanding proposed commitment)$",f['message'])
+            if f['domain'] in ('forms','execution') and m:
+                same=[g for g in rows if g['severity']==f['severity'] and g['domain']==f['domain'] and
+                      (lambda mm: mm and mm.group(1)==m.group(1) and mm.group(3)==m.group(3))(
+                          re.match(r"(.+?): (.+): ([a-z_ ]+|authorised signature/seal required|outstanding proposed commitment)$",g['message']))]
+                for g in same: g['_grouped']=True
+                fields=list(dict.fromkeys(re.match(r"(.+?): (.+): ",g['message']).group(2) for g in same))
+                line(f"[{f['domain']}] {m.group(1)} - {m.group(3).replace('_',' ')}: {len(fields)} field(s): {'; '.join(fields)}",9)
+            else:
+                line(f"[{f['domain']}] {f['message']}",9)
+        for f in rows: f.pop('_grouped',None)
         return d.tobytes()
 
 
@@ -516,7 +584,10 @@ TITLES={'mandatory':'Mandatory requirements','qualification':'Qualification and 
         'evidence':'Supporting evidence','technical':'Technical proposal','pricing':'Priced bill of quantities','security':'Tender security'}
 
 def rgb(hexval): return tuple(int(hexval.lstrip('#')[i:i+2],16)/255 for i in (0,2,4))
+_FOLD=str.maketrans({'\u2014':'-','\u2013':'-','\u2018':"'",'\u2019':"'",'\u201c':'"','\u201d':'"','\u2248':'~','\u2026':'...','\u2022':'\u00b7'})
+def fold(value): return str(value or '').translate(_FOLD)
 def text(page,xy,value,size=11,color=(.12,.16,.15),bold=False):
+    value=fold(value)
     # Use a local font if installed, preserving non-Latin names in generated front matter.
     name='DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf'
     fp=Path('/usr/share/fonts/truetype/dejavu')/name
@@ -532,7 +603,7 @@ def wrap(value,width,size,bold=False):
     fp=Path('/usr/share/fonts/truetype/dejavu')/name
     font=fitz.Font('hebo' if bold else 'helv')
     out=[]
-    for paragraph in str(value or '').splitlines() or ['']:
+    for paragraph in fold(value).splitlines() or ['']:
         line=''
         for word in paragraph.split():
             # Break unusually long strings without clipping.

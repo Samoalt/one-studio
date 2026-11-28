@@ -80,7 +80,19 @@ def test_composition_by_kind_and_by_register():
     # by register: MR1 brings pages 1–2, MR2 only page 3 (page 2 is not repeated)
     form = dict(kind="forms", key="form-1", title="Form of Tender", pdf=pdf("Price 120000"), source={"id": 1})
     s2 = sub.section_inputs(data, {"doc:1": raw}, [form], sub.options())
-    assert [x["title"] for x in s2["mandatory"]] == ["MR1: profile.pdf · source pages 1–2", "MR2: profile.pdf · source pages 3–3"]
+    assert [x["title"] for x in s2["mandatory"]] == ["MR1: CR12 — source pages 1–2", "MR2: TCC — source pages 3–3"]
+    # a requirement not yet acceptable still shows in the draft: its best pages marked, or a page saying what to insert;
+    # neither ever reaches an execution copy
+    cert = pdf("certificate without the stamp")
+    data3 = dict(data, evidence=ev + [dict(document_id=2, filename="certificate.pdf", sha256=sub.sha(cert), pages=[1, 1], requirement_key="k3",
+                                           draft_only="no certification stamp"),
+                                      dict(requirement="MR4", requirement_key="k4", missing="CR12", draft_only="not in the Company Master")],
+                 requirements=data["requirements"] + [dict(key="k3", label="MR3", stage="mandatory", text="Certified certificate"),
+                                                      dict(key="k4", label="MR4", stage="mandatory", text="CR12")])
+    s3 = sub.section_inputs(data3, {"doc:1": raw, "doc:2": cert}, [], sub.options())
+    t3 = [x["title"] for x in s3["mandatory"]]
+    assert "MR3: Certified certificate — [to resolve] source pages 1–1" in t3 and "MR4: CR12 — CR12 (to be inserted)" in t3
+    assert all(x["source"].get("placeholder") for x in s3["mandatory"] if "MR3" in x["title"] or "MR4" in x["title"])
     assert s2["forms"] == [form]
     vols, mapping = sub.compose(data, s2, sub.options("cobalt", breaks=["forms"]))
     assert len(vols) == 2
