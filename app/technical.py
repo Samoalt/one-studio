@@ -31,7 +31,7 @@ DOCUMENTS = {
 BLOCKING = {"empty", "no_boq", "unknown_boq", "boq_coverage", "duration", "cost_mismatch", "unknown_resource", "capacity_overclaim",
             "resource_conflict", "contract_period", "planning_target", "milestone", "unknown_requirement", "methodology",
             "unknown_document", "basis"}
-AUTHORISE = {"assumption", "commitment", "calendar"}
+AUTHORISE = {"assumption", "commitment", "calendar", "fast_track"}
 
 
 def digest(x) -> str:
@@ -298,6 +298,8 @@ def examine(model: dict, ctx: dict) -> dict:
             flag("duration", f"{a.get('title', k)}: no duration (or daily output for its quantity)", k)
         if durations.get(k, 0) > 3650:
             raise ValueError("A work package longer than ten years")
+        for n in a.get("logic_notes") or []:
+            flag("fast_track", n, k)
         if a.get("source") == "ai" and not a.get("edited") and not a.get("spans"):
             flag("assumption", f"{a.get('title', k)}: duration, logic and method proposed by the Technical Agent", k)
         expected = [lines[r].get("amount") for r in refs if r in lines]
@@ -465,6 +467,45 @@ def examine(model: dict, ctx: dict) -> dict:
             "contract": {"workdays": contract, "basis": how, "period": ctx.get("completion_period")},
             "mapped_cost": str(sum(costs.values(), Decimal(0))), "phased_cost": {k: str(v) for k, v in sorted(phased.items())},
             "source_fingerprint": digest(basis(ctx))}
+
+
+def fast_track(model: dict, ctx: dict, limit: int, rounds: int = 40) -> list[str]:
+    """Deterministic compression to the time for completion, the planner's standard technique: on the critical path, the
+    finish-to-start link with the longest predecessor is overlapped — the successor starts when the predecessor is half
+    complete (SS) and finishes no earlier than a quarter of its own duration after it (FF). Repeated until the programme
+    fits or no critical finish-to-start link is left. Links a person edited are never touched; every overlap is recorded
+    on the package and listed to authorise. Returns the notes."""
+    import math
+    by = {a["id"]: a for a in model.get("activities") or []}
+    notes = []
+    for _ in range(rounds):
+        r = examine(model, ctx)
+        if r["working_days"] is None or r["working_days"] <= limit:
+            break
+        sched = {x["id"]: x for x in r["schedule"]}
+        crit = {k for k, x in sched.items() if x.get("critical")}
+        best = None
+        for k in crit:
+            a = by.get(k)
+            if not a or a.get("edited") or a.get("spans"):
+                continue
+            for link in a.get("predecessors") or []:
+                p = by.get(link["id"])
+                if (link.get("type", "FS") == "FS" and p is not None and link["id"] in crit and not p.get("spans")
+                        and (p.get("duration_days") or 0) >= 4 and (a.get("duration_days") or 0) >= 1):
+                    if best is None or p["duration_days"] > best[2]["duration_days"]:
+                        best = (a, link, p)
+        if best is None:
+            break
+        a, link, p = best
+        ss, ff = math.ceil(p["duration_days"] / 2), math.ceil(a["duration_days"] / 4)
+        a["predecessors"] = [x for x in a["predecessors"] if x is not link] + [
+            dict(id=p["id"], type="SS", lag=ss + int(link.get("lag") or 0)), dict(id=p["id"], type="FF", lag=ff)]
+        note = (f"{a.get('title', a['id'])} overlaps {p.get('title', p['id'])}: starts {ss} working days after it starts, "
+                f"finishes at least {ff} days after it finishes (fast-tracked to meet the time for completion)")
+        a.setdefault("logic_notes", []).append(note)
+        notes.append(note)
+    return notes
 
 
 def approvable(result: dict) -> bool:

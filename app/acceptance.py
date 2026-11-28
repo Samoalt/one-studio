@@ -125,6 +125,39 @@ def find(job_id: int, pattern: str) -> int:
     return 0
 
 
+def fast_track(job_id: int) -> int:
+    """Compress the latest technical revision to the time for completion — deterministic, no model calls — and save it as
+    a new revision (every overlap recorded and listed to authorise)."""
+    import copy
+
+    from . import technical as eng
+    from . import technical_studio as ts
+    init_db()
+    with session_scope() as s:
+        org = s.get(Company, s.get(Job, job_id).company_id).org_id
+        row = ts.latest(s, job_id)
+        if not row:
+            print("no technical revision yet")
+            return 1
+        model, base, ctx = copy.deepcopy(row.model), row.revision, ts.context(s, job_id, org)
+    contract, how = eng.contract_workdays(ctx["completion_period"], model.get("start_date") or None, model["weekdays"], model["holidays"])
+    if not contract:
+        print(f"time for completion not known ({how})")
+        return 1
+    before = eng.examine(model, ctx)["working_days"]
+    notes = eng.fast_track(model, ctx, contract)
+    after = eng.examine(model, ctx)["working_days"]
+    print(f"programme {before} -> {after} working days; time for completion {contract}")
+    for n in notes:
+        print(f"   {n}")
+    if not notes:
+        print("no change")
+        return 0
+    rev = ts.save(job_id, org, model, "Studio (fast-track)", base, origin="agent", ctx=ctx)
+    print(f"saved as revision {rev}")
+    return 0
+
+
 def technical(job_id: int, generate: bool, budget: float | None) -> int:
     """Build 4 acceptance: the Technical Agent on the real provider and the real workspace, then the full report.
     With --generate the agent runs now (model calls charged to the workspace budget); without it, the report covers the
@@ -264,7 +297,10 @@ def main():
     p.add_argument("--generate", action="store_true", help="with --technical: run the Technical Agent now (real model calls)")
     p.add_argument("--budget", type=float, help="with --generate: set the workspace's spending limit in USD first")
     p.add_argument("--submission", action="store_true", help="build 5: examine and compose the draft tender package")
+    p.add_argument("--fast-track", action="store_true", help="compress the latest technical revision to the time for completion (no model calls)")
     args = p.parse_args()
+    if args.job and args.fast_track:
+        return fast_track(args.job)
     if args.job and args.submission:
         return submission(args.job)
     if args.job and args.technical:

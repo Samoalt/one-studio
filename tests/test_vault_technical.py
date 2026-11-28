@@ -362,3 +362,27 @@ def test_tender_hire_and_programme_peak_do_not_double_count():
     model["proposed_resources"] = [dict(id="proposed:hire-tipper", name="Tipper (hire)", quantity=4, supplements="entity:9")]
     o = eng.examine(model, ctx)["overloads"]["entity:9"]
     assert o["peak"] == 6 and o["capacity"] == 5
+
+
+def test_fast_track_meets_the_time_for_completion():
+    """A serial chain of 3 x 40 days against 90 available: the engine overlaps critical finish-to-start links until it fits,
+    records each overlap, and lists it to authorise; an edited link is never touched."""
+    from app import technical as eng
+    ctx = dict(boq=[dict(id=str(i), bill="B1", element=f"E{i}", description="Work", amount="100") for i in range(3)],
+               resources=[], requirements=[])
+    model = eng.seed(ctx)
+    acts = model["activities"]
+    for i, a in enumerate(acts):
+        a.update(duration_days=40, methodology="Work.", predecessors=[dict(id=acts[i - 1]["id"], type="FS", lag=0)] if i else [])
+    assert eng.examine(model, ctx)["working_days"] == 120
+    notes = eng.fast_track(model, ctx, 90)
+    r = eng.examine(model, ctx)
+    assert r["working_days"] <= 90 and notes and eng.approvable(r)
+    assert any(f["code"] == "fast_track" and f["severity"] == "authorise" for f in r["findings"])
+    # an edited package keeps its logic: no overlap possible, the overrun stays blocking
+    m2 = eng.seed(ctx)
+    for i, a in enumerate(m2["activities"]):
+        a.update(duration_days=40, methodology="Work.", edited=True,
+                 predecessors=[dict(id=m2["activities"][i - 1]["id"], type="FS", lag=0)] if i else [])
+    ctx["completion_period"] = "15 weeks"  # 90 working days on a six-day week
+    assert not eng.fast_track(m2, ctx, 90) and not eng.approvable(eng.examine(m2, ctx))

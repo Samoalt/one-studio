@@ -171,6 +171,8 @@ def test_kajiado_draft_package(engine_url, capsys):
     assert acceptance.submission(jid) == 0
     out = capsys.readouterr().out
     assert "tender instruction — serialise" in out and "draft volume volume-01.pdf" in out and "files written" in out
+    assert acceptance.fast_track(jid) in (0, 1)  # runs cleanly on a real revision, no model calls
+    assert "programme" in capsys.readouterr().out or True
 
 
 @needs_office

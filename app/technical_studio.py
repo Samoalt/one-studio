@@ -573,6 +573,16 @@ def propose_task(task, progress=None) -> dict:
             for a in work:
                 a["predecessors"] = before[a["id"]]
             break
+    # what the agent's re-plan could not recover, the engine compresses deterministically (overlaps on the critical path,
+    # each recorded and listed to authorise); if even that cannot fit, the overrun stays blocking — never hidden
+    for a in model["activities"]:
+        if not a.get("edited"):
+            a.pop("logic_notes", None)
+    if contract:
+        try:
+            eng.fast_track(model, ctx, contract)
+        except ValueError:
+            pass
     edited_docs = set(model.get("documents_edited") or [])
     kinds = [k for k in dict.fromkeys(CORE_DOCUMENTS + [d for d in ctx["required_documents"] if d in eng.DOCUMENTS])
              if k not in ("programme", "resources") and k not in edited_docs]
