@@ -529,6 +529,50 @@ def propose_task(task, progress=None) -> dict:
                     a.setdefault("predecessors", []).append(dict(id=x["id"], type=x["type"] if x.get("type") in ("FS", "SS", "FF", "SF") else "FS",
                                                                  lag=int(x.get("lag") or 0)))
     _break_cycles(model)
+    # pass 4: the programme must fit the time for completion. The engine measures it; when it overruns, the agent is shown
+    # the critical path and asked to re-plan the links (overlaps, parallel buildings, services alongside the trades). A
+    # re-plan is kept only if the engine confirms it is shorter (deterministic check, at most 2 attempts).
+    for attempt in range(2):
+        try:
+            res = eng.examine(model, ctx)
+        except ValueError:
+            break
+        finish = res.get("working_days")
+        if not contract or finish is None or finish <= contract:
+            break
+        if progress:
+            progress(f"Technical Agent: programme {finish} working days, time for completion {contract} — re-planning")
+        crit = {x["id"] for x in res["schedule"] if x.get("critical")}
+        sched = {x["id"]: x for x in res["schedule"]}
+        out = llm.call(name="technical_compress", version="4.3",
+                       system=SYSTEM + "\nThe programme overruns the contractual time for completion. Re-plan the logic so it fits: "
+                                       "the separate buildings run in parallel with their own crews; building services (plumbing, "
+                                       "electrical first fix, conduits, mechanical) start alongside walling and roofing (start-to-start "
+                                       "with a lag) and finish alongside finishes; trades within a building overlap where the work allows "
+                                       "(SS with lag, FF). Keep each package's duration. For each package you change, return its "
+                                       "COMPLETE new predecessor list.",
+                       user=json.dumps(dict(working_days_available=contract, programme_working_days=finish, packages=[
+                           dict(id=a["id"], title=a["title"][:90], bill=a["bill"][:60], duration=a.get("duration_days"),
+                                critical=a["id"] in crit, early_start=sched.get(a["id"], {}).get("early_start"),
+                                predecessors=a.get("predecessors") or []) for a in work if not a.get("edited")]), default=str),
+                       schema=_schema_sequence(), level=3, mock=lambda u: {"links": []}, job_id=jid, task_id=task.id)
+        before = {a["id"]: list(a.get("predecessors") or []) for a in work}
+        for link in out.get("links", []):
+            a = by.get(link.get("id"))
+            if a and not a.get("edited") and not a.get("spans"):
+                a["predecessors"] = [dict(id=x["id"], type=x["type"] if x.get("type") in ("FS", "SS", "FF", "SF") else "FS",
+                                          lag=int(x.get("lag") or 0))
+                                     for x in link.get("predecessors", []) if x.get("id") in by and x["id"] != a["id"]
+                                     and not by[x["id"]].get("spans")]
+        _break_cycles(model)
+        try:
+            after = eng.examine(model, ctx).get("working_days")
+        except ValueError:
+            after = None
+        if after is None or after >= finish:
+            for a in work:
+                a["predecessors"] = before[a["id"]]
+            break
     edited_docs = set(model.get("documents_edited") or [])
     kinds = [k for k in dict.fromkeys(CORE_DOCUMENTS + [d for d in ctx["required_documents"] if d in eng.DOCUMENTS])
              if k not in ("programme", "resources") and k not in edited_docs]
@@ -550,17 +594,23 @@ def propose_task(task, progress=None) -> dict:
         model.setdefault("document_requirements", {})[kind] = [x for x in out.get("requirement_ids", []) if x in reqids]
     # resources the tender requires beyond what the contractor's evidence shows: propose hire, to authorise (no invented
     # ownership — the Evidence Manager's required / evidenced numbers decide the shortfall)
+    # recomputed every run from the Evidence Manager's numbers (deterministic), so they never go stale or double up
+    model["proposed_resources"] = [x for x in model.get("proposed_resources") or [] if not str(x["id"]).startswith("proposed:hire-")]
     have = {r["id"] for r in model.get("proposed_resources") or []}
     for row in ctx.get("equipment_rows") or []:
         q = row.get("quantities") or {}
         short = (q.get("required") or 0) - (q.get("evidenced") or 0)
         rid = "proposed:hire-" + re.sub(r"[^a-z0-9]+", "-", (row.get("subject") or "item").lower()).strip("-")[:40]
+        match = next((r for r in ctx["resources"] if r["kind"] == "equipment"
+                      and r["name"].strip().lower() == str(row.get("subject") or "").strip().lower()), None)
         if short > 0 and rid not in have:
             model.setdefault("proposed_resources", []).append(dict(
                 id=rid, name=f"{row.get('subject')} (hire)", quantity=short, kind="equipment",
+                **({"supplements": match["id"]} if match else {}),
                 basis=f"tender requires {q.get('required')}, {q.get('evidenced')} evidenced — hire {short} or provide ownership evidence"))
     # concurrent demand beyond what the contractor has: propose the additional units as a hire commitment (deterministic:
     # the peak load from the programme less the capacity on record), to authorise or to resolve by re-sequencing
+    model["proposed_resources"] = [x for x in model.get("proposed_resources") or [] if not str(x["id"]).startswith("proposed:extra-")]
     try:
         over = eng.examine(model, ctx).get("overloads") or {}
     except ValueError:
@@ -571,12 +621,10 @@ def propose_task(task, progress=None) -> dict:
             continue
         pid = "proposed:extra-" + re.sub(r"[^a-z0-9]+", "-", res["name"].lower()).strip("-")[:40]
         more = int(-(-(o["peak"] - o["capacity"]) // 1))
-        model.setdefault("proposed_resources", [])
-        model["proposed_resources"] = [x for x in model["proposed_resources"] if x["id"] != pid]
         model["proposed_resources"].append(dict(
             id=pid, name=f"{res['name']} — {more} additional (hire)", quantity=more, kind="equipment", supplements=rid,
-            basis=f"the programme needs up to {o['peak']:g} at once from working day {o['day']}; {o['capacity']:g} on record — "
-                  f"hire {more} more, or re-sequence the overlapping packages"))
+            basis=f"the programme needs up to {o['peak']:g} at once from working day {o['day']}; {o['capacity']:g} on record or "
+                  f"already proposed — hire {more} more, or re-sequence the overlapping packages"))
     left = incomplete()
     coverage.update(packages_needing_method=len(todo), packages_complete=len(todo) - len(left),
                     incomplete=[a["id"] for a in left])

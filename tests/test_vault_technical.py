@@ -348,3 +348,17 @@ def test_concurrent_overload_becomes_a_hire_commitment():
     r = eng.examine(model, ctx)
     assert not r["overloads"] and eng.approvable(r)
     assert not any(f["code"] == "resource_conflict" for f in r["findings"])
+
+
+def test_tender_hire_and_programme_peak_do_not_double_count():
+    """The tender requires 5 tippers (1 evidenced: hire 4, supplementing the one on record); the programme needs 6 at once:
+    only 1 more is proposed on top, not 5."""
+    from app import technical as eng
+    ctx = dict(boq=[dict(id=str(i), bill="B1", element=f"E{i}", description="Excavate", amount="100") for i in range(6)],
+               resources=[dict(id="entity:9", name="Tipper", kind="equipment", capacity=1)], requirements=[])
+    model = eng.seed(ctx)
+    for a in model["activities"]:
+        a.update(duration_days=5, methodology="By hand.", allocations=[dict(resource_id="entity:9", quantity=1)], predecessors=[])
+    model["proposed_resources"] = [dict(id="proposed:hire-tipper", name="Tipper (hire)", quantity=4, supplements="entity:9")]
+    o = eng.examine(model, ctx)["overloads"]["entity:9"]
+    assert o["peak"] == 6 and o["capacity"] == 5
