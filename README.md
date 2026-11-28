@@ -79,7 +79,7 @@ and the copy proves itself by recompiling every job and comparing the results.
 |---|---|---|---|
 | **1** | **Studio shell on the core** (this release) | Organisations, users, roles, sign-in; Companies, My Tenders, preparation workspace; Forms Lab 2.6.3 core; one-time Forms Lab import | Kajiado (job 2) opens with the same answers as in Forms Lab 2.6.3; ⟳ Recompile changes nothing |
 | 2 | **QS service** (1.1.0, this release) | `services/qs-boq` in compose; *Price BoQ* in the tender workspace; review table; approved total → Form of Tender price (one value, referenced); Market Agent behind a flag | Kajiado BoQ priced; reprice keeps history; tender price on the form = approved QS total |
-| 2b | **Price Library, Market Agent and Construction Price Index** | See section 2b | A market price accepted on one tender is proposed on the next; the index shows a price history per item |
+| 2b | **Construction Cost Intelligence: Price Library, Market Agent, Price Index** (1.2.0, this release) | See section 2b | A market price accepted on one tender is proposed on the next; the index shows a price history per item |
 | 3 | **Evidence Manager** | Document types, expiry, "what this proves"; per-tender attachment list from the requirements; gaps → evidence requests | Each mandatory requirement shows the attachment that satisfies it, or the gap |
 | 4 | **Submission Studio** | The Document Design and Composition Engine (themes, covers, dividers, TOC, bookmarks) rendering forms + priced BoQ + attachments; submission gate from the Examiner | One designed PDF package for Kajiado, in order, with page numbers and bookmarks |
 | 5 | **AutoBonds** | Tender security request from the spine (amount, validity, beneficiary, approved price); status back into the workspace | Sandbox request and response round-trip. *Needs: AutoBonds API docs and sandbox credentials* |
@@ -174,6 +174,34 @@ cd services/qs-boq && pytest -q                                         # QS eng
 ```
 
 ---
+
+## 4a. What build 2b contains (1.2.0)
+
+- **Market prices tab** in every workspace:
+  - lists the open lines (no rate or closest), most money at stake first, each with what the Price Library knows:
+    your approved rates and price lists, supplier catalogues and earlier web prices, ranked by match (same unit; sizes,
+    amps, cores, bar and class must agree);
+  - **Search the market** runs the Market Agent only for lines the library cannot answer. Identical lines (same
+    wording, unit and spec) are searched once, up to 20 per search, highest stake first, with a token ceiling;
+  - the QS picks a price or the median, and **Put on the bill** re-prices the BoQ with those lines as *market*.
+    Supply-only prices get the organisation's fixing uplift; complete rates do not. The QS still approves the run.
+- **Price Library** (sidebar):
+  - import your price lists and supplier quotes (private), or a supplier's catalogue (shared, named as theirs);
+  - columns are found by heading; VAT is normalised;
+  - set the supply-only uplift %.
+- **Feedback loop:** approving a run saves every QS-decided rate as a private, QS-approved rate. On the next tender
+  the same line is answered from it first. Usable web prices join the shared library as soon as a search finishes.
+- **Construction Price Index** (sidebar): median, range, number of prices, monthly trend and suppliers per item, unit
+  and region. Shared prices for everyone; your private prices are marked and shown only to you.
+- **Evidence references** (`evidence_refs`), from day one: every price links to its source (web page, catalogue
+  file, price list or QS decision), for the Evidence Manager in build 3.
+- **Freshness:** web and catalogue prices are trusted for 90 days; steel, cement, cable and similar volatile items for
+  30 days; your approved rates and price lists for a year.
+- **Reconciliation:** the Pricing tab confirms that the Form of Tender price equals the approved BoQ total.
+- **Not yet built:**
+  - component-level build-ups for solar and specialist installations (supply + install + test + commission);
+  - requesting a supplier quotation from inside the review;
+  - verified supplier accounts (catalogues are uploaded by the contractor, named as the supplier's).
 
 ## 4. What build 2 contains (1.1.0)
 

@@ -319,6 +319,23 @@ async def boq_market_prices(job: str, body: dict = Body(..., examples=[{"prices"
     return _answer(new, report, previous=job, accepted=len(accepted), rejected=rejected)
 
 
+@app.post("/v1/qs/describe")
+def qs_describe(body: dict = Body(..., examples=[{"items": [{"text": "32A SP MCB", "unit": "No"}]}])):
+    """How the engine reads a description: the search hint, spec attributes (sizes, amps, cores, bar, class) and the
+    normalised unit. ONE STUDIO uses it so price-list and catalogue entries are matched to bill lines exactly the way
+    the engine matches them."""
+    from .boq.extract import unit_of
+    from .boq.match import attrs
+    from .market.lines import hint
+    out = []
+    for it in (body.get("items") or [])[:5000]:
+        t = str(it.get("text") or "")
+        a = attrs(t)
+        out.append({"hint": hint({"text": t, "resolved": t}), "spec": {k: sorted(v) for k, v in a.items() if isinstance(v, set) and v},
+                    "unit": unit_of(str(it.get("unit") or "")) or (str(it.get("unit") or "").strip().lower() or None)})
+    return {"items": out}
+
+
 # ------------------------------------------------------------------------ QS knowledge (company layer)
 @app.get("/v1/qs/knowledge/{name}")
 def qs_get(name: str):

@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func
 
-from . import auth, budget, exports, inspector, preparation, qs
+from . import auth, budget, exports, inspector, preparation, pricelib, qs
 from .version import CORE_VERSION, NAME as BUILD_NAME, VERSION
 from .config import settings
 from .db import init_db, session_scope
@@ -633,7 +633,9 @@ def qs_price(request: Request, jid: int, rate_book_id: int = F(...), region: str
             raise HTTPException(400, "Choose one of the rate book's regions")
         if qs.latest_run(s, jid) and qs.latest_run(s, jid).status in ("pending", "running"):
             return back(f"/jobs/{jid}/qs")
-    qs.start_pricing(jid, rate_book_id, region, document_id, _user(request))
+    with session_scope() as s:
+        policy = pricelib.engine_policy(s, request.state.org_id)
+    qs.start_pricing(jid, rate_book_id, region, document_id, _user(request), policy)
     return back(f"/jobs/{jid}/qs")
 
 
@@ -667,7 +669,12 @@ def qs_approve(request: Request, jid: int, run_id: int = F(...)):
         value = qs.approve(jid, run_id, _user(request))
     except ValueError as e:
         return back(f"/jobs/{jid}/qs?err=" + quote(str(e)))
-    return back(f"/jobs/{jid}/qs?msg=" + quote(f"Approved: the tender price is now {value}. The Form of Tender is being updated."))
+    try:  # feedback loop: every QS-decided rate becomes reusable private knowledge
+        kept = pricelib.record_approved(run_id, request.state.org_id, _user(request))
+    except (ValueError, qs.QsUnavailable):
+        kept = 0
+    return back(f"/jobs/{jid}/qs?msg=" + quote(f"Approved: the tender price is now {value}. The Form of Tender is being updated."
+                                               + (f" {kept} QS-decided rate(s) saved to your Price Library for future tenders." if kept else "")))
 
 
 @app.get("/jobs/{jid}/qs/runs/{rid}/files/{name}")
@@ -682,6 +689,102 @@ def qs_file(jid: int, rid: int, name: str):
     except (ValueError, qs.QsUnavailable) as e:
         raise HTTPException(404, str(e)) from e
     return Raw(content, media_type=ctype, headers={"Content-Disposition": f'attachment; filename="job-{jid}-qs-run-{rid}-{name}"'})
+
+
+# ---------------------------------------------------------------- build 2b: market prices, Price Library, Price Index
+
+@app.get("/jobs/{jid}/qs/market", response_class=HTMLResponse)
+def qs_market_page(request: Request, jid: int, msg: str = "", err: str = ""):
+    org = request.state.org_id
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        company, tender = s.get(Company, job.company_id), s.get(Tender, job.tender_id)
+        running = s.query(pricelib.MarketSearch).filter_by(job_id=jid, state="running").first()
+        running_id = running.id if running else None
+        uplift = pricelib.org_settings(s, org).get("supply_only_uplift_pct", 0)
+    poll = None
+    if running_id:
+        try:
+            poll = pricelib.poll(running_id, org)
+        except (ValueError, qs.QsUnavailable) as e:
+            err = err or str(e)
+    data, engine_error = {"lines": [], "searches": []}, None
+    try:
+        data = pricelib.proposals(jid, org)
+    except (ValueError, qs.QsUnavailable) as e:
+        engine_error = str(e)
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        return page(request, "qs_market.html", job=job, company=company, tender=tender, data=data, poll=poll, msg=msg, err=err,
+                    engine_error=engine_error, uplift=uplift, busy=bool(poll and poll.get("state") == "running"),
+                    refresh=bool(poll and poll.get("state") == "running"), max_research=pricelib.MAX_RESEARCH)
+
+
+@app.post("/jobs/{jid}/qs/market/research")
+async def qs_market_research(request: Request, jid: int):
+    form = await request.form()
+    ids = form.getlist("item_ids") or None
+    try:
+        pricelib.research(jid, request.state.org_id, _user(request), ids)
+    except (ValueError, qs.QsUnavailable) as e:
+        return back(f"/jobs/{jid}/qs/market?err=" + quote(str(e)))
+    return back(f"/jobs/{jid}/qs/market?msg=" + quote("Market search started: identical lines are searched once. This page refreshes itself."))
+
+
+@app.post("/jobs/{jid}/qs/market/accept")
+async def qs_market_accept(request: Request, jid: int):
+    form = await request.form()
+    choices = {k[7:]: v for k, v in form.items() if k.startswith("choice_") and v}
+    try:
+        pricelib.accept(jid, request.state.org_id, choices, _user(request))
+    except (ValueError, qs.QsUnavailable) as e:
+        return back(f"/jobs/{jid}/qs/market?err=" + quote(str(e)))
+    return back(f"/jobs/{jid}/qs?msg=" + quote(f"{len(choices)} market price(s) put on the bill as 'market' lines; the BoQ was re-priced. "
+                                               "Approve the run when the QS is satisfied."))
+
+
+@app.get("/price-library", response_class=HTMLResponse)
+def price_library_page(request: Request, msg: str = "", err: str = ""):
+    org = request.state.org_id
+    with session_scope() as s:
+        own = (s.query(pricelib.PriceObservation.source, func.count()).filter_by(org_id=org)
+               .group_by(pricelib.PriceObservation.source).all())
+        shared = (s.query(pricelib.PriceObservation.source, func.count()).filter_by(scope="shared")
+                  .group_by(pricelib.PriceObservation.source).all())
+        lists = (s.query(pricelib.EvidenceRef).filter(pricelib.EvidenceRef.kind.in_(["price_list", "supplier_catalogue"]))
+                 .filter((pricelib.EvidenceRef.org_id == org) | (pricelib.EvidenceRef.org_id.is_(None)))
+                 .order_by(pricelib.EvidenceRef.id.desc()).limit(30).all())
+        uplift = pricelib.org_settings(s, org).get("supply_only_uplift_pct", 0)
+        return page(request, "price_library.html", own=dict(own), shared=dict(shared), lists=lists, uplift=uplift, msg=msg, err=err)
+
+
+@app.post("/price-library/import")
+async def price_library_import(request: Request, kind: str = F(...), supplier: str = F(""), basis: str = F("supply"),
+                               vat: str = F("incl"), region: str = F(""), file: UploadFile = File(...)):
+    data = await file.read()
+    try:
+        n = pricelib.import_list(request.state.org_id, kind, data, file.filename or "prices.xlsx", _user(request), supplier,
+                                 basis, vat, region or None)
+    except (ValueError, qs.QsUnavailable) as e:
+        return back("/price-library?err=" + quote(str(e)))
+    return back("/price-library?msg=" + quote(f"{n} prices added to the library"))
+
+
+@app.post("/price-library/settings")
+def price_library_settings(request: Request, supply_only_uplift_pct: float = F(...)):
+    if request.state.role not in ("owner", "admin"):
+        raise HTTPException(403, "Only owners and admins change pricing policy")
+    if not 0 <= supply_only_uplift_pct <= 100:
+        return back("/price-library?err=" + quote("The uplift must be between 0 and 100%"))
+    with session_scope() as s:
+        o = s.get(Organisation, request.state.org_id)
+        o.settings = dict(o.settings or {}, supply_only_uplift_pct=supply_only_uplift_pct)
+    return back("/price-library?msg=" + quote(f"Supply-only uplift set to {supply_only_uplift_pct:g}%: it applies from the next pricing run"))
+
+
+@app.get("/price-index", response_class=HTMLResponse)
+def price_index_page(request: Request, q: str = ""):
+    return page(request, "price_index.html", q=q, rows=pricelib.index(request.state.org_id, q))
 
 
 @app.get("/api/version")

@@ -3,7 +3,7 @@
 {% block body %}
 <p class="small"><a href="/jobs/{{job.id}}">← Workspace #{{job.id}}</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a> · <a href="/companies/{{company.id}}">{{company.name}}</a></p>
 <h1>Pricing (QS) · {{company.name}}</h1>
-<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}?tab=register">Field coverage register</a><a href="/jobs/{{job.id}}/qs" class="on">Pricing (QS)</a></div>
+<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}?tab=register">Field coverage register</a><a href="/jobs/{{job.id}}/qs" class="on">Pricing (QS)</a><a href="/jobs/{{job.id}}/qs/market">Market prices</a></div>
 
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
@@ -34,6 +34,8 @@
   <p class="small muted">Read from the tender documents (no AI); open "page" to see the sentence each figure came from.</p>
 {% else %}<p class="small muted">No estimate, budget or cost cap found in this tender's documents.</p>{% endif %}
 </div>
+{% if approved and price %}{% set want = 'KES {:,.2f}'.format(approved.total) %}
+<div class="small" style="margin:-6px 0 12px">{% if price.value == want and not stale %}<span class="q-ok">reconciled</span> Form of Tender price = approved BoQ total ({{want}}).{% else %}<span class="q-missing">not reconciled</span> Form of Tender shows {{price.value}}; approved BoQ total is {{want}}.{% endif %}</div>{% endif %}
 {% if stale %}<div class="warn"><b>The approved tender price is out of date.</b> The BoQ has been re-priced since it was approved. Approve the latest run to update the Form of Tender.</div>{% endif %}
 
 {% if current and current.status in ('pending','running') %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Pricing the BoQ… a large tender takes a few minutes. This page refreshes itself.</div>{% endif %}

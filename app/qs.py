@@ -120,14 +120,15 @@ def approved_run(s, job_id: int) -> QsRun | None:
     return s.query(QsRun).filter(QsRun.job_id == job_id, QsRun.approved_at.isnot(None)).order_by(QsRun.approved_at.desc()).first()
 
 
-def start_pricing(job_id: int, rate_book_id: int, region: str | None, document_id: int, user: str | None) -> int:
+def start_pricing(job_id: int, rate_book_id: int, region: str | None, document_id: int, user: str | None,
+                  policy: dict | None = None) -> int:
     from .preparation import enqueue
     with session_scope() as s:
         run = QsRun(job_id=job_id, rate_book_id=rate_book_id, region=region or None, document_id=document_id,
                     created_by=user, action="price")
         s.add(run)
         s.flush()
-        enqueue(s, "qs_price", job_id, {"run_id": run.id})
+        enqueue(s, "qs_price", job_id, {"run_id": run.id, "policy": policy or {}})
         return run.id
 
 
@@ -147,7 +148,10 @@ def price_task(task, progress=None) -> dict:
         doc_path, doc_name, rb_path, rb_name, region = doc.path, doc.filename, rb.path, rb.filename, run.region
     if progress:
         progress("Pricing the bills of quantities")
+    import json as _json
     data = {"region": region} if region else {}
+    if task.payload.get("policy"):
+        data["policy"] = _json.dumps(task.payload["policy"])
     try:
         with open(doc_path, "rb") as d, open(rb_path, "rb") as r:
             ans = _call("POST", "/v1/boq/price", timeout=1800, data={**data, **_key()},

@@ -24,6 +24,7 @@ class Organisation(Base):
     __tablename__ = "organisations"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(300))
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)  # e.g. {"supply_only_uplift_pct": 15}
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -397,5 +398,77 @@ class QsRun(Base):
     created_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     approved_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class EvidenceRef(Base):
+    """ONE STUDIO evidence-reference contract (build 2b, shared with the Evidence Manager in build 3): where a piece
+    of knowledge came from. org_id NULL = shared evidence (a public web page); otherwise private to the organisation."""
+
+    __tablename__ = "evidence_refs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(String(40))  # web_page | supplier_catalogue | supplier_quote | price_list | qs_decision | document
+    title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    supplier: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    as_of: Mapped[str | None] = mapped_column(String(20), nullable=True)  # date shown on the source (YYYY-MM-DD)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    path: Mapped[str | None] = mapped_column(String(800), nullable=True)  # stored file, for uploads
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    captured_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class PriceObservation(Base):
+    """ONE STUDIO build 2b Price Library: one dated price for one item, with its spec, unit, VAT, scope and source.
+
+    scope 'shared' (org_id NULL): public web prices and supplier catalogues — seen by every organisation and used in the
+    Construction Price Index. scope 'private': a contractor's own quotes, price lists and QS-approved tender rates —
+    seen only by that organisation, never in the shared index."""
+
+    __tablename__ = "price_observations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scope: Mapped[str] = mapped_column(String(10), index=True)  # shared | private
+    org_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    source: Mapped[str] = mapped_column(String(30))  # web | supplier_catalogue | supplier_quote | contractor_rate | approved_tender_rate
+    description: Mapped[str] = mapped_column(Text)
+    hint: Mapped[str] = mapped_column(String(300))
+    key: Mapped[str] = mapped_column(String(300), index=True)  # normalised wording, for grouping and exact reuse
+    spec: Mapped[dict] = mapped_column(JSON, default=dict)  # {"amp": ["32"], "size": ["150mm"]} as the QS engine reads it
+    unit: Mapped[str] = mapped_column(String(20))
+    price: Mapped[float] = mapped_column(Float)  # KES per unit, VAT inclusive (normalised)
+    price_as_given: Mapped[float | None] = mapped_column(Float, nullable=True)
+    vat_as_given: Mapped[str | None] = mapped_column(String(10), nullable=True)  # incl | excl | unknown
+    price_basis: Mapped[str] = mapped_column(String(20), default="supply")  # supply | supply_and_fix | rate (complete bill rate)
+    installation_scope: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    region: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    supplier: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    observed_on: Mapped[str] = mapped_column(String(10))  # YYYY-MM-DD
+    approval: Mapped[str] = mapped_column(String(20), default="observed")  # observed | qs_approved
+    category: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    tender_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    job_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    item_id: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    evidence_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class MarketSearch(Base):
+    """One Market Agent search for a workspace: the representative lines searched (identical lines are searched once)
+    and, once done, how many prices reached the Price Library."""
+
+    __tablename__ = "market_searches"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    run_id: Mapped[int] = mapped_column(Integer)
+    service_id: Mapped[str] = mapped_column(String(64))
+    groups: Mapped[dict] = mapped_column(JSON, default=dict)  # representative item_id -> [item_ids with identical wording/spec/unit]
+    state: Mapped[str] = mapped_column(String(20), default="running")  # running | done | failed
+    ingested: Mapped[int] = mapped_column(Integer, default=0)  # observations added to the library
+    tokens: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 

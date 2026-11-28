@@ -1,0 +1,453 @@
+"""ONE STUDIO build 2b: the Price Library and Construction Price Index.
+
+Every BoQ line goes down one ladder; the first source that fits wins:
+  1. the contractor's own rates (private price lists, quotes, QS-approved rates from earlier tenders)
+  2. the rate book (Costs Handbook) — done deterministically by the QS engine
+  3. market prices: the Price Library first (shared web prices, supplier catalogues), the Market Agent only for what
+     the library cannot answer — and identical lines are searched once.
+
+Researching an item once improves every later matching line and every future tender: each usable market price, each
+imported price list and each QS-approved rate is kept as a dated, source-linked PriceObservation.
+
+Scope: public web prices and supplier catalogues are 'shared' (every organisation; the Construction Price Index);
+a contractor's quotes, price lists and approved rates are 'private' (that organisation only; never in the shared index).
+The QS approves every price before it reaches the bill; the engine prices; ONE STUDIO keeps the knowledge.
+"""
+import csv
+import hashlib
+import io
+import json
+import os
+import re
+import statistics
+from datetime import date, datetime, timedelta, timezone
+
+from sqlalchemy import or_
+
+from . import qs
+from .config import settings
+from .db import session_scope
+from .models import EvidenceRef, Job, MarketSearch, Organisation, PriceObservation, QsRun, Tender
+
+VOLATILE = re.compile(r"\b(steel|reinforcement|rebar|bars?|brc|mesh|cement|cable|copper|bitumen|diesel|fuel|timber|"
+                      r"aggregate|ballast|sand)\b", re.I)
+FRESH_DAYS = {"web": 90, "supplier_catalogue": 90, "supplier_quote": 60, "contractor_rate": 365, "approved_tender_rate": 365}
+DEFAULT_UPLIFT = 0.0
+MAX_RESEARCH = 20  # Market Agent lines per search (cost control)
+_STOP = {"the", "a", "an", "of", "and", "or", "to", "in", "on", "for", "with", "as", "c/w", "approved", "equivalent", "equal",
+         "complete", "similar", "including", "all", "necessary", "type", "no", "nr"}
+
+
+def norm_key(text: str) -> str:
+    t = re.sub(r"^\s*(?:[ivx]+|[a-z])\s*[).]\s*", "", (text or "").lower())
+    t = re.sub(r"[^a-z0-9.]+", " ", t)
+    return " ".join(w for w in t.split() if w not in _STOP)[:300]
+
+
+def _words(text: str) -> set:
+    return set(norm_key(text).split())
+
+
+def fresh_days(obs_source: str, text: str) -> int:
+    d = FRESH_DAYS.get(obs_source, 90)
+    if obs_source in ("web", "supplier_catalogue", "supplier_quote") and VOLATILE.search(text or ""):
+        d = min(d, 30)  # steel, cement, cable … move fast
+    return d
+
+
+def is_fresh(o: PriceObservation, today: date | None = None) -> bool:
+    today = today or date.today()
+    try:
+        seen = date.fromisoformat(o.observed_on[:10])
+    except ValueError:
+        return False
+    return (today - seen).days <= fresh_days(o.source, o.description)
+
+
+def visible(s, org_id: int):
+    return s.query(PriceObservation).filter(or_(PriceObservation.scope == "shared", PriceObservation.org_id == org_id))
+
+
+def org_settings(s, org_id: int) -> dict:
+    o = s.get(Organisation, org_id)
+    return dict(o.settings or {}) if o else {}
+
+
+def engine_policy(s, org_id: int) -> dict:
+    """The organisation's market-price policy, sent with every pricing run (the engine itself serves everyone)."""
+    st = org_settings(s, org_id)
+    return {"market_prices": {"supply_only_uplift_pct": float(st.get("supply_only_uplift_pct", DEFAULT_UPLIFT)),
+                              "vat_pct": 16.0, "max_age_days": 90}}
+
+
+# ------------------------------------------------------------------ engine helpers
+
+def describe(items: list[dict]) -> list[dict]:
+    if not items:
+        return []
+    return qs._call("POST", "/v1/qs/describe", json={"items": items}, timeout=120).json()["items"]
+
+
+def open_lines(service_id: str, statuses: str = "none,closest") -> tuple[list[dict], dict]:
+    r = qs._call("GET", f"/v1/boq/{service_id}/sourcing", params={"status": statuses}, timeout=60).json()
+    return r["items"], r.get("rate_basis") or {}
+
+
+# ------------------------------------------------------------------ matching
+
+def _spec_fit(line_spec: dict, obs_spec: dict) -> float | None:
+    """None = incompatible (a size, amp or class that differs); otherwise a bonus for each attribute that agrees and a
+    penalty for each the line has but the price does not state."""
+    score = 0.0
+    for k, v in (line_spec or {}).items():
+        if k in (obs_spec or {}):
+            if sorted(obs_spec[k]) != sorted(v):
+                return None
+            score += 0.1
+        else:
+            score -= 0.15
+    return score
+
+
+def score(line: dict, o: PriceObservation, region: str | None) -> float | None:
+    if (o.unit or "") != (line.get("unit") or ""):
+        return None
+    fit = _spec_fit(line.get("spec") or {}, o.spec or {})
+    if fit is None:
+        return None
+    lk = norm_key(line.get("search_hint") or line.get("description") or "")
+    if lk and lk == o.key:
+        base = 1.0
+    else:
+        a, b = _words(line.get("search_hint") or ""), set((o.key or "").split())
+        if not a or not b:
+            return None
+        base = len(a & b) / len(a | b)
+        if base < 0.45:
+            return None
+    bonus = 0.05 if region and o.region == region else 0.0
+    bonus += 0.05 if o.approval == "qs_approved" else 0.0
+    return round(base + fit + bonus, 3)
+
+
+def find_for_lines(s, org_id: int, lines: list[dict], region: str | None) -> dict:
+    """item_id -> ranked fresh matches [(score, obs)]."""
+    obs = [o for o in visible(s, org_id).all() if is_fresh(o)]
+    out = {}
+    for ln in lines:
+        ranked = sorted(((sc, o) for o in obs if (sc := score(ln, o, region)) is not None), key=lambda x: (-x[0], -x[1].id))
+        if ranked:
+            out[ln["item_id"]] = ranked[:6]
+    return out
+
+
+def suggestion(matches: list) -> dict | None:
+    """Median of the best-scoring group (same wording), with the sources it rests on."""
+    if not matches:
+        return None
+    top = matches[0][0]
+    group = [o for sc, o in matches if sc >= top - 0.1]
+    prices = [o.price for o in group]
+    return {"price": round(statistics.median(prices), 2), "n": len(prices), "low": min(prices), "high": max(prices),
+            "ids": [o.id for o in group], "basis": "complete rate" if all(o.price_basis == "rate" for o in group) else
+            ("supply and fix" if all(o.price_basis in ("supply_and_fix", "rate") for o in group) else "supply")}
+
+
+# ------------------------------------------------------------------ proposals for a workspace
+
+def proposals(job_id: int, org_id: int) -> dict:
+    """Open lines of the latest run (no rate / closest), each with what the library already knows."""
+    with session_scope() as s:
+        run = qs.latest_run(s, job_id, completed=True)
+        if not run:
+            return {"lines": [], "searches": []}
+        lines, basis = open_lines(run.service_id)
+        items = {i["id"]: i for i in qs.items(run.service_id, "none,closest")}
+        found = find_for_lines(s, org_id, lines, run.region)
+        out = []
+        for ln in lines:
+            it = items.get(ln["item_id"], {})
+            m = found.get(ln["item_id"], [])
+            out.append(dict(line=ln, stake=qs.at_stake(it) if it else 0, matches=[
+                dict(id=o.id, score=sc, price=o.price, unit=o.unit, supplier=o.supplier, source=o.source, scope=o.scope,
+                     observed_on=o.observed_on, description=o.description[:140], basis=o.price_basis, approval=o.approval,
+                     url=(s.get(EvidenceRef, o.evidence_id).url if o.evidence_id and s.get(EvidenceRef, o.evidence_id) else None))
+                for sc, o in m[:3]], suggested=suggestion(m)))
+        out.sort(key=lambda x: (not x["matches"], -x["stake"]))
+        searches = [dict(id=m.id, state=m.state, ingested=m.ingested, lines=len(m.groups or {}),
+                         covers=sum(len(v) for v in (m.groups or {}).values()), tokens=m.tokens or {}, error=m.error,
+                         created_at=m.created_at, created_by=m.created_by)
+                    for m in s.query(MarketSearch).filter_by(job_id=job_id).order_by(MarketSearch.id.desc()).all()]
+        return {"lines": out, "rate_basis": basis, "searches": searches, "run_id": run.id}
+
+
+# ------------------------------------------------------------------ Market Agent (research) — batched
+
+def batch(lines: list[dict]) -> dict:
+    """Identical wording + unit + spec = one search. Returns representative item_id -> [all item_ids]."""
+    groups: dict = {}
+    for ln in lines:
+        k = (norm_key(ln.get("search_hint") or ""), ln.get("unit"), json.dumps(ln.get("spec") or {}, sort_keys=True))
+        groups.setdefault(k, []).append(ln["item_id"])
+    return {ids[0]: ids for ids in groups.values()}
+
+
+def research(job_id: int, org_id: int, user: str | None, item_ids: list[str] | None = None, max_lines: int = MAX_RESEARCH) -> int:
+    """Search the web for the open lines the library cannot answer (or the chosen ones), one search per group of
+    identical lines, highest money at stake first."""
+    with session_scope() as s:
+        run = qs.latest_run(s, job_id, completed=True)
+        if not run:
+            raise ValueError("Price the BoQ first")
+        if s.query(MarketSearch).filter_by(job_id=job_id, state="running").first():
+            raise ValueError("A market search is already running for this workspace")
+        lines, _ = open_lines(run.service_id)
+        found = find_for_lines(s, org_id, lines, run.region)
+        stake = {i["id"]: qs.at_stake(i) for i in qs.items(run.service_id, "none,closest")}
+        todo = [ln for ln in lines if (ln["item_id"] in item_ids if item_ids else ln["item_id"] not in found)]
+        todo.sort(key=lambda ln: -stake.get(ln["item_id"], 0))
+        groups = batch(todo)
+        reps = list(groups)[:max_lines]
+        if not reps:
+            raise ValueError("Nothing to search: every open line already has a library price")
+        run_id, sid = run.id, run.service_id
+    qs._call("POST", f"/v1/boq/{sid}/market/run", json={"item_ids": reps, "max_lines": len(reps)}, timeout=60)
+    with session_scope() as s:
+        ms = MarketSearch(job_id=job_id, run_id=run_id, service_id=sid, groups={r: groups[r] for r in reps}, created_by=user)
+        s.add(ms)
+        s.flush()
+        return ms.id
+
+
+def poll(search_id: int, org_id: int) -> dict:
+    """Check a running search; when the Market Agent has finished, every usable price joins the Price Library."""
+    with session_scope() as s:
+        ms = s.get(MarketSearch, search_id)
+        if ms.state != "running":
+            return {"state": ms.state}
+        sid, groups, job_id = ms.service_id, ms.groups, ms.job_id
+        job = s.get(Job, job_id)
+        region = qs.latest_run(s, job_id, completed=True).region if qs.latest_run(s, job_id, completed=True) else None
+        tender_id = job.tender_id
+    st = qs._call("GET", f"/v1/boq/{sid}/market", timeout=60).json()
+    run = st.get("run") or {}
+    state = run.get("state")
+    if state in ("queued", "running"):
+        with session_scope() as s:
+            s.get(MarketSearch, search_id).tokens = run.get("tokens") or {}
+        return {"state": "running", "done": run.get("done"), "total": run.get("total")}
+    lines = {ln["item_id"]: ln for ln in open_lines(sid)[0]}
+    added = 0
+    with session_scope() as s:
+        for res in st.get("lines") or []:
+            ln = lines.get(res.get("item_id"))
+            if not ln:
+                continue
+            for c in res.get("candidates") or []:
+                if not c.get("usable") or not c.get("unit_price"):
+                    continue
+                ev = EvidenceRef(org_id=None, kind="web_page", title=c.get("url_title") or c.get("product"), url=c.get("url"),
+                                 supplier=c.get("supplier"), as_of=(c.get("as_of") or "")[:10] or None,
+                                 excerpt=f"{c.get('product')} — {c.get('currency', 'KES')} {c.get('price')} ({c.get('sold_as') or 'each'})")
+                s.add(ev)
+                s.flush()
+                s.add(PriceObservation(
+                    scope="shared", org_id=None, source="web", description=c.get("product") or ln["description"],
+                    hint=ln["search_hint"][:300], key=norm_key(ln["search_hint"]), spec=ln.get("spec") or {}, unit=ln["unit"],
+                    price=float(c["unit_price"]), price_as_given=c.get("price"), vat_as_given=c.get("vat"),
+                    price_basis="supply_and_fix" if c.get("price_basis") == "supply_and_fix" else "supply",
+                    region=region, supplier=c.get("supplier"), observed_on=(c.get("as_of") or date.today().isoformat())[:10],
+                    category=ln.get("bill"), tender_id=tender_id, job_id=job_id, item_id=ln["item_id"], evidence_id=ev.id))
+                added += 1
+        ms = s.get(MarketSearch, search_id)
+        ms.state = "failed" if state == "error" else "done"
+        ms.ingested, ms.tokens, ms.error = added, run.get("tokens") or {}, run.get("error")
+    return {"state": "done", "ingested": added}
+
+
+# ------------------------------------------------------------------ accept → the bill (QS decision)
+
+def accept(job_id: int, org_id: int, choices: dict, user: str | None) -> int:
+    """choices: item_id -> "obs:<id>" (one price) or "median:<id>,<id>…" (the suggested median). Each goes on the bill
+    as a 'market' line through the engine; supply-only prices get the organisation's fixing uplift there."""
+    with session_scope() as s:
+        run = qs.latest_run(s, job_id, completed=True)
+        lines, basis = open_lines(run.service_id, "none,closest,market")
+        by_id = {ln["item_id"]: ln for ln in lines}
+        vat_in = basis.get("vat_inclusive", True)
+        prices = []
+        for iid, choice in choices.items():
+            ln = by_id.get(iid)
+            if not ln or not choice:
+                continue
+            kind, _, ids = choice.partition(":")
+            obs = [o for o in (visible(s, org_id).filter(PriceObservation.id.in_([int(x) for x in ids.split(",") if x.isdigit()])).all())]
+            if not obs or any(o.unit != ln["unit"] for o in obs):
+                continue
+            price = statistics.median([o.price for o in obs]) if kind == "median" else obs[0].price
+            if not vat_in:
+                price = price / 1.16
+            pb = "supply" if all(o.price_basis == "supply" for o in obs) else "supply_and_fix"
+            srcs = []
+            for o in obs:
+                ev = s.get(EvidenceRef, o.evidence_id) if o.evidence_id else None
+                srcs.append({"supplier": o.supplier or ("own rate" if o.scope == "private" else None),
+                             "url": ev.url if ev else None, "price": o.price, "as_of": o.observed_on})
+            prices.append({"item_id": iid, "price": round(price, 2), "unit": ln["unit"], "vat": "incl" if vat_in else "excl",
+                           "price_basis": pb, "confidence": 0.8 if len(obs) > 1 or obs[0].approval == "qs_approved" else 0.7,
+                           "sources": srcs, "library_ids": [o.id for o in obs]})
+        if not prices:
+            raise ValueError("Choose a price for at least one line")
+        base = dict(prev_id=run.id, sid=run.service_id, rb=run.rate_book_id, region=run.region, doc=run.document_id)
+    ans = qs._call("POST", f"/v1/boq/{base['sid']}/market-prices", timeout=600, json={"prices": prices, "force": True}).json()
+    with session_scope() as s:
+        new = QsRun(job_id=job_id, previous_id=base["prev_id"], rate_book_id=base["rb"], region=base["region"],
+                    document_id=base["doc"], action="market", overrides={p["item_id"]: p["price"] for p in prices}, created_by=user)
+        qs._apply(new, ans)
+        s.add(new)
+        s.flush()
+        return new.id
+
+
+# ------------------------------------------------------------------ feedback: approved rates become private knowledge
+
+def record_approved(run_id: int, org_id: int, user: str | None) -> int:
+    """When the QS approves a run, every line the QS decided (typed rates, chosen market prices) becomes a private,
+    QS-approved rate for this organisation's future tenders. Re-approving replaces the earlier record for the line."""
+    with session_scope() as s:
+        run = s.get(QsRun, run_id)
+        job = s.get(Job, run.job_id)
+        sid, job_id, region, tender_id = run.service_id, run.job_id, run.region, job.tender_id
+        tender_title = s.get(Tender, tender_id).title
+    lines, _ = open_lines(sid, "user,market")
+    rates = {i["id"]: i for i in qs.items(sid, "user,market")}
+    n = 0
+    with session_scope() as s:
+        ev = EvidenceRef(org_id=org_id, kind="qs_decision", title=f"QS-approved pricing run {run_id} — {tender_title}",
+                         captured_by=user, excerpt=f"Approved BoQ total; {len(lines)} QS-decided line(s)")
+        s.add(ev)
+        s.flush()
+        for ln in lines:
+            it = rates.get(ln["item_id"])
+            if not it or not it.get("rate"):
+                continue
+            s.query(PriceObservation).filter_by(org_id=org_id, job_id=job_id, item_id=ln["item_id"],
+                                                source="approved_tender_rate").delete()
+            s.add(PriceObservation(
+                scope="private", org_id=org_id, source="approved_tender_rate", description=ln["description"][:2000],
+                hint=ln["search_hint"][:300], key=norm_key(ln["search_hint"]), spec=ln.get("spec") or {}, unit=ln["unit"],
+                price=float(it["rate"]), price_basis="rate", installation_scope="complete bill rate as approved",
+                region=region, observed_on=date.today().isoformat(), approval="qs_approved", category=ln.get("bill"),
+                tender_id=tender_id, job_id=job_id, item_id=ln["item_id"], evidence_id=ev.id, created_by=user))
+            n += 1
+    return n
+
+
+# ------------------------------------------------------------------ imports: own price lists and supplier catalogues
+
+HEAD = {"description": r"^(description|item|product|product name|name|item description|particulars)$",
+        "unit": r"^(unit|uom|units|unit of measure)$", "price": r"^(price|rate|unit price|amount|price \(kes\)|rate \(kes\)|cost)$",
+        "vat": r"^(vat|tax|vat incl(usive)?\??)$", "supplier": r"^(supplier|vendor|source)$", "region": r"^(region|branch|location|county)$",
+        "spec": r"^(spec|specification|size)$"}
+
+
+def _rows(data: bytes, filename: str) -> list[dict]:
+    if filename.lower().endswith(".csv"):
+        rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig", errors="replace"))))
+    else:
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        rows = [list(r) for r in wb.worksheets[0].iter_rows(values_only=True)]
+    for i, r in enumerate(rows[:15]):
+        cols = {}
+        for j, h in enumerate(r):
+            for k, rx in HEAD.items():
+                if h is not None and k not in cols and re.match(rx, str(h).strip(), re.I):
+                    cols[k] = j
+        if {"description", "unit", "price"} <= set(cols):
+            out = []
+            for row in rows[i + 1:]:
+                get = lambda k: row[cols[k]] if k in cols and cols[k] < len(row) else None  # noqa: E731
+                if get("description") in (None, "") or get("price") in (None, ""):
+                    continue
+                try:
+                    price = float(str(get("price")).replace(",", "").replace("KES", "").replace("Ksh", "").strip())
+                except ValueError:
+                    continue
+                out.append({k: get(k) for k in cols} | {"price": price})
+            return out
+    raise ValueError("No header row with Description, Unit and Price (or Rate) found in the first 15 rows")
+
+
+def import_list(org_id: int, kind: str, data: bytes, filename: str, user: str | None, supplier: str = "",
+                basis: str = "supply", vat_default: str = "incl", region: str | None = None) -> int:
+    """kind: 'contractor_rate' (private: your price list, past rates, a quote) or 'supplier_catalogue' (shared: a
+    supplier's published prices, named as theirs)."""
+    if kind not in ("contractor_rate", "supplier_quote", "supplier_catalogue"):
+        raise ValueError("Unknown price list kind")
+    if kind == "supplier_catalogue" and not supplier.strip():
+        raise ValueError("Name the supplier whose catalogue this is")
+    rows = _rows(data, filename)
+    if not rows:
+        raise ValueError("No priced rows found")
+    desc = describe([{"text": str(r["description"]) + (" " + str(r["spec"]) if r.get("spec") else ""), "unit": r.get("unit")} for r in rows])
+    shared = kind == "supplier_catalogue"
+    digest = hashlib.sha256(data).hexdigest()
+    folder = os.path.join(settings.storage_dir, "price-lists", "shared" if shared else str(org_id))
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{digest[:12]}_{re.sub(r'[^A-Za-z0-9._-]+', '_', os.path.basename(filename))[:120]}")
+    with open(path, "wb") as f:
+        f.write(data)
+    today = date.today().isoformat()
+    with session_scope() as s:
+        ev = EvidenceRef(org_id=None if shared else org_id, kind="supplier_catalogue" if shared else "price_list",
+                         title=filename, supplier=supplier or None, as_of=today, path=path, sha256=digest, captured_by=user,
+                         excerpt=f"{len(rows)} priced rows")
+        s.add(ev)
+        s.flush()
+        for r, d in zip(rows, desc):
+            vat = str(r.get("vat") or vat_default).strip().lower()
+            vat = "excl" if vat.startswith(("ex", "no", "n", "0")) else "incl"
+            price = r["price"] * (1.16 if vat == "excl" else 1)
+            if not d["unit"]:
+                continue
+            s.add(PriceObservation(
+                scope="shared" if shared else "private", org_id=None if shared else org_id, source=kind,
+                description=str(r["description"])[:2000], hint=d["hint"][:300], key=norm_key(d["hint"]), spec=d["spec"],
+                unit=d["unit"], price=round(price, 2), price_as_given=r["price"], vat_as_given=vat,
+                price_basis="rate" if basis == "rate" else ("supply_and_fix" if basis == "supply_and_fix" else "supply"),
+                region=str(r.get("region") or region or "") or None, supplier=str(r.get("supplier") or supplier or "") or None,
+                observed_on=today, approval="observed", evidence_id=ev.id, created_by=user))
+        return len(rows)
+
+
+# ------------------------------------------------------------------ Construction Price Index
+
+def index(org_id: int, q: str = "", limit: int = 200) -> list[dict]:
+    """Items with their price history: shared prices for everyone; this organisation's private prices shown to it only,
+    marked, and never mixed into the shared figures."""
+    with session_scope() as s:
+        qry = visible(s, org_id)
+        for w in _words(q):
+            qry = qry.filter(or_(PriceObservation.key.contains(w), PriceObservation.description.ilike(f"%{w}%")))
+        groups: dict = {}
+        for o in qry.order_by(PriceObservation.observed_on).limit(5000).all():
+            g = groups.setdefault((o.key, o.unit, o.region or "", o.scope), dict(
+                key=o.key, hint=o.hint, unit=o.unit, region=o.region, scope=o.scope, spec=o.spec, obs=[]))
+            g["obs"].append(o)
+        out = []
+        for g in groups.values():
+            prices = [o.price for o in g["obs"]]
+            months: dict = {}
+            for o in g["obs"]:
+                months.setdefault(o.observed_on[:7], []).append(o.price)
+            out.append(dict(
+                hint=g["hint"], unit=g["unit"], region=g["region"], scope=g["scope"], spec=g["spec"], n=len(prices),
+                median=round(statistics.median(prices), 2), low=min(prices), high=max(prices),
+                latest=max(o.observed_on for o in g["obs"]),
+                fresh=sum(1 for o in g["obs"] if is_fresh(o)),
+                suppliers=sorted({o.supplier for o in g["obs"] if o.supplier})[:6],
+                sources=sorted({o.source for o in g["obs"]}),
+                trend=[(m, round(statistics.median(v), 2)) for m, v in sorted(months.items())][-12:]))
+        out.sort(key=lambda r: (-r["n"], r["hint"]))
+        return out[:limit]

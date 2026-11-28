@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Market prices · Job #{{job.id}}{% endblock %}
+{% block body %}
+<p class="small"><a href="/jobs/{{job.id}}">← Workspace #{{job.id}}</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a></p>
+<h1>Market prices · {{company.name}}</h1>
+<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/qs">Pricing (QS)</a><a href="/jobs/{{job.id}}/qs/market" class="on">Market prices</a></div>
+{% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
+{% if err %}<div class="err">{{err}}</div>{% endif %}
+{% if engine_error %}<div class="err">{{engine_error}}</div>{% endif %}
+
+<div class="card"><p style="margin-top:0">Lines the rate book could not price firmly (<b>no rate</b> or <b>closest</b>), each with what the
+<a href="/price-library">Price Library</a> already knows: your own and approved rates, supplier catalogues and earlier web searches.
+Prices found once are reused on every matching line and every future tender. Only what the library cannot answer needs a new search.</p>
+<p class="small muted">Supply-only prices get your fixing uplift of <b>{{ '%g'|format(uplift) }}%</b> on the bill (labour, accessories, transport, margin){% if not uplift %} — <a href="/price-library">set it</a>; at 0% supply-only prices are too low for a bill rate{% endif %}.</p>
+{% set lines = data.lines %}{% set known = lines|selectattr('matches')|list %}
+<p><b>{{ known|length }}</b> of {{ lines|length }} open lines have a library price{% if lines|length - known|length %}; {{ lines|length - known|length }} have none yet{% endif %}.</p>
+{% if busy %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Market Agent searching the web: {{poll.done or 0}} of {{poll.total or '…'}} lines. This page refreshes itself.</div>
+{% elif lines|length - known|length %}
+<form method="post" action="/jobs/{{job.id}}/qs/market/research" class="row"><button>Search the market for lines without a price</button>
+<span class="small muted">Up to {{max_research}} searches, highest money at stake first; identical lines (same wording, unit and spec) are searched once. Uses the Market Agent (OpenAI web search).</span></form>{% endif %}
+</div>
+
+{% if lines %}
+<form method="post" action="/jobs/{{job.id}}/qs/market/accept"><div class="card">
+<table><tr><th>Item</th><th>Line</th><th>Unit</th><th style="text-align:right">Qty</th><th style="text-align:right">At stake</th><th>Library prices (best first)</th><th>Put on the bill</th></tr>
+{% for p in lines %}{% set ln = p.line %}<tr>
+<td class="tag">{{ln.item_id}}</td>
+<td style="max-width:340px">{{ ln.search_hint }}<div class="small muted">{{ ln.bill }}{% if ln.spec %} · {% for k, v in ln.spec.items() %}{{k}} {{v|join('/')}} {% endfor %}{% endif %}</div></td>
+<td>{{ln.unit}}</td><td style="text-align:right">{{ln.qty}}</td><td style="text-align:right" class="small">{{ '{:,.0f}'.format(p.stake) if p.stake else '—' }}</td>
+<td class="small" style="max-width:380px">{% for m in p.matches %}<div>KES {{ '{:,.2f}'.format(m.price) }}/{{m.unit}} · {{ m.supplier or ('your rate' if m.scope=='private' else 'web') }}
+  <span class="muted">· {{ {'web':'web','supplier_catalogue':'catalogue','supplier_quote':'quote','contractor_rate':'own price list','approved_tender_rate':'approved earlier'}[m.source] }} · {{m.observed_on}}{% if m.basis=='supply' %} · supply only{% endif %}</span>
+  {% if m.url %}<a href="{{m.url}}" target="_blank" rel="noopener">↗</a>{% endif %}</div>{% else %}<span class="muted">nothing yet</span>{% endfor %}</td>
+<td style="min-width:200px">{% if p.matches %}<select name="choice_{{ln.item_id}}"><option value="">— keep as is —</option>
+  {% if p.suggested and p.suggested.n > 1 %}<option value="median:{{ p.suggested.ids|join(',') }}">median KES {{ '{:,.2f}'.format(p.suggested.price) }} ({{p.suggested.n}} prices)</option>{% endif %}
+  {% for m in p.matches %}<option value="obs:{{m.id}}">KES {{ '{:,.2f}'.format(m.price) }} · {{ m.supplier or ('your rate' if m.scope=='private' else 'web') }}</option>{% endfor %}</select>{% endif %}</td>
+</tr>{% endfor %}</table>
+<div class="row" style="margin-top:10px"><button>Put the chosen prices on the bill</button><span class="small muted">Creates a new pricing run with these lines as <i>market</i>; the QS still approves the run before it becomes the tender price.</span></div>
+</div></form>{% endif %}
+
+{% if data.searches %}<div class="card"><h2 style="margin-top:0">Searches</h2><table><tr><th>#</th><th>When</th><th>By</th><th>Searched</th><th>Lines covered</th><th>Prices kept</th><th>Tokens</th><th>Status</th></tr>
+{% for m in data.searches %}<tr><td>{{m.id}}</td><td class="small">{{m.created_at.strftime('%d %b %H:%M')}}</td><td class="small">{{m.created_by}}</td><td>{{m.lines}}</td><td>{{m.covers}}</td><td>{{m.ingested}}</td>
+<td class="small">{{ '{:,}'.format((m.tokens.input or 0) + (m.tokens.output or 0)) if m.tokens else '—' }}</td><td><span class="status s-{{ 'completed' if m.state=='done' else m.state }}">{{m.state}}</span>{% if m.error %} <span class="small">{{m.error}}</span>{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}
+{% endblock %}

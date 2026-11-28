@@ -54,12 +54,14 @@ services:
   qs-boq:
     build: ./services/qs-boq
     restart: unless-stopped
+    env_file: .env                             # OPENAI_API_KEY and MARKET_* settings for the Market Agent
     environment:
       JOBS_DIR: /data/boq-jobs
       RATE_LIBRARY_DIR: /data/rate-library
       KNOWLEDGE_DIR: /data/qs-knowledge        # learned QS decisions: kept between runs and restarts
       BOQ_API_KEY: ${BOQ_API_KEY:-}
-      AGENT_PROVIDER: none                     # QS agent and Market Agent come later, behind a switch
+      AGENT_PROVIDER: none                     # the QS agent stays off; the Market Agent runs when ONE STUDIO asks
+      MARKET_MAX_TOKENS_PER_RUN: ${MARKET_MAX_TOKENS_PER_RUN:-600000}
     volumes:
       - qs_jobs:/data/boq-jobs
       - qs_knowledge:/data/qs-knowledge

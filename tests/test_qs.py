@@ -4,13 +4,7 @@ Starts the QS engine as a separate process (as in Docker), prices the Kajiado Bo
 library, saves QS decisions (re-price), approves the total and checks it becomes the tender price.
 """
 import os
-import socket
-import subprocess
-import sys
-import tempfile
-import time
 
-import httpx
 import pytest
 
 from app import qs
@@ -28,31 +22,8 @@ FX = os.path.join(QS_DIR, "tests", "fixtures")
 
 
 @pytest.fixture(scope="module")
-def engine_url():
-    with socket.socket() as sk:
-        sk.bind(("127.0.0.1", 0))
-        port = sk.getsockname()[1]
-    tmp = tempfile.mkdtemp()
-    env = dict(os.environ, JOBS_DIR=f"{tmp}/jobs", KNOWLEDGE_DIR=f"{tmp}/k", RATE_LIBRARY_DIR=f"{tmp}/r", AGENT_PROVIDER="none")
-    for k in ("DATABASE_URL", "STORAGE_DIR"):
-        env.pop(k, None)
-    p = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
-                         cwd=QS_DIR, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    url = f"http://127.0.0.1:{port}"
-    for _ in range(100):
-        try:
-            if httpx.get(url + "/health", timeout=1).status_code == 200:
-                break
-        except httpx.HTTPError:
-            time.sleep(0.2)
-    else:
-        p.kill()
-        raise RuntimeError("QS engine did not start: " + p.stderr.read().decode()[-800:])
-    old = settings.boq_service_url
-    object.__setattr__(settings, "boq_service_url", url)
-    yield url
-    object.__setattr__(settings, "boq_service_url", old)
-    p.kill()
+def engine_url(qs_engine):
+    return qs_engine["url"]
 
 
 def _job():
