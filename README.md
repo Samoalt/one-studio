@@ -79,10 +79,51 @@ and the copy proves itself by recompiling every job and comparing the results.
 |---|---|---|---|
 | **1** | **Studio shell on the core** (this release) | Organisations, users, roles, sign-in; Companies, My Tenders, preparation workspace; Forms Lab 2.6.3 core; one-time Forms Lab import | Kajiado (job 2) opens with the same answers as in Forms Lab 2.6.3; ⟳ Recompile changes nothing |
 | 2 | **QS service** (1.1.0, this release) | `services/qs-boq` in compose; *Price BoQ* in the tender workspace; review table; approved total → Form of Tender price (one value, referenced); Market Agent behind a flag | Kajiado BoQ priced; reprice keeps history; tender price on the form = approved QS total |
+| 2b | **Price Library, Market Agent and Construction Price Index** | See section 2b | A market price accepted on one tender is proposed on the next; the index shows a price history per item |
 | 3 | **Evidence Manager** | Document types, expiry, "what this proves"; per-tender attachment list from the requirements; gaps → evidence requests | Each mandatory requirement shows the attachment that satisfies it, or the gap |
 | 4 | **Submission Studio** | The Document Design and Composition Engine (themes, covers, dividers, TOC, bookmarks) rendering forms + priced BoQ + attachments; submission gate from the Examiner | One designed PDF package for Kajiado, in order, with page numbers and bookmarks |
 | 5 | **AutoBonds** | Tender security request from the spine (amount, validity, beneficiary, approved price); status back into the workspace | Sandbox request and response round-trip. *Needs: AutoBonds API docs and sandbox credentials* |
 | 6 | **Commercial pilot hardening** | Backups, audit log, invitations and password reset, usage limits per organisation, deployment off the laptop | A second contractor prepares a real tender without our help |
+
+### 2b. Price Library, Market Agent and Construction Price Index (decided 28 Nov 2026)
+
+**When market rates are used** (the order every BoQ line goes through; the first source that fits wins):
+1. The contractor's own rates: past bills, price lists, real supplier quotes.
+2. The rate book (Costs Handbook) for standard measured work: built-up rates covering materials, labour, plant and
+   overheads.
+3. Market rates for named products and brands, specialist and electrical equipment, volatile materials (steel,
+   cement, cable), and as a check on high-value "closest" lines. A market price is usually supply-only: the company's
+   supply-only uplift % (fixing, labour, transport, margin) turns it into a bill rate.
+
+**Price Library.** Every accepted market price and supplier quote is kept with:
+- product and spec (size, amps, class);
+- unit, price and VAT basis;
+- supplier, link and date;
+- region, and the tender and line it priced.
+
+Before searching the web, the library is checked. A recent price for the same spec is proposed at no search cost.
+Each category has its own freshness (steel and cement expire sooner than fittings).
+
+**Who sees what (decision: option 2).**
+
+| Price source | Visible to |
+|---|---|
+| Public web prices | Shared across all ONE STUDIO organisations |
+| A contractor's own quotes, price lists and rates | That organisation only |
+| Supplier catalogues (published by the supplier) | Shared, marked as the supplier's own price |
+
+**Supplier catalogues.** Suppliers such as Muthokinju publish their own prices and specs into the library: a feed or
+a periodic upload, verified as the supplier. Their prices are matched to BoQ lines like any other source, with the
+supplier named. The contractor can request a quote from inside the pricing review.
+
+**Construction Price Index.** Built from shared prices (web and supplier catalogues; never a contractor's private
+quotes):
+- price history per item, category and region (median, range, trend, number of sources);
+- shown beside each market line in the QS review;
+- available as its own view, e.g. "C25 concrete, cement, Y12 bar, S. Rift, last 12 months".
+
+**Later.** Contractor orders and quotes flowing to suppliers can link to trade finance and AutoBonds: supplier
+credit, contract financing, and price-risk insight on a priced BoQ.
 
 The later agents (Technical Proposal, Tender Evaluation, Project Financial Intelligence) are added as engines on the
 same spine **after** build 6, not before.
