@@ -58,6 +58,10 @@ def report(job_id: int) -> int:
     if c["summary_items_not_in_checklist"]:
         print(f"Tender Master summary items not in the printed rows: {c['summary_items_not_in_checklist']}")
     print(f"\nclosing {a['closing']}; bidding as {a['structure'] or 'NOT ANSWERED'}; legal form {a['legal_form']}")
+    from .preparation import latest_responses
+    with session_scope() as s:
+        team = {k: r.value for k, r in latest_responses(s, job_id).items() if k.startswith("key_personnel:")}
+    print("people chosen in Prepare:", team or "none")
     for stage in ("mandatory", "qualification"):
         print(f"\n--- {stage} ---")
         for r in a["rows"]:

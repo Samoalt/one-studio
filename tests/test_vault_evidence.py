@@ -83,7 +83,9 @@ DOCS = {
                 "CERTIFICATE: CR12 | certificate_number=CR12-889 | issue_date=02/10/2026\nCommissioner for Oaths",
     "CV Peter Otieno.txt": "CURRICULUM VITAE\nPeter Otieno, Project Manager\n"
                            "PERSON: Peter Otieno | role=Project Manager | qualification=BSc Civil Engineering | years_experience=14",
-    "completion Kitui.txt": "CERTIFICATE OF COMPLETION\nKitui Market Phase 2 was completed to the satisfaction of the County Government\n"
+    "completion Krishna.txt": "CERTIFICATE OF COMPLETION\nProposed residential construction of Krishna Valley apartments, completed\n"
+                              "PROJECT: Proposed residential construction of Krishna Valley | contract_value=900000000 | completion_year=2023",
+    "completion Kitui.txt": "CERTIFICATE OF COMPLETION\nProposed construction of Kitui Market Phase 2 was completed to the satisfaction of the County Government\n"
                             "PROJECT: Kitui Market Phase 2 | contract_value=180000000 | completion_year=2024 | client=County Government of Kitui",
     "award Kitui.txt": "LETTER OF AWARD\nKitui Market Phase 2: your tender has been accepted\n",
     "logbook excavator.txt": "LOGBOOK\nMotor vehicle record: Excavator CAT 320, registered to Acme Builders Limited\n"
@@ -117,6 +119,12 @@ def _tender_job(cid: int, structure: str = "sole") -> int:
                                     "and Certificates of Completion for EACH project", rule={"count": 3, "min_value": 135000000}, page=35))
         s.add(Criterion(tender_id=t.id, category="financial", subject="Audited financial report",
                         requirement="Audited financial report for Three [3] years (2022, 2023 and 2024)", page=36))
+        s.add(Criterion(tender_id=t.id, category="experience", subject="contractor general experience",
+                        requirement="Has been practicing as a Contractor for the last 10 years.", page=35))
+        s.add(Criterion(tender_id=t.id, category="financial", subject="financial resources",
+                        requirement="Financial resources equal or above Kshs. 202,775,750.00", page=36))
+        s.add(Criterion(tender_id=t.id, category="experience", subject="electrical subcontractor experience",
+                        requirement="NCA category 1-6 valid practicing license for Electrical Works", page=37))
         job = Job(company_id=cid, tender_id=t.id, company_master_version=c.master_version, tender_version=1, spend_limit_usd=1.0)
         s.add(job)
         s.flush()
@@ -175,6 +183,10 @@ def test_consolidated_and_individual_documents_converge():
     assert ua["tax_compliance"]["expires_on"] == "2027-01-09" and ua["nca_registration"]["category"] == "NCA 2"
     assert ua["cv"]["entity_name"] == "Peter Otieno" and ua["completion_certificate"]["entity_name"] == "Kitui Market Phase 2"
     assert ua["award_letter"]["entity_name"] == "Kitui Market Phase 2"
+    with session_scope() as s:  # a completion page goes to the project it names, not to every 'proposed construction'
+        cc = [u for u in ei.units(s, a) if u["doc_type"] == "completion_certificate" and u["holding"] == "original"]
+    assert sorted((u["entity_name"], u["page_from"]) for u in cc) == [
+        ("Kitui Market Phase 2", 8), ("Proposed residential construction of Krishna Valley", 7)]
 
     # the same tender assessment for both, from the real Kajiado text
     ja, jb = _tender_job(a), _tender_job(b)
@@ -190,14 +202,18 @@ def test_consolidated_and_individual_documents_converge():
     assert sa["MR10"][0] == "not_applicable"                   # sole bidder (the Prepare answer)
     pm = sa["Personnel 1"]
     assert pm[1][0] == ("supported", ("cv",)) and pm[1][1][0] == "missing"  # CV yes; academic certificate not on file
-    exp = sa["Experience 1"]
+    exp = sa["Experience 1"]  # specific experience (criteria are numbered within their category)
     assert ("supported", ("completion_certificate",)) in exp[1] and ("supported", ("award_letter",)) in exp[1]
     assert exp[0] == "partial"                                 # 1 of 3 projects chosen
     fin = sa["Financial 1"]
     assert [x[0] for x in fin[1]] == ["missing", "missing", "supported"]  # 2022, 2023 not on file; 2024 audited
     eq = {k: v for k, v in sa.items() if k.startswith("Equipment")}
     assert eq["Equipment · Excavator"][0] == "partial" and eq["Equipment · Hoists"][0] == "missing"  # from the tender text
-    assert sa["Technical 9"][0] == "review"                    # subcontractors: in the tender, no criterion yet
+    assert "Technical 9" not in sa                            # subcontractors: the Tender Master has the criterion
+    assert sa["Experience 3"][0] == "review"                   # a subcontractor's evidence is not the bidder's
+    assert sa["Experience 2"] == ("supported", [("supported", ("certificate_of_incorporation",))])  # 2010 → 16.8 years
+    assert sa["Financial 2"][0] == "missing"                   # financial resources: no bank facility on file
+    assert not any(k.startswith("Equipment · ") and k.strip() == "Equipment ·" for k in sa)
 
     # a joint venture must bring MR10; with no answer yet it is a decision
     jj = _tender_job(a, structure="joint_venture")
@@ -353,3 +369,11 @@ def test_pipeline_company_keeps_its_answers_and_gains_identity():
     assert out1 is not None
     page = client.get(f"/companies/{cid}").text
     assert "People" in page and "Peter Otieno" in page
+
+
+def test_validity_is_judged_on_the_closing_date():
+    u = dict(doc_type="tax_compliance", holding="original", issued_on="2025-09-12", expires_on="2026-09-11", certified=None)
+    st, note = ei._judge(u, {}, date(2026, 6, 11), TODAY)   # a past tender: valid when it closed
+    assert st == "supported" and "expired since 11 Sep 2026" in note
+    assert ei._judge(u, {}, date(2026, 12, 15), TODAY)[0] == "expired"
+    assert ei._judge(dict(u, expires_on="2026-12-31"), {}, date(2027, 1, 15), TODAY)[0] == "expires_before_closing"

@@ -29,6 +29,9 @@ CERT_STAMP = re.compile(r"commissioner\s+for\s+oaths|certified\s+(as\s+a\s+)?tru
                         r"advocate\s*(&|and)\s*commissioner", re.I)
 CERT_CLAUSE = re.compile(r"certified\s+(true\s+)?(cop|letter|joint|agreement|statement)|certified\s+by\s+(a\s+)?commissioner|"
                          r"commissioner\s+for\s+oaths|notari[sz]ed", re.I)
+CV_MARKERS = re.compile(r"curriculum vitae|\bc\.?v\b|personal (details|information|profile)|date of birth|nationality|"
+                        r"(academic|educational) (qualifications|background)|work experience|employment (history|record)|"
+                        r"professional experience|key qualifications", re.I)
 RECENCY = re.compile(r"(?:within\s+the\s+last|not\s+older\s+than|less\s+than)\s+(\w+)\s*\(?(\d+)?\)?\s*(months?|years?)", re.I)
 WORKFLOWS = [  # requirements met by another part of ONE STUDIO, not by a company document
     ("submission", r"tape\s*bound|permanently\s+bound|binding|serial(ly|ised|ized)|paginat|soft\s+copy", "Submission Studio (build 5): binding, pagination, soft copy"),
@@ -51,6 +54,16 @@ def digest(*parts) -> str:
 
 def _tokens(v: str) -> set:
     return {w for w in re.findall(r"[a-z]{3,}", (v or "").lower())} - {"the", "and", "for", "ltd", "limited", "company"}
+
+
+GENERIC_PROJECT = {"proposed", "construction", "residential", "commercial", "building", "buildings", "works", "work", "project",
+                   "projects", "apartments", "apartment", "units", "unit", "bedroom", "studio", "modern", "phase", "county",
+                   "nairobi", "kenya", "road", "development", "developments", "completion", "contract", "erection", "completed",
+                   "two", "one", "three", "storey", "block", "blocks", "housing", "office", "offices", "estate", "plot"}
+
+
+def _distinct(v: str) -> set:
+    return _tokens(v) - GENERIC_PROJECT
 
 
 def _iso(v) -> date | None:
@@ -215,6 +228,20 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
                 loc.setdefault(f.document_id, set()).add(f.page)
         return loc
 
+    # each completion certificate / letter of award page belongs to the project(s) it names best, by distinctive words
+    # ("Krishna Valley", "Dennis Pritt"), never by words every building contract shares
+    projects = [(e.id, _distinct(e.name)) for e in ents.values() if e.kind == "project" and e.id in by_e]
+    page_project: dict = {}
+    for did, d in docs.items():
+        pages = _pages(d)
+        for i, k in enumerate(kinds[did]):
+            if k not in ("completion_certificate", "award_letter"):
+                continue
+            words = _tokens(pages[i][:3000])
+            scored = [(len(w & words), pid) for pid, w in projects if w and len(w & words) >= min(2, len(w))]
+            if scored:
+                top = max(x[0] for x in scored)
+                page_project[(did, i)] = {pid for n, pid in scored if n == top}
     for eid, fs in by_e.items():
         e = ents.get(eid)
         if not e:
@@ -259,17 +286,26 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
                         add(e, k, did, i + 1, b, "original", "company_master", [f.id for f in fs],
                             f"{'CV' if k == 'cv' else 'certificate'} page naming {e.name}")
                         found = found or k == "cv"
+            if not found:
+                for did, pgs in loc.items():
+                    pages = _pages(docs[did])
+                    cvp = sorted(p for p in pgs if 0 < p <= len(pages) and CV_MARKERS.search(pages[p - 1] or "")
+                                 and len(_tokens(pages[p - 1]) & names) >= min(2, len(names)))
+                    if cvp:
+                        add(e, "cv", did, cvp[0], cvp[-1], "original", "company_master", [f.id for f in fs],
+                            f"pages carrying {e.name}'s personal details, education and experience (a CV without its heading)")
+                        found = True
+                        break
             if not found and fs:
                 did, pgs = next(iter(loc.items()), (None, set()))
                 add(e, "cv", did, min(pgs) if pgs else None, max(pgs) if pgs else None, "claim", "company_master", [f.id for f in fs],
                     f"{e.name}: personnel facts in the Company Master, no CV page found")
         elif e.kind == "project":
-            names = _tokens(e.name)
             found = False
             for did, d in docs.items():
                 pages = _pages(d)
                 for i, k in enumerate(kinds[did]):
-                    if k in ("completion_certificate", "award_letter") and len(_tokens(pages[i][:2500]) & names) >= max(2, len(names) // 2):
+                    if k in ("completion_certificate", "award_letter") and eid in page_project.get((did, i), ()):
                         add(e, k, did, i + 1, _run(pages, i + 1, {k}, 3), "original", "company_master", [f.id for f in fs],
                             f"{'completion certificate' if k == 'completion_certificate' else 'letter of award'} naming {e.name}")
                         found = True
@@ -474,7 +510,7 @@ def technical_register(pages: list[str]) -> dict:
     out["minimum"] = int(mm.group(1)) if mm else None
     for line in body.splitlines():
         q = re.match(r"\s*[-•]\s*(.+?)\s+(\d+)\s*No\b", line, re.I)
-        if q:
+        if q and re.search(r"[A-Za-z]{3,}", q.group(1)):
             out["equipment"].append(dict(item=re.sub(r"\s+", " ", q.group(1)).strip(), quantity=int(q.group(2))))
     return out
 
@@ -540,6 +576,19 @@ def parse_clause(text: str) -> dict:
                 recency_months=_months(rec) if rec else None, condition=cond, valid=bool(re.search(r"\bvalid\b|\bcurrent\b", t, re.I)))
 
 
+def _page_text(s, document_id, page, tender_id) -> str:
+    """The tender page a criterion was read from (and the next), for what the criterion's summary leaves out:
+    'Attach Letter of Award … for EACH project', '(2022, 2023 and 2024)'."""
+    if not page:
+        return ""
+    docs = [s.get(Document, document_id)] if document_id else \
+        s.query(Document).filter_by(owner_type="tender", owner_id=tender_id).order_by(Document.id).all()
+    for d in docs:
+        if d and d.pages and 0 < page <= len(d.pages):
+            return " ".join(d.pages[page - 1:page + 1])
+    return ""
+
+
 def obligations(s, job: Job) -> tuple[list[dict], dict]:
     """The tender's evidence obligations, and a completeness check of the register against the tender text."""
     from .preparation import tender_facts
@@ -563,7 +612,7 @@ def obligations(s, job: Job) -> tuple[list[dict], dict]:
         rows.append(dict(key=digest("crit", c.id, kgraph.norm(c.requirement)), label=f"{c.category.title()} {n[c.category]}",
                          stage="qualification", text=f"{c.subject}: {c.requirement}", page=c.page, document_id=c.document_id,
                          clause=dict(parse_clause(c.requirement), recency_months=None), category=c.category, subject=c.subject,
-                         rule=c.rule or {}, criterion_id=c.id))
+                         rule=c.rule or {}, criterion_id=c.id, context=_page_text(s, c.document_id, c.page, job.tender_id)))
     # the technical evaluation as printed in the tender: anything the Tender Master's criteria do not cover joins the register
     from .binding import same_equipment
     tech = dict(parameters=[], equipment=[], minimum=None)
@@ -576,12 +625,14 @@ def obligations(s, job: Job) -> tuple[list[dict], dict]:
     added = []
     for prm in tech["parameters"]:
         words = _tokens(prm["name"]) - generic
-        if any(c.category == prm["category"] and (words & (_tokens(c.subject) | _tokens(c.requirement)) or prm["category"] == "personnel")
+        if any((c.category == prm["category"] or c.category == "other") and words & (_tokens(c.subject) | _tokens(c.requirement))
+               or (c.category == "personnel" and prm["category"] == "personnel")
+               or (prm["category"] == "subcontractor" and re.search(r"sub-?\s*contractor", f"{c.subject} {c.requirement}", re.I))
                for c in crits):
             continue  # the Tender Master already has this parameter as a criterion
         if re.search(r"audited", prm["name"], re.I) and not re.search(r"ebitda|debt", prm["name"], re.I) and \
-                any(c.category == "financial" and re.search(r"audited", c.requirement or "", re.I) for c in crits):
-            continue
+                any(c.category == "financial" for c in crits):
+            continue  # the financial criteria are assessed on the audited statements of each year
         if prm["category"] == "equipment" and tech["equipment"]:
             continue  # itemised below, one row per item
         if prm["category"] == "experience" and re.search(r"specific|similar", prm["name"], re.I) and any(c.category == "experience" for c in crits):
@@ -637,10 +688,12 @@ def _judge(u: dict, clause: dict, close: date | None, today: date) -> tuple[str,
     iss, exp = _iso(u.get("issued_on")), _iso(u.get("expires_on"))
     if iss and close and iss > close:
         return "issued_after_closing", f"issued {iss:%d %b %Y}, after the closing date"
-    if exp and exp < today:
-        return "expired", f"expired {exp:%d %b %Y}"
+    # validity is judged on the closing date (the date the tender is submitted against)
     if exp and close and exp < close:
-        return "expires_before_closing", f"expires {exp:%d %b %Y}, before closing {close:%d %b %Y}"
+        return ("expired" if exp < today else "expires_before_closing",
+                f"{'expired' if exp < today else 'expires'} {exp:%d %b %Y}, before closing {close:%d %b %Y}")
+    if exp and not close and exp < today:
+        return "expired", f"expired {exp:%d %b %Y}"
     if clause.get("recency_months"):
         if not iss:
             return "dates_unknown", f"must be issued within {clause['recency_months']} months of submission: issue date not known"
@@ -658,8 +711,9 @@ def _judge(u: dict, clause: dict, close: date | None, today: date) -> tuple[str,
     if clause.get("certified") and u.get("certified") is not True:
         return ("needs_certified_copy" if u.get("certified") is False else "certification_unknown",
                 "the tender asks for a copy certified by a Commissioner for Oaths; no certification stamp on these pages")
+    since = f"; valid at closing, expired since {exp:%d %b %Y} — use a current one for any new tender" if exp and exp < today else ""
     return ("verified" if u.get("confirmed") else "supported",
-            ("confirmed by " + (u.get("reviewed_by") or "a reviewer")) if u.get("confirmed") else "found — confirm it in the Vault")
+            (("confirmed by " + (u.get("reviewed_by") or "a reviewer")) if u.get("confirmed") else "found — confirm it in the Vault") + since)
 
 
 def _best(results: list[tuple]) -> tuple:
@@ -810,7 +864,16 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
         key = f"key_personnel:{role_slug(r.get('subject') or '')}"
         chosen = responses.get(key)
         if not chosen:
-            r.update(status="decision_needed", note=f"Choose the {r.get('subject')} in Prepare ({key})")
+            want = _tokens(r.get("subject") or "") - {"key", "staff", "proposed", "the", "firm"}
+            alts = [(len(want & _tokens(k.split(":", 1)[1].replace("_", " "))), k) for k in responses if k.startswith("key_personnel:")]
+            alts = [x for x in alts if x[0] >= max(1, len(want) - 1)]
+            if alts:
+                key = max(alts)[1]
+                chosen = responses[key]
+        if not chosen:
+            answered = [k.split(":", 1)[1] for k in responses if k.startswith("key_personnel:")]
+            r.update(status="decision_needed", note=f"Choose the {r.get('subject')} in Prepare ({key})" +
+                     (f"; roles answered so far: {', '.join(answered)}" if answered else ""))
             return
         name = str(chosen.value)
         r["selected"] = [name]
@@ -829,6 +892,29 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
         r["components"] = comps
         r["status"] = _worst([c["status"] for c in comps])
         r["note"] = f"{person.name}: " + "; ".join(f"{ev.TYPES[c['types'][0]][0]}: {c['note']}" for c in comps)
+    elif cat == "experience" and re.search(r"sub-?\s*contractor", f"{r.get('subject')} {text}", re.I):
+        r.update(status="review", note="A nominated subcontractor's own NCA practising licence and projects: they are not "
+                 "the bidder's evidence and are not in PAVICON's Company Master — attach the subcontractor's documents "
+                 "and record your review".replace("PAVICON's", f"{company.name}'s"))
+        r["components"] = [dict(types=["nca_practising"], entity=r.get("subject"), status="missing",
+                                note="subcontractor's practising licence and two project completion certificates", units=[])]
+    elif cat == "experience" and re.search(r"general\s+experience|practi[cs]ing\s+as\s+a\s+contractor|years\s+in\s+business", f"{r.get('subject')} {text}", re.I):
+        inc = next((u for u in us if u["doc_type"] == "certificate_of_incorporation" and u.get("issued_on")
+                    and not u.get("duplicate_of") and not u.get("historical")), None)
+        m = re.search(r"(\d+)\s*years", text)
+        need = int(m.group(1)) if m else 10
+        if inc and close:
+            yrs = (close - _iso(inc["issued_on"])).days / 365.25
+            st = "supported" if yrs >= need else "partial"
+            c = dict(types=["certificate_of_incorporation"], entity=company.name, status=st, units=[inc], best=inc,
+                     note=f"incorporated {inc['issued_on']}: {yrs:.1f} years at closing vs {need} required")
+        else:
+            inc_any = next((u for u in us if u["doc_type"] == "certificate_of_incorporation"), None)
+            c = dict(types=["certificate_of_incorporation"], entity=company.name, status="dates_unknown" if inc_any else "missing",
+                     units=[inc_any] if inc_any else [], best=inc_any,
+                     note="the incorporation date is not read: confirm it on the certificate in the Vault" if inc_any else
+                     "no certificate of incorporation on file")
+        r["components"], r["status"], r["note"] = [c], c["status"], c["note"]
     elif cat == "experience":
         chosen = responses.get("experience_projects")
         names = [str(x) for x in (chosen.value if chosen and isinstance(chosen.value, list) else [])]
@@ -836,7 +922,7 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
             r.update(status="decision_needed", note="Choose the projects to present in Prepare (experience_projects)")
             return
         r["selected"] = names
-        need_award = bool(re.search(r"letter\s+of\s+award|award\s*/\s*contract|contract\s+agreement", text, re.I))
+        need_award = bool(re.search(r"letter\s+of\s+award|award\s*/\s*contract|contract\s+agreement", text + " " + r.get("context", ""), re.I))
         m = re.search(r"(\d+)\s*No\.?\s*projects|(\d+)\s+(similar\s+)?(projects|contracts)", text, re.I)
         need = int(m.group(1) or m.group(2)) if m else int((r.get("rule") or {}).get("count") or len(names))
         comps, states = [], []
@@ -894,8 +980,22 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
         r["components"] = comps
         r["status"] = _worst(states)
         r["note"] = (r.get("shortfall", "") + "; " if r.get("shortfall") else "") + ("; ".join(f"{c['entity']}: {c['note']}" for c in comps) or f"no {item} in the Company Master")
+    elif cat == "financial" and re.search(r"financial\s+resources|line\s+of\s+credit|lines\s+of\s+credit|overdraft|cash\s+in\s+hand|cash\s+flow", f"{r.get('subject')} {text}", re.I):
+        found = [u for u in us if u["doc_type"] in ("bank_facility", "bank_statement") and not u.get("duplicate_of") and not u.get("historical")]
+        judged = [(*_judge(u, cl, close, today), u) for u in found]
+        st, note, u = _best(judged)
+        specific = bool(re.search(r"specific\s+to\s+the\s+project", text + " " + r.get("context", ""), re.I))
+        c = dict(types=["bank_facility", "bank_statement"], entity=company.name, status=st, units=[j[2] for j in judged], best=u,
+                 note=(note or "no bank facility letter or bank statement on file") +
+                 ("; the tender requires a line of credit / overdraft specific to this project" if specific else ""))
+        r["components"], r["status"], r["note"] = [c], st, c["note"]
+    elif cat == "financial" and re.search(r"ebitda|debt\s+profile|interest\s+cover", f"{r.get('subject')} {text}", re.I):
+        r.update(status="review", calculation=True,
+                 note="Calculated from the audited statements (EBITDA / interest for each year): see the audited-years "
+                      "requirement for the pages; record your review of the calculation")
     elif cat == "financial":
-        years = sorted(set(re.findall(r"\b(20\d{2})\b", text)))
+        ctx = re.search(r"(20\d{2})\s*,\s*(20\d{2})\s*,?\s*(?:and|&)\s*(20\d{2})", text + " " + r.get("context", ""))
+        years = sorted(set(ctx.groups())) if ctx else sorted(set(re.findall(r"\b(20[0-3]\d)\b", text)))
         if not years:
             from .preparation import financial_years_required, tender_facts
             n = financial_years_required(tender_facts(s, tender.id)) or 3
