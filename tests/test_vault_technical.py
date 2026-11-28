@@ -75,13 +75,14 @@ def test_engine_scheduling_contract():
            "requirements": [{"id": "r", "text": "work programme"}], "required_documents": [], "completion_period": "2 weeks"}
     m = eng.seed(ctx)
     assert [a["boq_ids"] for a in m["activities"]] == [["1"], ["2", "3"]]  # grouped by element; the percentage line is not work
-    assert m["deadline_workdays"] == 12  # two weeks of six working days
+    assert m["deadline_workdays"] is None  # the contractor's own planning target, optional
     a, b = m["activities"]
     a.update(methodology="Excavate", productivity=25, allocations=[{"resource_id": "entity:1", "quantity": 1}], requirement_ids=["r"])
     b.update(methodology="Lay pipes", duration_days=3, predecessors=[{"id": a["id"], "type": "SS", "lag": 2}],
              allocations=[{"resource_id": "entity:1", "quantity": 1}])
     m.update(start_date="2026-11-30", calendar_confirmed=True)
     r = eng.examine(m, ctx)
+    assert r["contract"]["workdays"] == 12  # two weeks of six working days, from the tender
     assert r["working_days"] == 5 and "resource_conflict" in {f["code"] for f in r["findings"]}  # SS+2 overlaps the excavator
     b["predecessors"] = [{"id": a["id"], "type": "FS", "lag": 0}]
     r = eng.examine(m, ctx)
@@ -93,6 +94,28 @@ def test_engine_scheduling_contract():
     with pytest.raises(ValueError, match="Circular"):
         eng.examine(m, ctx)
     assert eng.period_workdays("18 months", 6) == 468 and eng.period_workdays("52 weeks", 5) == 260
+    # exact on the calendar once commencement is known: 18 months from 11 Jan 2027, Monday to Saturday, two holidays
+    n, how = eng.contract_workdays("18 Months", "2027-01-11", [0, 1, 2, 3, 4, 5], ["2027-05-01", "2027-06-01"])
+    assert n == 467 and "2028-07-11" in how
+    # the contract binds independently of the planning target
+    ctx2 = dict(ctx, completion_period="1 week")
+    a["predecessors"] = []
+    m.update(deadline_workdays=20)
+    codes = {f["code"] for f in eng.examine(m, ctx2)["findings"]}
+    assert {"contract_period", "planning_target"} <= codes
+    # preliminaries are one time-related package spanning the works, not steps in it
+    pre = eng.packages([{"id": "p1", "bill": "BILL NO. 1", "element": "CONTRACT PARTICULARS", "kind": "prelim"},
+                        {"id": "p2", "bill": "BILL NO. 1", "element": "VALUE ADDED TAX (V.A.T.)"},
+                        {"id": "w1", "bill": "BILL NO. 4", "element": "ELEMENT NO 1 - SUBSTRUCTURES", "qty": 10, "unit": "M3"}])
+    assert [(p["spans"], p["boq_ids"]) for p in pre] == [(True, ["p1", "p2"]), (False, ["w1"])]
+    # the bill changes: lines join their package, removed lines leave, edits stay
+    m2 = eng.seed(ctx)
+    m2["activities"][1]["edited"], m2["activities"][1]["methodology"] = True, "ours"
+    ctx3 = dict(ctx, boq=[b for b in ctx["boq"] if b["id"] != "3"] + [{"id": "5", "bill": "B1", "element": "E2", "qty": 2, "unit": "NO", "amount": 20},
+                                                                       {"id": "6", "bill": "B2", "element": "E9", "qty": 1, "unit": "NO", "amount": 5}])
+    m3, ch = eng.reconcile(m2, ctx3)
+    assert ch == {"added": 2, "removed": 1} and m3["activities"][1]["boq_ids"] == ["2", "5"] and m3["activities"][1]["methodology"] == "ours"
+    assert m3["activities"][2]["boq_ids"] == ["6"]
 
 
 def test_kajiado_building_proposal(engine_url):
@@ -111,7 +134,7 @@ def test_kajiado_building_proposal(engine_url):
     st, org = _state(jid)
     lines = len([b for b in st["context"]["boq"] if b.get("kind") != "percent"])
     assert 0 < len(st["model"]["activities"]) < lines  # work packages, not one activity per line
-    assert st["model"]["deadline_workdays"] == 312  # 52 weeks x 6 days
+    assert st["result"]["contract"]["workdays"] == 312  # 52 weeks x 6 days
     people = {r["name"]: r for r in st["context"]["resources"] if r["kind"] == "person"}
     assert people["Peter Otieno"]["selected"] == "chosen as project manager"  # the Prepare selection, bound canonically
     exc = next(r for r in st["context"]["resources"] if r["name"] == "Excavator CAT 320")
@@ -126,7 +149,14 @@ def test_kajiado_building_proposal(engine_url):
     st, _ = _state(jid)
     r = st["result"]
     assert st["revision"] == 1 and r["working_days"] and r["coverage"]["mapped"] == r["coverage"]["total"] == lines
-    assert all(a["source"] == "ai" and a["methodology"].startswith("MOCK") for a in st["model"]["activities"])
+    assert all(a["source"] == "ai" and a["methodology"].startswith("MOCK") for a in st["model"]["activities"] if not a.get("spans"))
+    assert all(not x["resource_id"].startswith("entity:") or x["resource_id"] not in
+               {r["id"] for r in st["context"]["resources"] if r["kind"] == "person"}
+               for a in st["model"]["activities"] for x in a.get("allocations") or [])  # people: the project, not a package
+    cov = st["model"]["agent_coverage"]
+    assert cov["lines_sent"] == sum(len(a["boq_ids"]) for a in st["model"]["activities"] if not a.get("spans"))  # nothing silently dropped
+    sched = {x["id"]: x for x in r["schedule"]}
+    assert all(x["duration_basis"] for x in r["schedule"])
     assert {"methodology", "safety", "quality", "organisation"} <= set(st["model"]["documents"])
     codes = {f["code"] for f in r["findings"]}
     assert "assumption" in codes and "qs_approval" in codes  # agent assumptions to authorise; bill not approved yet
@@ -166,6 +196,12 @@ def test_kajiado_building_proposal(engine_url):
     assert st["approval"] == "approved" and st["authorised"] and st["result"]["schedule"][0]["start"] == "2027-01-11"
     with session_scope() as s:
         assert s.query(TechnicalRevision).filter_by(job_id=jid, state="approved").count() == 1
+
+    # approval of the proposal is not the same as the tender's technical requirements being complete
+    from app import evidence_intel as ei
+    t8 = next(x for x in ei.assess(jid, org)["rows"] if x["label"] == "Technical 8")
+    gaps = [f for f in st["result"]["findings"] if f["code"] in ("requirement_gap", "document_gap")]
+    assert "revision 5 approved" in t8["note"] and t8["technical_complete"] == (not gaps)
 
     # the proposal document and the pack
     doc = client.get(f"/jobs/{jid}/technical/proposal").text
@@ -247,8 +283,10 @@ def test_rural_road_proposal(engine_url, capsys):
                               "safety plan for works on a live road. The bidder must submit a quality control plan including inspection "
                               "and testing of asphalt and compaction. An environmental and social management plan (ESMP) shall be "
                               "submitted in line with NEMA requirements."], page_count=1))
-        s.add(TenderFact(tender_id=tid, key="max_completion_period", value="18 months", page=1))
         s.add(TenderFact(tender_id=tid, key="closing_date", value="15/12/2026", page=1))
+        s.add(Document(owner_type="tender", owner_id=tid, filename="special conditions.pdf", path="/dev/null", sha256="s" * 64,
+                       status="extracted", page_count=1,
+                       pages=["SECTION VIII SPECIAL CONDITIONS OF CONTRACT. Time for Completion 1.1. 18 Months. Defects Liability Period 12 Months."]))
         job = Job(company_id=cid, tender_id=tid, company_master_version=c.master_version, tender_version=1, spend_limit_usd=1.0)
         s.add(job)
         s.flush()
@@ -259,8 +297,9 @@ def test_rural_road_proposal(engine_url, capsys):
     st, org = _state(jid)
     titles = [a["title"] for a in st["model"]["activities"]]
     assert len(titles) == 5 and any("PAVEMENT" in x for x in titles) and any("DRAINAGE" in x for x in titles), titles
-    assert st["model"]["deadline_workdays"] == 468  # 18 months, six-day week
+    assert st["result"]["contract"]["workdays"] == 468  # 18 months, six-day week (exact once commencement is set)
     assert {"programme", "safety", "quality", "environment"} <= set(st["context"]["required_documents"])
+    assert st["context"]["completion_period"] == "18 Months" and st["context"]["completion_source"] == "special conditions.pdf p1"
     assert any("traffic management" in r["text"].lower() for r in st["context"]["requirements"])
     grader = next(r for r in st["context"]["resources"] if r["name"] == "Motor Grader")
     assert grader["claimed"] == 2 and grader["evidenced"] == 0 and grader["capacity"] is None  # claimed, no logbook

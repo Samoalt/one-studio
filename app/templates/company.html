@@ -25,6 +25,12 @@
   {% if cm.duplicates %}<p class="small muted">{{ cm.duplicates|length }} document(s) found in more than one file: kept once, with every source.</p>{% endif %}
 </div></div>
 
+{% if cm.maybe_same %}<div class="card"><h2 style="margin-top:0">Possibly the same person</h2>
+<p class="small muted">Found in different documents with nearly the same name. Confirm once and ONE STUDIO treats them as one; both keep their facts and history.</p>
+{% for p in cm.maybe_same %}<form method="post" action="/companies/{{c.id}}/entities/merge" class="row small" style="gap:6px;margin:4px 0">
+<b>{{ p.a.name }}</b> and <b>{{ p.b.name }}</b> <span class="muted">({{ p.why }})</span>
+<input type="hidden" name="keep_id" value="{{ p.a.id }}"><input type="hidden" name="merge_id" value="{{ p.b.id }}">
+<input type="text" name="reason" value="Same person: {{ p.why }}" style="width:260px"><button class="secondary">Same person</button></form>{% endfor %}</div>{% endif %}
 {% if cm.conflicts %}<div class="card"><h2 style="margin-top:0">Where the documents disagree</h2>
 <p class="small muted">Nothing is overwritten. The suggested value follows source authority: your confirmation first, then the issuing document itself, then a profile's narrative. Verify the right value below.</p>
 <table><tr><th>About</th><th>Attribute</th><th>Values and their sources</th><th>Suggested</th></tr>

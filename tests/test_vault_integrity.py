@@ -265,3 +265,43 @@ def test_long_names_fit_their_columns():
                               f"CERTIFICATE: Tax Compliance Certificate | certificate_number={'9' * 400}")])
     with session_scope() as s:
         assert all(len(e.key) <= 300 and len(e.name) <= 400 for e in kgraph.entities(s, cid))
+
+
+def test_accepting_a_failed_qualification_is_a_risk_not_compliance():
+    docs = dict(DOCS)
+    docs["CV Peter Otieno.txt"] = docs["CV Peter Otieno.txt"].replace("years_experience=14", "years_experience=6")
+    cid = _onboard(list(docs.items()))
+    jid, org = _tender_job(cid), _org(cid)
+    pm = _row(jid, org, "Personnel 1")
+    assert pm["check_state"] == "not_met"
+    client.post(f"/jobs/{jid}/evidence/decide", data={"key": pm["key"], "decision": "accepted", "note": "MD insists"})
+    pm = _row(jid, org, "Personnel 1")
+    assert pm["status"] == "accepted" and pm["compliance"] == "not_met" and "NOT met" in pm["note"]
+    m = ei.manifest(jid, org)
+    assert any(o["requirement"] == "Personnel 1" and o["compliance"] == "not_met" for o in m["outstanding"])
+    assert not any(a["requirement"] == "Personnel 1" for a in m["attachments"])
+
+
+def test_tender_sources_are_hashed_like_company_sources(tmp_path):
+    cid = _onboard([("TCC.txt", DOCS["TCC.txt"])])
+    jid, org = _tender_job(cid), _org(cid)
+    with session_scope() as s:
+        d = s.query(Document).filter_by(owner_type="tender").order_by(Document.id.desc()).first()
+        did = d.id
+    with pytest.raises(ValueError, match="changed|cannot be read"):
+        with session_scope() as s:
+            ei.check_source(s, org, did, 1, 1)  # the test tender's file is not the file that was read
+
+
+def test_possible_duplicate_people_are_suggested():
+    from app import company_master
+    cid = _onboard([("cv.txt", "CURRICULUM VITAE\nPERSON: Alexander Kimani Kanyi | role=Project Manager\nPERSON: Alexander Kimani Kangi | role=site foreman\n"
+                               "PERSON: David Kiarie Mwangi | role=Site Agent\nPERSON: David Mwangi Kiarie | role=Construction supervisor\n"
+                               "PERSON: Jane Wanjiku | role=Director")])
+    kgraph.derive_relationships(cid)
+    with session_scope() as s:
+        pairs = {frozenset((p["a"].name, p["b"].name)): p["why"] for p in company_master.view(s, cid)["maybe_same"]}
+    assert pairs[frozenset(("Alexander Kimani Kanyi", "Alexander Kimani Kangi"))] == "one name differs by a letter"
+    assert pairs[frozenset(("David Kiarie Mwangi", "David Mwangi Kiarie"))] == "same names in a different order"
+    assert len(pairs) == 2
+    assert "Possibly the same person" in client.get(f"/companies/{cid}").text

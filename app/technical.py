@@ -29,7 +29,8 @@ DOCUMENTS = {
     "handover": "Testing, commissioning and handover", "materials": "Material requirements and sourcing",
 }
 BLOCKING = {"empty", "no_boq", "unknown_boq", "boq_coverage", "duration", "cost_mismatch", "unknown_resource", "capacity_overclaim",
-            "resource_conflict", "deadline", "milestone", "unknown_requirement", "methodology", "unknown_document", "basis"}
+            "resource_conflict", "contract_period", "planning_target", "milestone", "unknown_requirement", "methodology",
+            "unknown_document", "basis"}
 AUTHORISE = {"assumption", "commitment", "calendar"}
 
 
@@ -40,8 +41,9 @@ def digest(x) -> str:
 def basis(ctx: dict) -> dict:
     """What an approved proposal rests on: the priced bill, the resources and their availability and selection, the
     requirements' wording and the contract period. Evidence statuses elsewhere in the workspace do not touch it."""
-    return dict(boq=[(b["id"], b.get("qty"), b.get("unit"), b.get("amount"), b.get("kind")) for b in ctx.get("boq") or []],
-                resources=[(r["id"], r.get("capacity"), r.get("claimed"), r.get("selected")) for r in ctx.get("resources") or []],
+    return dict(boq=[(b["id"], b.get("qty"), b.get("unit"), b.get("amount"), b.get("kind"), b.get("description")) for b in ctx.get("boq") or []],
+                resources=[(r["id"], r.get("capacity"), r.get("claimed"), r.get("evidenced"), r.get("owned"), r.get("hired"),
+                            r.get("selected"), r.get("role"), r.get("evidence")) for r in ctx.get("resources") or []],
                 requirements=[(r["id"], r.get("text")) for r in ctx.get("requirements") or []],
                 completion=ctx.get("completion_period"), approved_qs=ctx.get("approved_qs"))
 
@@ -83,16 +85,60 @@ def period_workdays(text: str | None, weekdays: int = 5) -> int | None:
     return int(n if not m.group(2) and weekdays == 7 else round(n * weekdays / 7))
 
 
+PRELIM = re.compile(r"prelim|general\s+items|particulars|project\s+expenses|performance\s+bond|insurance|levy|value\s+added\s+tax|"
+                    r"\bv\.?a\.?t\b|claims|payments|damages|definitions|abbreviations|measurements|superintendence|"
+                    r"attendance|site\s+office|clearing\s+away|transport\s+to\s+and\s+from|prevention\s+of|protection\s+of\s+existing|"
+                    r"labour\s+camps|temporary\s+disposal|samples|setting\s+out|site\s+levels|supervision", re.I)
+
+
+def is_prelim(b: dict) -> bool:
+    """Preliminaries and general items are time-related: they run for the whole contract, they are not a step in it."""
+    return b.get("kind") == "prelim" or bool(PRELIM.search(f"{b.get('element') or ''} {b.get('bill') or ''}"))
+
+
+def contract_workdays(period: str | None, start: str | None, weekdays: list, holidays: list) -> tuple[int | None, str]:
+    """The contractual time for completion in working days on the programme's calendar. With a commencement date it is
+    counted exactly (18 months from 11 Jan 2027 ends 11 Jul 2028, and the working days between are counted); without
+    one it is converted at the average month. Returns (working days, how it was worked out)."""
+    if not period:
+        return None, "not read from the tender"
+    m = re.search(r"(\d+(?:\.\d+)?)\s*\(?\w*\)?\s*(calendar\s+)?(weeks?|months?|days?|years?)", str(period), re.I)
+    if not m:
+        return None, f"'{period}' not understood"
+    n, unit = float(m.group(1)), m.group(3).lower()
+    if start:
+        d0 = date.fromisoformat(start)
+        if unit.startswith("month") or unit.startswith("year"):
+            months = int(n * (12 if unit.startswith("year") else 1))
+            y, mo = divmod(d0.month - 1 + months, 12)
+            import calendar
+            end = date(d0.year + y, mo + 1, min(d0.day, calendar.monthrange(d0.year + y, mo + 1)[1]))
+        else:
+            end = d0 + timedelta(days=int(n * 7) if unit.startswith("week") else int(n))
+        hol = {date.fromisoformat(h) for h in holidays or []}
+        count, d = 0, d0
+        while d < end:
+            if d.weekday() in weekdays and d not in hol:
+                count += 1
+            d += timedelta(days=1)
+        return count, f"{period} from {start} to {end.isoformat()}: {count} working days on this calendar"
+    w = period_workdays(period, len(weekdays))
+    return w, f"{period} ≈ {w} working days at {len(weekdays)} days a week (exact once the commencement date is set)"
+
+
 def packages(boq: list[dict]) -> list[dict]:
-    """Work packages from the priced bill: one per bill and element (the QS engine's own reading), in bill order."""
+    """Work packages from the priced bill: one per bill and element (the QS engine's own reading), in bill order.
+    Preliminaries and general items become one time-related package that spans the works."""
     out, by = [], {}
     for b in boq:
         if b.get("kind") == "percent":
             continue  # a percentage line (contingency, VAT) is not work
-        key = (b.get("bill") or "General", b.get("element") or "")
+        key = ("__prelim__", "") if is_prelim(b) else (b.get("bill") or "General", b.get("element") or "")
         if key not in by:
-            title = " — ".join(x for x in (b.get("element") or "", b.get("bill") or "") if x) or "General works"
-            by[key] = dict(id=f"WP{len(out) + 1:03d}", title=title[:200], bill=key[0], element=key[1], boq_ids=[], units=set(), qty=0.0)
+            title = "Preliminaries and general items (throughout the contract)" if key[0] == "__prelim__" else \
+                (" — ".join(x for x in (b.get("element") or "", b.get("bill") or "") if x) or "General works")
+            by[key] = dict(id=f"WP{len(out) + 1:03d}", title=title[:200], bill="Preliminaries" if key[0] == "__prelim__" else key[0],
+                           element=key[1], boq_ids=[], units=set(), qty=0.0, spans=key[0] == "__prelim__")
             out.append(by[key])
         p = by[key]
         p["boq_ids"].append(str(b["id"]))
@@ -108,15 +154,47 @@ def packages(boq: list[dict]) -> list[dict]:
     return out
 
 
+def _activity(p: dict) -> dict:
+    a = dict(id=p["id"], title=p["title"], bill=p["bill"], element=p["element"], boq_ids=p["boq_ids"], unit=p["unit"], qty=p["qty"],
+             duration_days=None, productivity=None, utilisation=1, predecessors=[], allocations=[], methodology="", requirement_ids=[],
+             basis="", source="seed", edited=False, spans=p.get("spans", False))
+    if a["spans"]:
+        a.update(methodology="Preliminaries and general items: site establishment, supervision, insurances, statutory levies, "
+                             "temporary works and attendance, maintained from mobilisation to handover (see Mobilisation and site "
+                             "establishment).", basis="time-related: spans the works", source="calculated")
+    return a
+
+
+def reconcile(model: dict, ctx: dict) -> tuple[dict, dict]:
+    """The bill changed (re-priced, lines added or removed): keep every work package and every edit; drop lines that no
+    longer exist; put new lines in the package of their bill and element (or a new package). Returns (model, changes)."""
+    m = json.loads(json.dumps(model))
+    lines = {str(b["id"]): b for b in ctx.get("boq") or [] if b.get("kind") != "percent"}
+    have = {x for a in m["activities"] for x in a.get("boq_ids") or []}
+    removed = have - set(lines)
+    added = [b for i, b in lines.items() if i not in have]
+    for a in m["activities"]:
+        if removed & set(a.get("boq_ids") or []):
+            a["boq_ids"] = [x for x in a["boq_ids"] if x not in removed]
+            a["bill_changed"] = True
+    for p in packages(added):
+        home = next((a for a in m["activities"] if a.get("spans") == p.get("spans") and
+                     (p.get("spans") or (a.get("bill") == p["bill"] and a.get("element") == p["element"]))), None)
+        if home:
+            home["boq_ids"] += p["boq_ids"]
+            home["bill_changed"] = True
+        else:
+            n = max([int(re.sub(r"\D", "", a["id"]) or 0) for a in m["activities"]] + [0]) + 1
+            m["activities"].append(_activity(dict(p, id=f"WP{n:03d}")))
+    return m, {"added": len(added), "removed": len(removed)}
+
+
 def seed(ctx: dict) -> dict:
     wd = [0, 1, 2, 3, 4, 5]  # Kenyan construction sites commonly work Monday to Saturday; authorised with the programme
     return {
-        "start_date": "", "deadline_workdays": period_workdays(ctx.get("completion_period"), len(wd)), "weekdays": wd, "holidays": [],
+        "start_date": "", "deadline_workdays": None, "weekdays": wd, "holidays": [],
         "calendar_confirmed": False,
-        "activities": [dict(id=p["id"], title=p["title"], bill=p["bill"], element=p["element"], boq_ids=p["boq_ids"], unit=p["unit"],
-                            qty=p["qty"], duration_days=None, productivity=None, utilisation=1, predecessors=[], allocations=[],
-                            methodology="", requirement_ids=[], basis="", source="seed", edited=False)
-                       for p in packages(ctx.get("boq") or [])],
+        "activities": [_activity(p) for p in packages(ctx.get("boq") or [])],
         "documents": {}, "document_requirements": {}, "proposed_resources": [], "milestones": [],
     }
 
@@ -172,7 +250,9 @@ def examine(model: dict, ctx: dict) -> dict:
         if not str(a.get("methodology", "")).strip():
             flag("methodology", f"{a.get('title', k)}: method statement missing", k)
         d = a.get("duration_days")
-        if d is not None and str(d) != "":
+        if a.get("spans"):
+            pass  # time-related: its duration is the works' duration, set after the calculation
+        elif d is not None and str(d) != "":
             durations[k] = math.ceil(num(d, f"{k} duration", 1))
         elif a.get("productivity") not in (None, "") and a.get("qty"):
             rate = num(a["productivity"], f"{k} daily output", 1e-6)
@@ -184,7 +264,7 @@ def examine(model: dict, ctx: dict) -> dict:
             flag("duration", f"{a.get('title', k)}: no duration (or daily output for its quantity)", k)
         if durations.get(k, 0) > 3650:
             raise ValueError("A work package longer than ten years")
-        if a.get("source") == "ai" and not a.get("edited"):
+        if a.get("source") == "ai" and not a.get("edited") and not a.get("spans"):
             flag("assumption", f"{a.get('title', k)}: duration, logic and method proposed by the Technical Agent", k)
         expected = [lines[r].get("amount") for r in refs if r in lines]
         if expected and all(x is not None for x in expected):
@@ -215,37 +295,39 @@ def examine(model: dict, ctx: dict) -> dict:
         if key not in DOCUMENTS:
             flag("unknown_document", f"Unknown document {key}", key)
     # logic
+    wd = model.get("weekdays") or [0, 1, 2, 3, 4]
+    if any(type(x) is not int or x not in range(7) for x in wd):
+        raise ValueError("Invalid working week")
+    work = {k: a for k, a in by.items() if not a.get("spans")}
     deps, successors = {}, defaultdict(list)
-    for k, a in by.items():
+    for k, a in work.items():
         ds = []
         for p in a.get("predecessors") or []:
             p = {"id": p, "type": "FS", "lag": 0} if isinstance(p, str) else p
             parent, typ, lag = str(p["id"]), p.get("type", "FS"), num(p.get("lag", 0) or 0, "lag", -3650)
-            if parent not in by or parent == k or typ not in {"FS", "SS", "FF", "SF"} or not float(lag).is_integer():
+            if parent not in work or parent == k or typ not in {"FS", "SS", "FF", "SF"} or not float(lag).is_integer():
                 raise ValueError(f"{k}: invalid predecessor {parent}")
             ds.append((parent, typ, int(lag)))
             successors[parent].append(k)
         deps[k] = ds
     indegree = {k: len(v) for k, v in deps.items()}
-    order = [k for k in by if not indegree[k]]
+    order = [k for k in work if not indegree[k]]
     for k in order:
         for child in successors[k]:
             indegree[child] -= 1
             if indegree[child] == 0:
                 order.append(child)
-    if len(order) != len(by):
+    if len(order) != len(work):
         raise ValueError("Circular logic between work packages")
-    wd = model.get("weekdays") or [0, 1, 2, 3, 4]
-    if any(type(x) is not int or x not in range(7) for x in wd):
-        raise ValueError("Invalid working week")
-    if model.get("deadline_workdays") in (None, ""):
-        flag("deadline_unknown", "The contract period is not known: the tender's completion period was not read")
+    contract, how = contract_workdays(ctx.get("completion_period"), model.get("start_date") or None, wd, model.get("holidays") or [])
+    if contract is None:
+        flag("deadline_unknown", f"The contractual time for completion is {how}: enter it from the tender's contract data")
     if not model.get("calendar_confirmed"):
         flag("calendar", f"Working week: {len(wd)} days, {len(model.get('holidays') or [])} holidays")
     if not model.get("start_date"):
         flag("start_date", "Commencement date not set: the programme is shown in working days from commencement")
     schedule, finish, phased = [], None, {}
-    if by and len(durations) == len(by):
+    if work and len(durations) == len(work):
         def weight(p, k, t, lag):
             return {"FS": durations[p], "SS": 0, "FF": durations[p] - durations[k], "SF": -durations[k]}[t] + lag
         es = {}
@@ -258,8 +340,15 @@ def examine(model: dict, ctx: dict) -> dict:
         for k in reversed(order):
             for p, t, lag in deps[k]:
                 ls[p] = min(ls[p], ls[k] - weight(p, k, t, lag))
-        if model.get("deadline_workdays") not in (None, "") and finish > num(model["deadline_workdays"], "deadline", 1):
-            flag("deadline", f"The programme takes {finish} working days; the contract period is {int(num(model['deadline_workdays'], 'deadline'))}")
+        # the contract binds; the planning target is the contractor's own (it may be shorter, never longer)
+        if contract is not None and finish > contract:
+            flag("contract_period", f"The programme takes {finish} working days; the time for completion is {contract} ({how})")
+        if model.get("deadline_workdays") not in (None, ""):
+            target = int(num(model["deadline_workdays"], "planning target", 1))
+            if contract is not None and target > contract:
+                flag("planning_target", f"Your planning target ({target} working days) is longer than the time for completion ({contract})")
+            elif finish > target:
+                flag("deadline", f"The programme takes {finish} working days; your planning target is {target}")
         for m in model.get("milestones") or []:
             k = str(m["activity_id"])
             if k not in es:
@@ -274,11 +363,22 @@ def examine(model: dict, ctx: dict) -> dict:
                 if dt.weekday() in wd and dt not in holidays:
                     cal.append(dt.isoformat())
                 dt += timedelta(days=1)
-        for k in order:
+        for k in by:  # time-related packages span the works
+            if by[k].get("spans"):
+                es[k], ls[k], durations[k] = 0, 0, finish
+        for k in [x for x in by if by[x].get("spans")] + order:
             end = es[k] + durations[k]
-            schedule.append({"id": k, "title": by[k]["title"], "early_start": es[k], "early_finish": end, "late_start": ls[k],
-                             "late_finish": ls[k] + durations[k], "duration": durations[k], "float": ls[k] - es[k],
-                             "critical": ls[k] == es[k], "start": cal[es[k]] if cal else None, "finish": cal[end - 1] if cal else None})
+            a = by[k]
+            q = a.get("qty")
+            dbasis = ("spans the works" if a.get("spans") else
+                     "calculated: quantity ÷ daily output" if a.get("duration_days") in (None, "") else
+                     "set by you" if a.get("source") == "person" else "Technical Agent assumption")
+            schedule.append({"id": k, "title": a["title"], "early_start": es[k], "early_finish": end, "late_start": ls[k],
+                             "late_finish": ls[k] + durations[k], "duration": durations[k],
+                             "float": 0 if a.get("spans") else ls[k] - es[k], "critical": (ls[k] == es[k]) and not a.get("spans"),
+                             "spans": bool(a.get("spans")), "qty": q, "unit": a.get("unit"), "productivity": a.get("productivity"),
+                             "implied_output": round(q / durations[k], 2) if q and durations[k] and not a.get("spans") else None,
+                             "duration_basis": dbasis, "start": cal[es[k]] if cal else None, "finish": cal[end - 1] if cal else None})
             if k in costs:
                 daily = (costs[k] / durations[k]).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
                 allocated = Decimal(0)
@@ -313,6 +413,7 @@ def examine(model: dict, ctx: dict) -> dict:
     return {"schedule": schedule, "working_days": finish, "findings": findings, "state": level,
             "coverage": {"mapped": sum(1 for r in lines if mapped[r] == 1), "total": len(lines)},
             "requirements": {"addressed": len(addressed), "total": len(requirements)},
+            "contract": {"workdays": contract, "basis": how, "period": ctx.get("completion_period")},
             "mapped_cost": str(sum(costs.values(), Decimal(0))), "phased_cost": {k: str(v) for k, v in sorted(phased.items())},
             "source_fingerprint": digest(basis(ctx))}
 

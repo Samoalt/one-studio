@@ -20,6 +20,16 @@ PRED_LABEL = {"has_director": "Director", "has_shareholder": "Shareholder", "emp
               "reports_period": "Reports"}
 
 
+def _edit1(a: str, b: str) -> bool:
+    """Two name words one keystroke apart (Kangi / Kanyi)."""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    a, b = (a, b) if len(a) < len(b) else (b, a)
+    return any(a == b[:i] + b[i + 1:] for i in range(len(b)))
+
+
 def view(s, company_id: int) -> dict:
     """Call kgraph.derive_relationships(company_id) first (outside this session)."""
     facts = [f for f in s.query(CompanyFact).filter_by(company_id=company_id, superseded_in=None).all() if f.review_status != "quarantined"]
@@ -86,7 +96,19 @@ def view(s, company_id: int) -> dict:
             if rule is not None and not u.get("expires_on"):
                 gaps.append(f"{ev.TYPES[u['doc_type']][0]} ({u['entity_name']}): dates not read — confirm them in the evidence library")
     renewals = [u for u in us if u.get("historical")]
+    from .binding import _name_tokens
+    people = [e for e in ents.values() if e.kind == "person"]
+    maybe = []
+    for i, a in enumerate(people):
+        for b in people[i + 1:]:
+            ta, tb = _name_tokens(a.name), _name_tokens(b.name)
+            shared = ta & tb
+            rest = (ta | tb) - shared
+            close = len(rest) == 2 and _edit1(*sorted(rest))
+            if (ta and ta == tb) or (len(shared) >= 2 and (not rest or close)):
+                maybe.append(dict(a=a, b=b, why="same names in a different order" if ta == tb else
+                                  "one name differs by a letter" if close else "two names shared"))
     dupes = [u for u in us if u.get("duplicate_of") and u["duplicate_of"] != "original"]
     return dict(sections=sections, conflicts=kgraph.conflicts(s, company_id), gaps=gaps, docs=docs, nfacts=len(facts),
                 nentities=len(ents), nrels=len(rels), nunits=len(us), originals=sum(1 for u in us if u["holding"] == "original"),
-                renewals=renewals, duplicates=dupes, company_entity=company)
+                renewals=renewals, duplicates=dupes, company_entity=company, maybe_same=maybe)

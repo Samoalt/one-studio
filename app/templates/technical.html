@@ -9,11 +9,12 @@
 {% for t in st.tasks if t.status in ('pending','running') %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Technical Agent: {{ t.progress or 'queued' }} — this page refreshes itself.</div>{% endfor %}
 {% for t in st.tasks[:1] if t.status in ('failed','blocked_budget') %}<div class="err">Technical Agent stopped: {{ t.error }}</div>{% endfor %}
 
+{% if st.bill_changes.added or st.bill_changes.removed %}<div class="warn">The priced bill changed since revision {{ st.revision }}: {{ st.bill_changes.added }} line(s) added to their work packages, {{ st.bill_changes.removed }} removed. Your edits are kept — save to record it.</div>{% endif %}
 {% set blocking = r.findings|selectattr('severity','equalto','blocking')|list %}
 {% set attention = r.findings|selectattr('severity','equalto','attention')|list %}
 {% set authorise = r.findings|selectattr('severity','equalto','authorise')|list %}
 <div class="grid" style="grid-template-columns:repeat(5,1fr)">
-  <div class="card kpi"><div class="lab">Programme</div><div class="big">{{ r.working_days or '—' }}</div><div class="small muted">working days{% if m.deadline_workdays %} of {{ m.deadline_workdays }} allowed{% endif %}</div></div>
+  <div class="card kpi"><div class="lab">Programme</div><div class="big">{{ r.working_days or '—' }}</div><div class="small muted">working days{% if r.contract.workdays %} · time for completion {{ r.contract.workdays }} ({{ r.contract.period }}){% endif %}</div></div>
   <div class="card kpi"><div class="lab">Work packages</div><div class="big">{{ m.activities|length }}</div><div class="small muted">{{ r.coverage.mapped }} of {{ r.coverage.total }} BoQ lines mapped</div></div>
   <div class="card kpi"><div class="lab">Requirements</div><div class="big">{{ r.requirements.addressed }} / {{ r.requirements.total }}</div><div class="small muted">addressed in a package or document</div></div>
   <div class="card kpi"><div class="lab">Needs your help</div><div class="big" style="color:{{ 'var(--bad)' if blocking else 'inherit' }}">{{ blocking|length + attention|length }}</div><div class="small muted">{{ blocking|length }} blocking · {{ authorise|length }} to authorise</div></div>
@@ -47,8 +48,8 @@
 {% if tab == 'programme' %}
 <div class="card"><h2 style="margin-top:0">Programme {% if r.working_days %}<span class="small muted">{{ r.working_days }} working days{% if m.start_date %} from {{ m.start_date }}{% endif %}</span>{% endif %}</h2>
 {% if r.schedule %}{% set T = r.working_days %}
-<table><tr><th style="width:28%">Work package</th><th class="n">Days</th><th class="n">Float</th><th>{% if m.start_date %}Dates{% else %}Working days{% endif %}</th><th style="width:40%"></th></tr>
-{% for x in r.schedule %}<tr class="small"><td>{{ x.id }} {{ x.title[:60] }}</td><td style="text-align:right">{{ x.duration }}</td><td style="text-align:right">{{ x.float }}</td>
+<table><tr><th style="width:26%">Work package</th><th class="n">Days</th><th>How the duration was set</th><th class="n">Float</th><th>{% if m.start_date %}Dates{% else %}Working days{% endif %}</th><th style="width:34%"></th></tr>
+{% for x in r.schedule %}<tr class="small"><td>{{ x.id }} {{ x.title[:60] }}{% if x.qty %}<div class="muted">{{ '{:,.0f}'.format(x.qty) }} {{ x.unit }}{% if x.implied_output %} · {{ x.implied_output }} {{ x.unit }}/day{% endif %}</div>{% endif %}</td><td style="text-align:right">{{ x.duration }}</td><td class="muted">{{ x.duration_basis }}</td><td style="text-align:right">{{ x.float }}</td>
 <td>{% if x.start %}{{ x.start }} → {{ x.finish }}{% else %}{{ x.early_start + 1 }}–{{ x.early_finish }}{% endif %}</td>
 <td><div style="position:relative;height:10px;background:var(--surface-muted)"><div style="position:absolute;left:{{ 100 * x.early_start / T }}%;width:{{ [100 * x.duration / T, 0.8]|max }}%;height:10px;background:{{ 'var(--bad)' if x.critical else 'var(--studio-teal)' }}"></div></div></td></tr>{% endfor %}</table>
 <p class="small muted">Red: critical (no float). Cost phasing by period: {% for k, v in r.phased_cost.items() %}{{ k }} KES {{ '{:,.0f}'.format(v|float) }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
@@ -76,8 +77,8 @@
 {% endif %}
 
 {% if tab == 'resources' %}
-<div class="card"><table><tr><th>Id</th><th>Resource</th><th>Type</th><th>For this tender</th><th class="n">Claimed</th><th class="n">Evidenced</th></tr>
-{% for x in c.resources %}<tr class="small"><td><code>{{ x.id }}</code></td><td>{{ x.name }}</td><td>{{ x.kind }}</td><td>{{ x.selected or x.role or '' }}</td><td style="text-align:right">{{ x.claimed if x.claimed is not none else '' }}</td><td style="text-align:right">{{ x.evidenced if x.kind == 'equipment' else 1 }}</td></tr>{% endfor %}</table>
+<div class="card"><table><tr><th>Id</th><th>Resource</th><th>Type</th><th>For this tender</th><th class="n">Claimed</th><th class="n">Owned</th><th class="n">Hired</th><th>Units</th></tr>
+{% for x in c.resources %}<tr class="small"><td><code>{{ x.id }}</code></td><td>{{ x.name }}</td><td>{{ x.kind }}</td><td>{{ x.selected or x.role or '' }}</td><td style="text-align:right">{{ x.claimed if x.claimed is not none else '' }}</td><td style="text-align:right">{{ x.owned if x.kind == 'equipment' else '' }}</td><td style="text-align:right">{{ x.hired if x.kind == 'equipment' else '' }}</td><td class="muted">{{ (x.plates or [])|join(', ') }}{% for e in x.evidence_rejected or [] %}<div class="q-missing">{{ e }}</div>{% endfor %}</td></tr>{% endfor %}</table>
 <p class="small muted">From the Company Master. Equipment is planned against the evidenced quantity (logbooks, vehicle records, hire agreements); a claimed quantity without evidence is flagged.</p></div>
 {% endif %}
 
@@ -89,10 +90,11 @@
 {% if tab == 'settings' %}
 <form method="post" action="/jobs/{{job.id}}/technical/save" class="card"><input type="hidden" name="revision" value="{{ st.revision or '' }}"><input type="hidden" name="tab" value="settings">
 <label>Commencement date <input type="date" name="start_date" value="{{ m.start_date }}"></label>
-<label>Contract period (working days) <input type="number" name="deadline_workdays" value="{{ m.deadline_workdays or '' }}"></label>
+<p class="small">Time for completion (from the tender, binding): <b>{{ c.completion_period or 'not read' }}</b>{% if c.completion_source %} — {{ c.completion_source }}{% endif %}. {{ r.contract.basis }}.</p>
+<label>Your planning target (working days, optional, within the time for completion) <input type="number" name="deadline_workdays" value="{{ m.deadline_workdays or '' }}"></label>
 <label>Working week (0 = Monday … 6 = Sunday) <input type="text" name="weekdays" value="{{ m.weekdays|join(',') }}"></label>
 <label>Holidays (YYYY-MM-DD, comma separated) <input type="text" name="holidays" value="{{ m.holidays|join(', ') }}" style="width:420px"></label>
 <input type="hidden" name="calendar_confirmed" value="1">
-<p class="small muted">The tender's completion period: {{ c.completion_period or 'not read' }}.</p><button>Save</button></form>
+<button>Save</button></form>
 {% endif %}
 {% endblock %}

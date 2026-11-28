@@ -951,7 +951,14 @@ def assess(job_id: int, org_id: int, today: date | None = None) -> dict:
                     note += "; " + "; ".join(f"{k}: {v[0]} of {v[1]} fields prepared" for k, v in hit[:2]) if hit else ""
                 if cl["workflow"] == "technical":
                     tr = s.query(TechnicalRevision).filter_by(job_id=job_id).order_by(TechnicalRevision.revision.desc()).first()
-                    note += f"; revision {tr.revision} {tr.state}" if tr else "; not drafted yet"
+                    if tr:
+                        gaps = [f for f in (tr.result or {}).get("findings", []) if f.get("code") in ("requirement_gap", "document_gap")]
+                        note += (f"; revision {tr.revision} {tr.state}; " +
+                                 (f"{len(gaps)} technical requirement(s) not yet addressed" if gaps else "every technical requirement addressed"))
+                        r["technical_complete"] = not gaps and tr.result.get("working_days") is not None
+                    else:
+                        note += "; not drafted yet"
+                        r["technical_complete"] = False
                 if cl["workflow"] == "pricing":
                     from . import qs
                     ap = qs.approved_run(s, job_id)
@@ -1010,6 +1017,9 @@ def assess(job_id: int, org_id: int, today: date | None = None) -> dict:
         for r in rows:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
             r["level"] = _level(r)
+            r.setdefault("compliance", "met" if r["status"] in ("verified", "established") else
+                         "not_applicable" if r["status"] == "not_applicable" else
+                         "elsewhere" if r["status"] == "routed" else "accepted" if r["status"] == "accepted" else "open")
             levels[r["level"]] += 1
             if r["level"] in (3, 4):
                 help_items.append(dict(label=r["label"], level=r["level"], ask=_help(r), key=r["key"]))
@@ -1047,7 +1057,11 @@ def _apply_decision(r: dict, dec, close, structure, legal) -> None:
     if dec.decision == "not_applicable":
         r.update(status="not_applicable", decided=True, note=f"not applicable — {dec.note} ({dec.reviewed_by})")
     elif dec.decision == "accepted":
-        r.update(status="accepted", decided=True, note=f"accepted by {dec.reviewed_by}: {dec.note}")
+        failed = r.get("check_state") == "not_met" or r["status"] == "not_met"
+        r.update(status="accepted", decided=True, note=f"accepted by {dec.reviewed_by}: {dec.note}",
+                 compliance="not_met" if failed else r.get("compliance", "accepted"))
+        if failed:  # the decision and its reason are kept; the requirement is still objectively not met
+            r["note"] += " — the checks show the requirement is NOT met; the Examiner treats it as a risk, not as compliance"
 
 
 def _level(r: dict):
@@ -1262,7 +1276,8 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
                 notes.append(f"{a.name}: quantity not stated (counted as 1)")
             c = evidence_for(a, ["equipment_ownership"], "logbook or hire agreement")
             proven = [u for u in c["units"] if u["holding"] == "original"]
-            units_proven = sum(max(1, len([p for p in (u.get("reference") or "").split(", ") if PLATE.fullmatch(p)])) for u in proven)
+            plates = {p for u in proven for p in (u.get("reference") or "").split(", ") if PLATE.fullmatch(p)}
+            units_proven = len(plates) + sum(1 for u in proven if not any(PLATE.fullmatch(p) for p in (u.get("reference") or "").split(", ")))
             if a in unsized:
                 c = dict(c, status="not_established", note=f"size not stated: the tender asks for {item}")
             else:
@@ -1493,12 +1508,11 @@ def check_source(s, org_id: int, document_id: int | None, page_from: int | None 
     owner = s.get(Company, d.owner_id) if d.owner_type in ("company", "company_section") else s.get(Tender, d.owner_id)
     if not owner or owner.org_id != org_id:
         raise ValueError("Source outside your organisation")
-    if d.owner_type == "company":
-        sha = _file_sha(d.path)
-        if sha is None:
-            raise ValueError(f"Source file cannot be read: {d.filename}")
-        if not d.sha256 or sha != d.sha256:
-            raise ValueError(f"Source file changed since it was read: {d.filename}")
+    sha = _file_sha(d.path)  # the same rule for company, tender and section documents
+    if sha is None:
+        raise ValueError(f"Source file cannot be read: {d.filename}")
+    if not d.sha256 or sha != d.sha256:
+        raise ValueError(f"Source file changed since it was read: {d.filename}")
     n = len(d.pages or [])
     for p in (page_from, page_to):
         if p is not None and not (1 <= int(p) <= max(n, 1)):
@@ -1555,8 +1569,8 @@ def manifest(job_id: int, org_id: int) -> dict:
         for r in a["rows"]:
             if r["status"] in ("not_applicable", "routed"):
                 continue
-            if r["status"] not in SATISFIED or r.get("stale"):
-                outstanding.append(dict(requirement=r["label"], status=r["status"], level=r.get("level"),
+            if r["status"] not in SATISFIED or r.get("stale") or r.get("compliance") == "not_met":
+                outstanding.append(dict(requirement=r["label"], status=r["status"], level=r.get("level"), compliance=r.get("compliance"),
                                         note=(r.get("stale") or r.get("note") or "")[:400]))
                 continue
             for c in r.get("components", []):
