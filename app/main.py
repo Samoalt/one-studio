@@ -936,3 +936,8 @@ def api_version():
 @app.get("/health")
 def health():
     return {"ok": True, "provider": settings.llm_provider, "version": VERSION, "core": CORE_VERSION}
+
+
+# Build 4 technical execution workspace
+from .technical_routes import router as technical_router
+app.include_router(technical_router)
