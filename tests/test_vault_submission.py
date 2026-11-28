@@ -260,3 +260,58 @@ def test_road_tender_execution_and_release(engine_url):
                           value="0700000000", document_id=None, page=None, excerpt="", verified_quote=False))
     assert client.get(f"/jobs/{jid}/submission/{rid}/download/final.zip").status_code == 409
     assert client.get(f"/jobs/{jid}/submission/{rid}/download/draft-volume-01.pdf").status_code == 200  # history stays readable
+
+
+# ---- GPT build 5 review corrections ---------------------------------------------------------------------------------
+
+def test_execution_built_independently_from_draft_placeholders():
+    """The same page is a placeholder for one requirement (uncertified) and acceptable for another: the draft shows it
+    once (banded); the execution copy still carries it, under the requirement it satisfies. Every requirement a shared page
+    supports stays in the manifest."""
+    raw = pdf("certificate of incorporation", "other")
+    ev = [dict(document_id=1, filename="p.pdf", sha256=sub.sha(raw), pages=[1, 1], requirement_key="k1", draft_only="no certification stamp"),
+          dict(document_id=1, filename="p.pdf", sha256=sub.sha(raw), pages=[1, 1], requirement_key="k2"),
+          dict(document_id=1, filename="p.pdf", sha256=sub.sha(raw), pages=[1, 2], requirement_key="k3")]
+    data = dict(company="X", tender="T", reference="R", can_prepare_execution=True, evidence=ev, pricing=None,
+                requirements=[dict(key="k1", label="MR1", stage="mandatory", text="Certified incorporation"),
+                              dict(key="k2", label="Q1", stage="qualification", text="Years in business"),
+                              dict(key="k3", label="Q2", stage="qualification", text="Profile")])
+    draft = sub.section_inputs(data, {"doc:1": raw}, [], sub.options())
+    execution = sub.section_inputs(data, {"doc:1": raw}, [], sub.options(), stage="execution")
+    assert [x["source"].get("placeholder") for x in draft["mandatory"]] == [True]
+    q = execution["qualification"]
+    assert not execution["mandatory"] and q[0]["source"]["pages"] == [1] and not q[0]["source"].get("placeholder")
+    assert set(q[0]["source"]["page_requirements"]["1"]) == {"k2", "k3"}  # shared page: both requirements recorded
+    assert q[1]["source"]["pages"] == [2]
+
+
+def test_failed_mandatory_qualification_blocks():
+    found = []
+    rows = [dict(key="a", label="MR3", status="accepted", stage="mandatory", compliance="not_met", components=[]),
+            dict(key="b", label="Q1", status="accepted", stage="qualification", compliance="not_met", components=[])]
+    sub.evidence_checks(None, None, 1, {"rows": rows}, lambda *x: found.append(x), {})
+    assert ("qualification", "blocking", "a") == found[0][:3] and ("qualification", "exception", "b") == found[1][:3]
+
+
+def test_discount_basis_and_tender_constraints():
+    assert sub.discount_basis("None", "1000") is None and sub.discount_basis("no discount", "1000") is None
+    b = sub.discount_basis("2% on the total tender sum", "1,000,000.00")
+    assert str(b["evaluated"]) == "980000.00" and b["digest"] != sub.discount_basis("3%", "1,000,000.00")["digest"]
+    opt, applied = sub.enforce(sub.options(numbering="labels"), {"instructions": {"serialise": "serialize all pages", "two_envelope": True}})
+    assert opt["numbering"] == "margin" and opt["order"][-1] == "pricing" and "pricing" in opt["breaks"] and len(applied) == 2
+
+
+def test_scanned_execution_page_is_compared_visually():
+    def page(fill):
+        with fitz.open() as d:
+            p = d.new_page()
+            for r, g in fill:
+                p.draw_rect(fitz.Rect(*r), fill=(g, g, g))
+            return d.tobytes()
+    original = page([((50, 50, 500, 300), 0), ((80, 400, 300, 700), .5)])
+    signed = page([((50, 50, 500, 300), 0), ((80, 400, 300, 700), .5), ((350, 700, 450, 720), 0)])
+    swapped = page([((300, 500, 550, 800), 0)])
+    r = sub.verify_execution_copy(original, signed)
+    assert r["page_methods"]["1"] == "visual match"
+    with pytest.raises(ValueError, match="visually"):
+        sub.verify_execution_copy(original, swapped)

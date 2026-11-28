@@ -744,3 +744,17 @@ class SubmissionEvent(Base):
     basis: Mapped[dict] = mapped_column(JSON, default=dict)
     note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class CommercialConfirmation(Base):
+    """A contractor's recorded commercial commitment on a workspace (e.g. a discount and the evaluated price it gives).
+    Bound to its basis: if the discount wording or the approved price changes, it no longer matches. Append-only."""
+    __tablename__ = "commercial_confirmations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"), index=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    kind: Mapped[str] = mapped_column(String(30))
+    basis: Mapped[dict] = mapped_column(JSON, default=dict)
+    actor: Mapped[str] = mapped_column(String(300))
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

@@ -386,3 +386,19 @@ def test_fast_track_meets_the_time_for_completion():
                  predecessors=[dict(id=m2["activities"][i - 1]["id"], type="FS", lag=0)] if i else [])
     ctx["completion_period"] = "15 weeks"  # 90 working days on a six-day week
     assert not eng.fast_track(m2, ctx, 90) and not eng.approvable(eng.examine(m2, ctx))
+
+
+def test_fast_track_respects_hard_dependencies():
+    """Testing and commissioning, inspections and curing are protected: the engine overlaps only soft and conditional
+    links, and says which class each overlap is."""
+    from app import technical as eng
+    ctx = dict(boq=[dict(id="0", bill="B1", element="Internal finishes", description="Work", amount="100"),
+                    dict(id="1", bill="B1", element="Testing and commissioning", description="Work", amount="100")],
+               resources=[], requirements=[])
+    m = eng.seed(ctx)
+    a, b = m["activities"]
+    a.update(duration_days=40, methodology="x", predecessors=[])
+    b.update(duration_days=40, methodology="x", predecessors=[dict(id=a["id"], type="FS", lag=0)])
+    assert eng.link_class(a, b, b["predecessors"][0]) == "hard" and not eng.fast_track(m, ctx, 60)
+    assert eng.link_class(dict(title="Walling", bill="B4"), dict(title="Internal plumbing", bill="B4"), {}) == "conditional"
+    assert eng.link_class(dict(title="Walling", bill="B4"), dict(title="Doors", bill="B4"), {}) == "soft"

@@ -89,3 +89,27 @@ Findings from the live review, fixed in the same milestone:
 
 ## Not claimed
 These are synthetic tests. Commercial acceptance needs the live PAVICON × Kajiado run on the production machine (`python -m app.acceptance --job <N> --submission`), reviewed by a person, after the technical proposal has been regenerated and approved.
+
+## 1.6.8: corrections from GPT's independent review of 1.6.7
+1. **Fast-tracking uses dependency classes.**
+   - Hard dependencies are never compressed: curing, inspection, testing, commissioning, handover and statutory steps.
+   - Conditional overlaps need separate work fronts: separate buildings or bills, or services against the building trades.
+   - Soft overlaps are trades following area by area.
+   - A class set on a link by the agent or a person wins. Each overlap note states its class, and the single consolidated approval is kept.
+2. **A failed mandatory qualification is blocking** even if a person accepted it. A failed non-mandatory one remains a recorded risk.
+3. **Execution sections are built independently** from acceptable evidence, with their own page index. A draft placeholder can never displace an acceptable page. A shared page keeps every requirement it supports in the manifest.
+4. **Discounts are a structured commitment.**
+   - The commitment covers the discount wording, the priced total and the evaluated price.
+   - It is confirmed once by an owner or admin in Submission Studio and bound to that basis, so a change to either makes it unconfirmed again.
+   - Until it is confirmed, it is an exception and execution is blocked.
+5. **Executed copies:** image-only pages are compared visually, by the correlation of page renderings.
+   - A substituted page is refused.
+   - Each page records its method: text, visual match, partly established or not established.
+   - Signatures remain attested, not cryptographically verified.
+6. **Mandatory instructions are enforced over design preferences.**
+   - Serial numbering is forced to visible.
+   - Separate envelopes put the financial proposal alone in its own last volume.
+   - Applied constraints are listed in the manifest and the Studio.
+   - Instructions are read from the whole tender, not only its first 60 pages.
+
+Regression: SQLite 65 passed, 1 skipped; PostgreSQL 65 passed, 1 skipped; QS engine 47 passed.

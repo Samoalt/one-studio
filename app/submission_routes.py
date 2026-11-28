@@ -66,6 +66,15 @@ def generate(request:Request,jid:int,theme:str=Form('forest'),order:str=Form(','
     except (LookupError,ValueError) as e: raise failure(e)
 
 
+@router.post('/jobs/{jid}/submission/discount')
+def confirm_discount(request:Request,jid:int,note:str=Form(''),attest:str=Form('')):
+    org,actor=identity(request,True)
+    if attest!='yes': raise HTTPException(422,'Confirm the discount and its evaluated price')
+    try: sub.confirm_discount(jid,org,actor,note)
+    except (LookupError,ValueError) as e: raise failure(e)
+    return RedirectResponse(f'/jobs/{jid}/submission?live=true',303)
+
+
 @router.post('/jobs/{jid}/submission/{rid}/approve')
 def approve(request:Request,jid:int,rid:int,note:str=Form(''),attest:str=Form('')):
     org,actor=identity(request,True)

@@ -469,6 +469,26 @@ def examine(model: dict, ctx: dict) -> dict:
             "source_fingerprint": digest(basis(ctx))}
 
 
+HARD_LINK = re.compile(r"curing|commission|testing|\btest(s|ed)?\b|inspection|handover|hand-over|statutory|approval|certif|"
+                       r"structural\s+frame|post[- ]?tension|backfill(ing)?\s+after|waterproofing\s+test", re.I)
+SERVICES = re.compile(r"plumb|electric|mechanical|lighting|power|fire|drain|sanitary|ventilat|cabl|conduit|pipe|hvac|data|cctv", re.I)
+
+
+def link_class(pred: dict, succ: dict, link: dict) -> str:
+    """Hard, soft or conditional (GPT build 5 review). A class the agent or a person set on the link wins; otherwise:
+    hard where either side is curing, inspection, testing, commissioning, handover or a statutory step; conditional where
+    the overlap needs separate work fronts — separate buildings/bills, or building services against the building trades;
+    soft where trades follow each other within the same building."""
+    if link.get("class") in ("hard", "soft", "conditional"):
+        return link["class"]
+    t = f"{pred.get('title', '')} || {succ.get('title', '')}"
+    if HARD_LINK.search(t):
+        return "hard"
+    if (pred.get("bill") or "") != (succ.get("bill") or "") or bool(SERVICES.search(pred.get("title", ""))) != bool(SERVICES.search(succ.get("title", ""))):
+        return "conditional"
+    return "soft"
+
+
 def fast_track(model: dict, ctx: dict, limit: int, rounds: int = 40) -> list[str]:
     """Deterministic compression to the time for completion, the planner's standard technique: on the critical path, the
     finish-to-start link with the longest predecessor is overlapped — the successor starts when the predecessor is half
@@ -492,17 +512,21 @@ def fast_track(model: dict, ctx: dict, limit: int, rounds: int = 40) -> list[str
             for link in a.get("predecessors") or []:
                 p = by.get(link["id"])
                 if (link.get("type", "FS") == "FS" and p is not None and link["id"] in crit and not p.get("spans")
-                        and (p.get("duration_days") or 0) >= 4 and (a.get("duration_days") or 0) >= 1):
+                        and (p.get("duration_days") or 0) >= 4 and (a.get("duration_days") or 0) >= 1
+                        and link_class(p, a, link) != "hard"):
                     if best is None or p["duration_days"] > best[2]["duration_days"]:
                         best = (a, link, p)
         if best is None:
             break
         a, link, p = best
+        cls = link_class(p, a, link)
         ss, ff = math.ceil(p["duration_days"] / 2), math.ceil(a["duration_days"] / 4)
         a["predecessors"] = [x for x in a["predecessors"] if x is not link] + [
-            dict(id=p["id"], type="SS", lag=ss + int(link.get("lag") or 0)), dict(id=p["id"], type="FF", lag=ff)]
-        note = (f"{a.get('title', a['id'])} overlaps {p.get('title', p['id'])}: starts {ss} working days after it starts, "
-                f"finishes at least {ff} days after it finishes (fast-tracked to meet the time for completion)")
+            dict(id=p["id"], type="SS", lag=ss + int(link.get("lag") or 0), **{"class": cls}), dict(id=p["id"], type="FF", lag=ff, **{"class": cls})]
+        why = ("separate work fronts are needed: the trades work in different areas or buildings at the same time"
+               if cls == "conditional" else "the following trade starts behind the first, area by area")
+        note = (f"{a.get('title', a['id'])} overlaps {p.get('title', p['id'])} ({cls} dependency — {why}): starts {ss} working days "
+                f"after it starts, finishes at least {ff} days after it finishes (fast-tracked to meet the time for completion)")
         a.setdefault("logic_notes", []).append(note)
         notes.append(note)
     return notes

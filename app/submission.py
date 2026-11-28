@@ -22,7 +22,7 @@ import pymupdf as fitz
 from . import evidence_intel as ei, exports, preparation as prep, qs
 from . import technical_studio as ts
 from .db import session_scope
-from .models import (Answer, Company, Document, EvidenceUnit, EvidenceAssessment, Form,
+from .models import (Answer, CommercialConfirmation, Company, Document, EvidenceUnit, EvidenceAssessment, Form,
                      Job, Tender, TenderFact, Task, Response, SubmissionRevision, SubmissionEvent, Criterion, CompanyFact, Question, Entity, FactEntity, Field)
 
 THEMES={'forest':('#153D32','#75AB83'),'laterite':('#783D32','#D69B68'),'cobalt':('#203E69','#75A9D9'),'graphite':('#303840','#B4B9BD')}
@@ -95,6 +95,36 @@ def source_state(s,j,c,t):
                        decisions=rows(EvidenceAssessment,job_id=j.id),docs=docs,
                        qs_runs=rows(qs.QsRun,job_id=j.id)))
 
+def discount_basis(discount,total):
+    """The discount as a commitment: its wording, the priced total it applies to and the evaluated price it gives (when it is
+    a plain percentage). None when no discount is offered."""
+    if not discount or re.fullmatch(r'\s*(none|nil|n/?a|no|0\s*%?|no discount\.?)\s*\.?\s*',str(discount),re.I): return None
+    t=money(total) if total not in (None,'') else None
+    m=re.search(r'(\d+(?:\.\d+)?)\s*%',str(discount))
+    evaluated=(t*(Decimal(100)-Decimal(m.group(1)))/Decimal(100)).quantize(Decimal('0.01')) if (t is not None and m) else None
+    b=dict(discount=str(discount).strip(),total=t,evaluated=evaluated,percent=m.group(1) if m else None)
+    b['digest']=digest({k:str(v) for k,v in b.items()})
+    return b
+
+
+def confirm_discount(jid,org,actor,note):
+    if not actor or not (note or '').strip(): raise ValueError('A signed-in person and a note are required')
+    data,_=examine(jid,org)
+    with session_scope() as s:
+        j,c,t=owned(s,jid,org)
+        disc=None
+        for f in prep.job_forms(s,j):
+            for fld in f.fields:
+                if fld.field_key=='discounts':
+                    a=s.query(Answer).filter_by(job_id=jid,field_id=fld.id).order_by(Answer.id.desc()).first()
+                    if a and a.value not in (None,''): disc=str(a.value)
+        b=discount_basis(disc,(data.get('pricing') or {}).get('total'))
+        if not b: raise ValueError('No discount is offered on the Form of Tender')
+        s.add(CommercialConfirmation(job_id=jid,org_id=org,kind='discount',basis={k:str(v) if isinstance(v,Decimal) else v for k,v in b.items()},
+                                     actor=actor[:300],note=note.strip()[:2000]))
+        return b
+
+
 def evidence_checks(s,j,org,assessment,issue,cache):
     """The Evidence Manager's conclusions, consumed — not re-decided. Established / verified requirements pass without a
     click; their exact original pages are captured through the strict byte check. Failed or unknown substantive checks
@@ -108,7 +138,8 @@ def evidence_checks(s,j,org,assessment,issue,cache):
         if status in ('routed','not_applicable'): continue
         if r.get('stale'): issue('evidence','blocking' if mandatory else 'exception',key,f'{label}: {r["stale"]}')
         if r.get('compliance')=='not_met':
-            issue('qualification','exception',key,f'{label}: accepted by a person although the checks show it is not met — a recorded risk')
+            if mandatory: issue('qualification','blocking',key,f'{label}: a mandatory requirement the checks show is not met — accepting it does not make the tender responsive')
+            else: issue('qualification','exception',key,f'{label}: accepted by a person although the checks show it is not met — a recorded risk')
         elif status not in ei.SATISFIED:
             issue('evidence' if status not in ('not_met','not_established') else 'qualification',
                   'blocking' if mandatory else 'exception',key,f'{label}: {status.replace("_"," ")} — {(r.get("note") or "")[:300]}')
@@ -151,7 +182,7 @@ def evidence_checks(s,j,org,assessment,issue,cache):
 def instructions(s,t):
     """The tender's own submission instructions, read from its text (deterministic): serial page numbering, binding,
     copies, envelopes and separate technical/financial submissions. They set the composition defaults."""
-    text=' '.join(re.sub(r'\s+',' ',p or '') for d in s.query(Document).filter_by(owner_type='tender',owner_id=t.id) for p in (d.pages or [])[:60])
+    text=' '.join(re.sub(r'\s+',' ',p or '') for d in s.query(Document).filter_by(owner_type='tender',owner_id=t.id) for p in (d.pages or []))
     def find(rx):
         m=re.search(rx,text,re.I); return m.group(0)[:240] if m else None
     two=find(r'(separate(ly)?\s+sealed\s+envelopes?[^.]{0,120}(technical|financial))|(technical\s+(proposal|bid)[^.]{0,60}financial\s+(proposal|bid)[^.]{0,60}separate)')
@@ -280,8 +311,12 @@ def examine(jid,org,*,include_bytes=False):
                                 issue('forms','exception',code,f"{code}: the form says the source is '{val}', but the approved technical proposal commits to hiring "
                                       f"{p.get('quantity')} ({p.get('basis','')}) — state the hired units and their agreements on the form")
             except Exception as e: issue('technical','blocking','adapter','Technical proposal unavailable: '+str(e)[:200])
-        if discount and not re.fullmatch(r'\s*(none|nil|n/?a|no|0\s*%?)\s*\.?\s*',discount,re.I):
-            issue('pricing','action','discount',f"Form of Tender offers a discount ('{discount}'): a commercial commitment that changes the evaluated price — confirm it is intended")
+        commercial=discount_basis(discount,(pricing or {}).get('total'))
+        if commercial:
+            ok=s.query(CommercialConfirmation).filter_by(job_id=jid,kind='discount').order_by(CommercialConfirmation.id.desc()).first()
+            if not ok or ok.basis.get('digest')!=commercial['digest']:
+                ev=f"; evaluated price KES {commercial['evaluated']:,.2f} on the priced total KES {commercial['total']:,.2f}" if commercial.get('evaluated') is not None else ''
+                issue('pricing','exception','discount',f"Form of Tender offers a discount ('{discount}'){ev} — a commercial commitment: confirm it in Submission Studio")
         instr=instructions(s,t)
         security_required='security' in routed or str(tf.get('tender_security_required').value if tf.get('tender_security_required') else '').strip().lower() in ('yes','true','required')
         route=res.get('tender_security_route'); security=None
@@ -323,6 +358,21 @@ def default_options(data=None):
     a separate volume for the financial proposal when it asks for separate envelopes."""
     ins=(data or {}).get('instructions') or {}
     return options('forest',None,['pricing'] if ins.get('two_envelope') else [],True,True,'margin' if ins.get('serialise') else 'labels','register')
+
+
+def enforce(opt,data):
+    """Mandatory submission instructions from the tender override design preferences; the design stays the user's.
+    Returns (options, the constraints applied)."""
+    ins=(data or {}).get('instructions') or {}; opt=dict(opt); applied=[]
+    if ins.get('serialise') and opt.get('numbering')!='margin':
+        opt['numbering']='margin'; applied.append('Visible serial numbering on every page (the tender requires it)')
+    if ins.get('two_envelope'):
+        order=[k for k in opt['order'] if k!='pricing']+['pricing']
+        breaks=list(dict.fromkeys([b for b in opt.get('breaks') or [] if b!=order[0]]+['pricing']))
+        if order!=opt['order'] or breaks!=opt.get('breaks'):
+            applied.append('Financial proposal in its own volume, after everything else (separate envelopes)')
+        opt['order'],opt['breaks']=order,breaks
+    return opt,applied
 
 
 def options(theme='forest',order=None,breaks=None,cover=True,dividers=True,numbering='labels',arrangement='register'):
@@ -465,7 +515,7 @@ def _short(t,n=70):
 def _words(t): return set(re.findall(r'[a-z]{4,}',(t or '').lower()))-{'form','tender','with','from','that','this','shall','provide','duly','signed','stamped','format'}
 
 
-def section_inputs(data,blobs,forms=(),opt=None):
+def section_inputs(data,blobs,forms=(),opt=None,stage='draft'):
     """The response, arranged. 'register' (default): in the order of the tender's own requirement register — each
     mandatory requirement followed by its prepared form and its exact evidence pages, then the qualification criteria
     with theirs; a page already placed is not repeated (the page map records every requirement it supports).
@@ -473,7 +523,11 @@ def section_inputs(data,blobs,forms=(),opt=None):
     the tender security in both. Never copies a company profile in full."""
     arrangement=(opt or {}).get('arrangement','register')
     sections={k:[] for k in KINDS}
-    placed_forms=set(); placed={}  # (document_id, page) -> requirement key that placed it
+    # draft and execution are composed independently: an execution copy is built from acceptable evidence only, with its
+    # own page index, so a draft placeholder can never displace an acceptable page
+    placed_forms=set(); placed={}  # (document_id, page) -> the section that holds it
+    if stage=='execution':
+        data=dict(data,evidence=[e for e in data['evidence'] if not e.get('draft_only') and not e.get('missing')])
     def evidence_part(kind,items,title_prefix=''):
         by_doc={}
         for it in [x for x in items if x.get('missing')]:
@@ -492,7 +546,11 @@ def section_inputs(data,blobs,forms=(),opt=None):
             if sha(raw)!=d['sha256']: raise ValueError('Captured source hash changed')
             new=[p for p in d['pages'] if (doc_id,p) not in placed]
             for p in d['pages']:
-                placed.setdefault((doc_id,p),d['pages'][p][0])
+                if (doc_id,p) in placed:  # shared page: placed once, every requirement it supports kept in the manifest
+                    src=placed[(doc_id,p)]['source']
+                    for k in d['pages'][p]:
+                        if k not in src['requirement_keys']: src['requirement_keys'].append(k)
+                        if k not in src['page_requirements'].setdefault(str(p),[]): src['page_requirements'][str(p)].append(k)
             for pp in _runs(new):
                 reqs=sorted({k for p in pp for k in d['pages'][p]})
                 what=title_prefix or f'{d["filename"]} · '
@@ -502,6 +560,7 @@ def section_inputs(data,blobs,forms=(),opt=None):
                                            source={'document_id':doc_id,'filename':d['filename'],'sha256':d['sha256'],'pages':pp,'requirement_keys':reqs,
                                                                              'page_requirements':{str(p):d['pages'][p] for p in pp},
                                                                              **({'placeholder':True,'draft_only':d['draft_only']} if d['draft_only'] else {})}))
+                for p in pp: placed[(doc_id,p)]=sections[kind][-1]
     if arrangement=='register':
         reg=data.get('requirements') or []
         for r in reg:
@@ -521,7 +580,7 @@ def section_inputs(data,blobs,forms=(),opt=None):
     if 'pricing_pdf' in blobs:
         sections['pricing'].append(dict(kind='pricing',title='Priced bill of quantities',key='priced-boq',pdf=blobs['pricing_pdf'],source=data['pricing']))
     sec=data.get('security') or {}
-    if sec.get('required') and not sec.get('document'):
+    if sec.get('required') and not sec.get('document') and stage!='execution':
         sections['security'].append(dict(kind='security',title='Tender security (to be inserted)',key='security-placeholder',
                                          pdf=_notice_pdf('Tender security',[f"Amount: {sec.get('amount') or 'as stated in the tender data sheet'}",
                                                                          f"Validity: {sec.get('validity') or 'as stated in the tender data sheet'}",
@@ -781,11 +840,15 @@ def compile_package(jid,org,opt,progress=None):
     for item in inputs:
         if item['kind']=='technical': sections['technical'].append(item)
     if progress: progress('Composing volumes, contents and bookmarks')
+    opt,applied=enforce(opt,data)
     draft,mapping=compose(data,sections,opt,'draft')
-    exec_sections={k:[x for x in v if not (x.get('source') or {}).get('placeholder')] for k,v in sections.items()}
+    exec_sections=section_inputs(data,blobs,[x for x in inputs if x['kind']=='forms'],opt,stage='execution')
+    for item in inputs:
+        if item['kind']=='technical': exec_sections['technical'].append(item)
+    exec_sections={k:[x for x in v if not (x.get('source') or {}).get('placeholder')] for k,v in exec_sections.items()}
     execution,execution_map=compose(data,exec_sections,opt,'execution') if data['can_prepare_execution'] else ([],[])
     # Immutable manifest references actual byte hashes; internal review files never enter the submission volume.
-    manifest={'schema':'studio.submission.v1','examiner_fingerprint':data['fingerprint'],'options':opt,'draft_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in draft],
+    manifest={'schema':'studio.submission.v1','examiner_fingerprint':data['fingerprint'],'options':opt,'tender_constraints':applied,'draft_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in draft],
               'draft_pages':mapping,'execution_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in execution],'execution_pages':execution_map,
               'evidence':data['evidence'],'pricing':data['pricing'],'forms':data['forms']}
     files={f'draft/{x["name"]}':x['pdf'] for x in draft}
@@ -929,10 +992,18 @@ def verify_execution_copy(expected,uploaded):
         if signed.needs_pass or len(src)!=len(signed): raise ValueError('Executed volume page count differs from execution copy or is encrypted')
         # Text preservation is a guard against changed prices and missing pages. Image-only signatures/scans need attestation.
         from difflib import SequenceMatcher
-        scans=[]
+        scans=[]; pages={}
         for i,(a,b) in enumerate(zip(src,signed),1):
             at=' '.join(a.get_text().split()); bt=' '.join(b.get_text().split())
-            if at and not bt: scans.append(i); continue
+            if not at or not bt:
+                # image-only on either side (a scan, a signed print, an image page): compared visually instead
+                score=visual_similarity(a,b)
+                if score is None: pages[i]='not established'; scans.append(i); continue
+                if score<.55: raise ValueError(f'Executed volume page {i} does not visually match the execution copy (similarity {score:.2f})')
+                pages[i]='visual match' if score>=.8 else 'visual: partly established'
+                if score<.8: scans.append(i)
+                continue
+            pages[i]='text'
             if at and bt:
                 # Extra signature text is acceptable; changing or removing original text is not.
                 ratio=SequenceMatcher(None,at,bt,autojunk=False).ratio() if len(at)<10000 and len(bt)<12000 else (1 if at in bt else 0)
@@ -940,7 +1011,31 @@ def verify_execution_copy(expected,uploaded):
                 # Check existing numbers (including dates and prices) weren't replaced.
                 old=Counter(re.findall(r'\d[\d,.]*',at)); new=Counter(re.findall(r'\d[\d,.]*',bt))
                 if any(new[k]<v for k,v in old.items()): raise ValueError(f'Executed volume page {i} has changed numeric content')
-        return {'pages':len(signed),'scan_pages':scans,'method':'text/numeric comparison where readable; user attestation for execution and scanned pages'}
+        return {'pages':len(signed),'scan_pages':scans,'page_methods':{str(k):v for k,v in pages.items()},
+                'method':'text and numbers where readable; page images otherwise; signatures attested by the releasing person (not cryptographically verified)'}
+
+
+def visual_similarity(a,b,w=48):
+    """Correlation of small blurred greyscale renderings of two pages (1 = the same page). Signatures and stamps change a
+    small area and barely move it; a substituted page does. None when a page cannot be rendered."""
+    try:
+        def thumb(p):
+            z=w/max(p.rect.width,1); pix=p.get_pixmap(matrix=fitz.Matrix(z,z),colorspace=fitz.csGRAY,alpha=False)
+            h=int(round(w*p.rect.height/max(p.rect.width,1)))
+            if pix.width!=w or pix.height!=h:
+                pix=fitz.Pixmap(pix,w,h,None) if hasattr(fitz.Pixmap,'__init__') else pix
+            return list(pix.samples)[:w*h],pix.width,pix.height
+        x,wa,ha=thumb(a); y,wb,hb=thumb(b)
+        n=min(len(x),len(y))
+        if n<100: return None
+        x,y=x[:n],y[:n]
+        mx=sum(x)/n; my=sum(y)/n
+        vx=sum((v-mx)**2 for v in x); vy=sum((v-my)**2 for v in y)
+        if vx<1e-6 and vy<1e-6: return 1.0 if abs(mx-my)<8 else 0.0
+        if vx<1e-6 or vy<1e-6: return 0.0
+        return sum((p-mx)*(q-my) for p,q in zip(x,y))/((vx*vy)**.5)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def finalise(jid,org,rid,actor,files,note):
