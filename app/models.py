@@ -520,3 +520,141 @@ class EvidenceRequest(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
 
+
+
+# ================================================================== ONE STUDIO build 3b
+# A. Canonical entity identity and relationship contracts (the Company Master as a knowledge graph).
+# CompanyFact rows are never rewritten: facts are *pointed at* entities through fact_entities.
+
+class Entity(Base):
+    """A permanent identity in a company's knowledge graph: the company itself, a person, a project, an asset, a
+    certificate instance, a financial period … Its id never changes; names are aliases."""
+
+    __tablename__ = "kg_entities"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(Integer, index=True)
+    kind: Mapped[str] = mapped_column(String(30))  # company | organisation | person | project | equipment | certificate | financial_period | bank | contact | other
+    key: Mapped[str] = mapped_column(String(300), index=True)  # canonical key within (company, kind)
+    name: Mapped[str] = mapped_column(String(400))  # display name (the best-known alias)
+    merged_into: Mapped[int | None] = mapped_column(Integer, nullable=True)  # a later, deliberate merge
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class EntityAlias(Base):
+    __tablename__ = "kg_aliases"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entity_id: Mapped[int] = mapped_column(Integer, index=True)
+    name: Mapped[str] = mapped_column(String(400))
+    norm: Mapped[str] = mapped_column(String(300), index=True)
+    source: Mapped[str] = mapped_column(String(30), default="fact")  # fact | cluster | manual
+
+
+class FactEntity(Base):
+    """Which entity a Company Master fact is about (one row per fact; the fact itself is untouched)."""
+
+    __tablename__ = "kg_fact_entities"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    fact_id: Mapped[int] = mapped_column(Integer, index=True, unique=True)
+    entity_id: Mapped[int] = mapped_column(Integer, index=True)
+    method: Mapped[str] = mapped_column(String(20))  # company | cluster | key | alias | manual
+
+
+class Relationship(Base):
+    """An explicit, versioned relationship between two entities (or an entity and a value), with the facts it rests on.
+    Predicates are a fixed contract: see kgraph.PREDICATES."""
+
+    __tablename__ = "kg_relationships"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(Integer, index=True)
+    subject_id: Mapped[int] = mapped_column(Integer, index=True)
+    predicate: Mapped[str] = mapped_column(String(40))
+    object_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fact_ids: Mapped[list] = mapped_column(JSON, default=list)
+    method: Mapped[str] = mapped_column(String(20), default="derived")  # derived | confirmed
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | superseded
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+# B. Evidence intelligence: evidence units (from Company Master entities), assessments, requests.
+
+class EvidenceUnit(Base):
+    """A reviewed piece of evidence for one entity: exact source pages of an original document, or a recorded claim.
+    Append-only: every confirmation, correction or withdrawal is a new revision of the same unit_key.
+
+    holding: 'original' — the pages are the document itself (a certificate page, a CV, a statement)
+             'claim'    — the Company Master knows it (e.g. a certificate number from a profile), no document page
+    certified: True when a certification stamp (Commissioner for Oaths, notary) is on the pages; False when the
+               pages are a plain copy; None when not known."""
+
+    __tablename__ = "evidence_units"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    company_id: Mapped[int] = mapped_column(Integer, index=True)
+    unit_key: Mapped[str] = mapped_column(String(64), index=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    entity_id: Mapped[int] = mapped_column(Integer, index=True)
+    doc_type: Mapped[str] = mapped_column(String(60))
+    document_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_from: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_to: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reference: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    category: Mapped[str | None] = mapped_column(String(60), nullable=True)  # e.g. NCA 2
+    issued_on: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    expires_on: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    holding: Mapped[str] = mapped_column(String(10), default="original")  # original | claim
+    certified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    basis: Mapped[str] = mapped_column(String(20), default="company_master")  # company_master | page_reader | manual
+    fact_ids: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(20), default="confirmed")  # confirmed | withdrawn
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reviewed_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class EvidenceAssessment(Base):
+    """A person's decision on one obligation of one workspace, append-only: 'not_applicable' (with its reason) or
+    'accepted' (evidence reviewed against the clause). The fingerprint makes it stale when anything it rested on changes."""
+
+    __tablename__ = "evidence_assessments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    obligation_key: Mapped[str] = mapped_column(String(64), index=True)
+    decision: Mapped[str] = mapped_column(String(20))  # accepted | not_applicable | withdrawn
+    unit_ids: Mapped[list] = mapped_column(JSON, default=list)
+    evidence_ref_ids: Mapped[list] = mapped_column(JSON, default=list)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str] = mapped_column(Text)
+    reviewed_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class EvidenceObligationRequest(Base):
+    """One thing asked of the contractor for one obligation component (traceable to the exact requirement)."""
+
+    __tablename__ = "evidence_obligation_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    request_key: Mapped[str] = mapped_column(String(64), index=True)
+    obligation_key: Mapped[str] = mapped_column(String(64))
+    document: Mapped[str] = mapped_column(String(300))  # what to provide, e.g. "Certified copy of the NCA practising licence"
+    reason: Mapped[str] = mapped_column(Text)
+    label: Mapped[str] = mapped_column(String(60))  # the requirement it serves, e.g. MR4
+    status: Mapped[str] = mapped_column(String(20), default="open")  # open | requested | received | resolved | review_required
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class EvidenceRequestEvent(Base):
+    __tablename__ = "evidence_request_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(Integer, index=True)
+    status: Mapped[str] = mapped_column(String(20))
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    actor: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

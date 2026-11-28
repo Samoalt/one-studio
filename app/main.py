@@ -206,10 +206,13 @@ async def upload_company_docs(cid: int, files: list[UploadFile] = File(...), nex
 
 @app.get("/companies/{cid}", response_class=HTMLResponse)
 def company_page(request: Request, cid: int):
+    from . import company_master, kgraph
+    with session_scope() as s:
+        if not s.get(Company, cid):
+            raise HTTPException(404)
+    kgraph.derive_relationships(cid)
     with session_scope() as s:
         c = s.get(Company, cid)
-        if not c:
-            raise HTTPException(404)
         facts = s.query(CompanyFact).filter_by(company_id=cid, superseded_in=None).order_by(CompanyFact.entity_type, CompanyFact.entity_name, CompanyFact.attribute).all()
         docs = s.query(Document).filter_by(owner_type="company", owner_id=cid).all()
         tasks = s.query(Task).filter(Task.kind == "ingest_company").order_by(Task.id.desc()).all()
@@ -219,8 +222,9 @@ def company_page(request: Request, cid: int):
             grouped.setdefault(f.entity_type, {}).setdefault(f.entity_name, []).append(f)
         doc_names = {d.id: d.filename for d in docs}
         busy = any(t.status in ("pending", "running") for t in tasks)
+        cm = company_master.view(s, cid)
         return page(request, "company.html", c=c, grouped=grouped, docs=docs, tasks=tasks, doc_names=doc_names,
-                    busy=busy, nfacts=len(facts))
+                    busy=busy, nfacts=len(facts), cm=cm, types=evidence.TYPES)
 
 
 @app.post("/facts/{fid}/verify")
@@ -765,13 +769,23 @@ def price_library_page(request: Request, msg: str = "", err: str = ""):
     with session_scope() as s:
         own = (s.query(pricelib.PriceObservation.source, func.count()).filter_by(org_id=org)
                .group_by(pricelib.PriceObservation.source).all())
-        shared = (s.query(pricelib.PriceObservation.source, func.count()).filter_by(scope="shared")
+        shared = (s.query(pricelib.PriceObservation.source, func.count()).filter(pricelib.PriceObservation.scope.in_(pricelib.SHARED_SCOPES))
                   .group_by(pricelib.PriceObservation.source).all())
-        lists = (s.query(pricelib.EvidenceRef).filter(pricelib.EvidenceRef.kind.in_(["price_list", "supplier_catalogue"]))
+        lists = (s.query(pricelib.EvidenceRef).filter(pricelib.EvidenceRef.kind.in_(["price_list", "supplier_catalogue", "supplier_catalogue_private"]))
                  .filter((pricelib.EvidenceRef.org_id == org) | (pricelib.EvidenceRef.org_id.is_(None)))
                  .order_by(pricelib.EvidenceRef.id.desc()).limit(30).all())
         uplift = pricelib.org_settings(s, org).get("supply_only_uplift_pct", 0)
-        return page(request, "price_library.html", own=dict(own), shared=dict(shared), lists=lists, uplift=uplift, msg=msg, err=err)
+        return page(request, "price_library.html", own=dict(own), shared=dict(shared), lists=lists, uplift=uplift, msg=msg, err=err,
+                    basis=pricelib.PUBLICATION_BASIS)
+
+
+@app.post("/price-library/publish")
+def price_library_publish(request: Request, evidence_id: int = F(...), basis: str = F(""), note: str = F("")):
+    try:
+        n = pricelib.publish_catalogue(request.state.org_id, evidence_id, _user(request), request.state.role, basis, note)
+    except ValueError as e:
+        return back("/price-library?err=" + quote(str(e)))
+    return back("/price-library?msg=" + quote(f"{n} catalogue prices published as a verified supplier catalogue"))
 
 
 @app.post("/price-library/import")
@@ -803,124 +817,115 @@ def price_index_page(request: Request, q: str = ""):
     return page(request, "price_index.html", q=q, rows=pricelib.index(request.state.org_id, q))
 
 
-# ---------------------------------------------------------------- build 3: Company Vault and Evidence
+# ---------------------------------------------------------------- build 3b: Company Vault and Evidence (on the three masters)
+
+from . import evidence_intel as ei  # noqa: E402
+from . import kgraph  # noqa: E402
+
 
 @app.get("/companies/{cid}/vault", response_class=HTMLResponse)
-def vault_page(request: Request, cid: int, msg: str = ""):
-    today = __import__("datetime").date.today()
+def vault_page(request: Request, cid: int, msg: str = "", err: str = ""):
+    kgraph.derive_relationships(cid)
     with session_scope() as s:
         c = s.get(Company, cid)
-        for d in s.query(Document).filter_by(owner_type="company", owner_id=cid).all():
-            evidence.split_bundle(s, d)
-        docs = evidence.vault_docs(s, cid)
-        for d in docs:
-            evidence.autofill(s, d)
-        s.flush()
-        proves = dict(s.query(CompanyFact.document_id, func.count()).filter(CompanyFact.company_id == cid,
-                                                                          CompanyFact.superseded_in.is_(None))
+        docs = s.query(Document).filter_by(owner_type="company", owner_id=cid).order_by(Document.id).all()
+        nfacts = dict(s.query(CompanyFact.document_id, func.count()).filter(CompanyFact.company_id == cid,
+                                                                            CompanyFact.superseded_in.is_(None))
                       .group_by(CompanyFact.document_id).all())
-        kids: dict = {}
-        for d in docs:
-            if d.parent_id:
-                kids.setdefault(d.parent_id, []).append(d)
-        rows = []
-        for d in docs:
-            if d.parent_id:
-                continue
-            rows.append(dict(d=d, state=evidence.validity(d, None, today), proves=proves.get(d.id, 0), section=False,
-                             pages=len(d.pages or [])))
-            for k in sorted(kids.get(d.id, []), key=lambda x: x.page_from or 0):
-                rows.append(dict(d=k, state=evidence.validity(k, None, today), proves=0, section=True, pages=0))
+        us = ei.units(s, cid)
+        ents = {e.id: e for e in kgraph.entities(s, cid)}
+        groups: dict = {}
+        for u in us:
+            groups.setdefault(u["entity_id"], []).append(u)
+        order = {"company": 0, "certificate": 1, "person": 2, "project": 3, "equipment": 4, "financial_period": 5}
+        grouped = sorted(((ents[k], v) for k, v in groups.items() if k in ents), key=lambda x: (order.get(x[0].kind, 9), x[0].name))
+        history = s.query(ei.EvidenceUnit).filter_by(company_id=cid).order_by(ei.EvidenceUnit.id.desc()).limit(30).all()
         busy = bool(_running(s, kind="ingest_company", payload_key=("company_id", cid)))
-        return page(request, "vault.html", c=c, rows=rows, types=evidence.TYPES, msg=msg, busy=busy, refresh=busy)
+        files = {d.id: d.filename for d in docs}
+        return page(request, "vault.html", c=c, docs=docs, nfacts=nfacts, grouped=grouped, files=files, types=ev_types(),
+                    history=history, ents=ents, msg=msg, err=err, busy=busy, refresh=busy)
 
 
-@app.post("/documents/{did}/vault")
-def vault_update(request: Request, did: int, doc_type: str = F(""), doc_ref: str = F(""), issued_on: str = F(""),
-                 expires_on: str = F(""), next: str = F("")):
+def ev_types():
+    return evidence.TYPES
+
+
+@app.get("/documents/{did}/source")
+def document_source(did: int):
+    from fastapi.responses import FileResponse
     with session_scope() as s:
         d = s.get(Document, did)
-        if not d or d.owner_type not in evidence.VAULT_KINDS:
-            raise HTTPException(404)
-        if doc_type and doc_type not in evidence.TYPES:
-            raise HTTPException(400, "Unknown document type")
-        for v in (issued_on, expires_on):
-            if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
-                raise HTTPException(400, "Dates as YYYY-MM-DD")
-        d.doc_type, d.doc_ref = doc_type or None, doc_ref.strip() or None
-        d.issued_on, d.expires_on = issued_on or None, expires_on or None
-        if d.issued_on and not d.expires_on:
-            de = evidence.derived_expiry(d.doc_type, __import__("datetime").date.fromisoformat(d.issued_on))
-            d.expires_on = de.isoformat() if de else None
-        d.type_method, d.confirmed_by = "confirmed", _user(request)
-        cid = d.owner_id
-    target = next if next.startswith("/") and not next.startswith("//") else f"/companies/{cid}/vault"
-    return back(target + ("&" if "?" in target else "?") + "msg=" + quote("Saved and confirmed"))
+        if not d or not d.path or not os.path.exists(d.path):
+            raise HTTPException(404, "Source file not available")
+        media = "application/pdf" if d.filename.lower().endswith(".pdf") else None
+        return FileResponse(d.path, media_type=media, filename=d.filename, content_disposition_type="inline")
 
 
-@app.post("/documents/{did}/sections")
-def vault_add_section(request: Request, did: int, doc_type: str = F(...), first: int = F(...), last: int = F(0)):
-    """A certificate the reader missed inside a bundled file: the person names it and its pages."""
-    with session_scope() as s:
-        d = s.get(Document, did)
-        if not d or d.owner_type != "company":
-            raise HTTPException(404)
-        last = last or first
-        if doc_type not in evidence.TYPES or not 1 <= first <= last <= len(d.pages or []):
-            raise HTTPException(400, f"Choose a type and pages between 1 and {len(d.pages or [])}")
-        sec = evidence.add_section(s, d, doc_type, first, last, method="confirmed")
-        sec.confirmed_by = _user(request)
-        cid = d.owner_id
-    return back(f"/companies/{cid}/vault?msg=" + quote(f"Added: {evidence.TYPES[doc_type][0]}, pages {first}–{last}"))
+@app.post("/companies/{cid}/evidence/confirm")
+async def evidence_confirm(request: Request, cid: int):
+    form = await request.form()
+    changes = {k: form.get(k) for k in ("page_from", "page_to", "reference", "category", "issued_on", "expires_on") if form.get(k)}
+    if form.get("certified") in ("yes", "no"):
+        changes["certified"] = form.get("certified") == "yes"
+    try:
+        ei.confirm_unit(cid, request.state.org_id, _user(request), str(form.get("unit_key")), changes, note=str(form.get("note") or ""))
+    except ValueError as e:
+        return back(f"/companies/{cid}/vault?err=" + quote(str(e)))
+    return back(f"/companies/{cid}/vault?msg=" + quote("Confirmed"))
 
 
-@app.post("/documents/{did}/remove-section")
-def vault_remove_section(did: int):
-    with session_scope() as s:
-        d = s.get(Document, did)
-        if not d or d.owner_type != "company_section":
-            raise HTTPException(404)
-        cid = d.owner_id
-        s.query(EvidenceLink).filter_by(document_id=d.id).delete()
-        s.delete(d)
-    return back(f"/companies/{cid}/vault?msg=" + quote("Section removed"))
+@app.post("/companies/{cid}/evidence/withdraw")
+def evidence_withdraw(request: Request, cid: int, unit_key: str = F(...), note: str = F("")):
+    try:
+        ei.confirm_unit(cid, request.state.org_id, _user(request), unit_key, withdraw=True, note=note)
+    except ValueError as e:
+        return back(f"/companies/{cid}/vault?err=" + quote(str(e)))
+    return back(f"/companies/{cid}/vault?msg=" + quote("Withdrawn — its history is kept"))
 
 
 @app.get("/jobs/{jid}/evidence", response_class=HTMLResponse)
 def evidence_page(request: Request, jid: int, msg: str = "", err: str = ""):
-    a = evidence.assess(jid)
-    reqs = evidence.sync_requests(jid, a)
     with session_scope() as s:
         job = s.get(Job, jid)
-        company, tender = s.get(Company, job.company_id), s.get(Tender, job.tender_id)
-        busy = bool(_running(s, kind="ingest_company", payload_key=("company_id", job.company_id)))
-        return page(request, "evidence.html", job=job, company=company, tender=tender, a=a, reqs=reqs, types=evidence.TYPES,
-                    msg=msg, err=err, busy=busy, refresh=busy)
+        kgraph.derive_relationships(job.company_id)
+    a = ei.assess(jid, request.state.org_id)
+    reqs = ei.sync_requests(jid, request.state.org_id, a)
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        files = {d.id: d.filename for d in s.query(Document).filter_by(owner_type="company", owner_id=job.company_id).all()}
+        events = {}
+        for e in s.query(ei.EvidenceRequestEvent).filter(ei.EvidenceRequestEvent.request_id.in_([q.id for q in reqs] or [0])) \
+                .order_by(ei.EvidenceRequestEvent.id).all():
+            events.setdefault(e.request_id, []).append(e)
+        by_doc: dict = {}
+        for q in reqs:
+            if q.status != "resolved":
+                by_doc.setdefault(q.document, []).append(q)
+        return page(request, "evidence.html", job=job, company=s.get(Company, job.company_id), tender=s.get(Tender, job.tender_id),
+                    a=a, reqs=reqs, by_doc=by_doc, events=events, files=files, types=evidence.TYPES, msg=msg, err=err)
 
 
-@app.post("/jobs/{jid}/evidence/link")
-def evidence_link(request: Request, jid: int, req_key: str = F(...), document_id: str = F(""), note: str = F("")):
+@app.post("/jobs/{jid}/evidence/decide")
+def evidence_decide(request: Request, jid: int, key: str = F(...), decision: str = F(...), note: str = F("")):
     try:
-        if document_id == "unlink":
-            evidence.unlink(jid, req_key)
-        else:
-            evidence.link(jid, req_key, int(document_id) if document_id.isdigit() else None, request.state.org_id, _user(request), note)
+        ei.decide(jid, request.state.org_id, _user(request), key, decision, note)
     except ValueError as e:
         return back(f"/jobs/{jid}/evidence?err=" + quote(str(e)))
-    return back(f"/jobs/{jid}/evidence?msg=" + quote("Saved"))
+    return back(f"/jobs/{jid}/evidence?msg=" + quote("Recorded"))
 
 
 @app.post("/jobs/{jid}/evidence/requests/{rid}")
 def evidence_request_update(request: Request, jid: int, rid: int, status: str = F(...), note: str = F("")):
-    if status not in ("open", "requested", "received", "waived"):
-        raise HTTPException(400)
-    with session_scope() as s:
-        q = s.get(evidence.EvidenceRequest, rid)
-        if not q or q.job_id != jid:
-            raise HTTPException(404)
-        q.status, q.note, q.updated_by = status, note.strip() or q.note, _user(request)
-        q.updated_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    try:
+        ei.update_request(jid, rid, status, note, _user(request))
+    except ValueError as e:
+        return back(f"/jobs/{jid}/evidence?err=" + quote(str(e)))
     return back(f"/jobs/{jid}/evidence")
+
+
+@app.get("/api/jobs/{jid}/evidence-manifest")
+def evidence_manifest(request: Request, jid: int):
+    return JSONResponse(ei.manifest(jid, request.state.org_id))
 
 
 @app.get("/api/version")

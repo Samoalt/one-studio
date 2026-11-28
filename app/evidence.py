@@ -33,8 +33,9 @@ TYPES = {
                 r"\bpin\b(\s+certificate)?|kra pin|personal identification number", None),
     "tax_compliance": ("Tax Compliance Certificate", r"tax compliance certificate|\btcc\b",
                        r"tax compliance|\btcc\b", 12),
-    "nca_registration": ("NCA registration / practising licence", r"national construction authority|\bnca\s?\d\b|contractor registration certificate|practising licen[cs]e",
-                         r"\bnca\b|national construction authority|registered with the national construction|practising licen[cs]e", 12),
+    "nca_registration": ("NCA registration certificate", r"national construction authority|\bnca\s?\d\b|contractor registration certificate|certificate of registration as a contractor",
+                         r"\bnca\b.{0,60}registration|registration certificate.{0,60}(national construction|\bnca\b)|registered with the national construction|\bnca\s*(category\s*)?\d", 12),
+    "nca_practising": ("NCA practising licence", r"practi[cs]ing licen[cs]e|annual practi[cs]ing", r"practi[cs]ing licen[cs]e", 12),
     "business_permit": ("Single business permit / trade licence", r"single business permit|unified business permit|trade licen[cs]e|business permit",
                         r"business permit|trade licen[cs]e|single business", "calendar_year"),
     "agpo": ("AGPO certificate", r"\bagpo\b|access to government procurement opportunities",
@@ -52,12 +53,21 @@ TYPES = {
     "equipment_ownership": ("Equipment logbook / hire agreement", r"log ?book|motor vehicle (registration|record)|hire agreement|lease agreement|equipment register",
                             r"log ?books?|equipment|machinery|plant|hire agreement|lease", None),
     "site_visit_certificate": ("Site visit certificate", r"site visit|pre-?bid (meeting|visit)", r"site visit", None),
+    "award_letter": ("Letter of award / contract", r"letter of award|notification of award|award of (the )?contract|contract agreement",
+                     r"letter of award|award(/| or )contract|contract agreement", None),
+    "bank_facility": ("Bank facility / line of credit letter", r"line of credit|overdraft facility|credit facility|letter of credit|bank guarantee facility",
+                      r"line of credit|lines of credit|overdraft|credit facilit|financial resources", None),
+    "jv_agreement": ("Joint venture agreement / letter of intent", r"joint venture agreement|letter of intent.{0,40}joint venture",
+                     r"joint venture agreement|letter of intent", None),
+    "id_document": ("National identity card / passport", r"republic of kenya.{0,40}identity card|national identity card|\bpassport\b",
+                    r"national identity card|identity card|\bid\b card", None),
 }
 NAME_HINTS = {  # how people name the files (checked on the file name only)
     "company_profile": r"\bprofile\b", "tax_compliance": r"\btcc\b|tax.?compliance", "cv": r"\bcv\b|resume|curriculum",
     "kra_pin": r"\bpin\b", "business_permit": r"\bpermit\b|\bsbp\b", "audited_accounts": r"audited|financials?|\bafs\b",
     "completion_certificate": r"completion|reference", "equipment_ownership": r"log ?book|hire", "cr12": r"\bcr\s?12\b",
-    "nca_registration": r"\bnca\b", "agpo": r"\bagpo\b", "power_of_attorney": r"\bpoa\b|power.?of.?attorney",
+    "nca_registration": r"\bnca\b(?!.*practi)", "nca_practising": r"practi[cs]ing", "agpo": r"\bagpo\b",
+    "award_letter": r"award|\bloa\b", "bank_facility": r"overdraft|line.?of.?credit|facility", "jv_agreement": r"\bjv\b|joint.?venture", "power_of_attorney": r"\bpoa\b|power.?of.?attorney",
     "certificate_of_incorporation": r"incorporation|\bcoi\b",
 }
 OTHER_WORKFLOW = [  # requirements met elsewhere in ONE STUDIO, not by a company document
@@ -129,7 +139,7 @@ def page_type(text: str) -> str | None:
     if re.search(TYPES["company_profile"][1], flat[:600], re.I):
         return None
     top = flat[:250]
-    hits = [k for k in SECTION_TYPES if re.search(TYPES[k][1], top, re.I)]
+    hits = _specific([k for k in SECTION_TYPES if re.search(TYPES[k][1], top, re.I)])
     if len(hits) == 2:
         return _prefer(hits, top)
     return hits[0] if len(hits) == 1 else None
@@ -183,6 +193,15 @@ def split_bundle(s, doc: Document) -> int:
 
 # ------------------------------------------------------------------ reading a document
 
+# When both read on the same page, the more specific document wins (a practising licence also says "National
+# Construction Authority"; a CR12 also mentions the certificate of incorporation).
+SPECIFIC_OVER = {"nca_practising": "nca_registration", "cr12": "certificate_of_incorporation", "award_letter": "completion_certificate"}
+
+
+def _specific(hits: list[str]) -> list[str]:
+    return [h for h in hits if not any(SPECIFIC_OVER.get(o) == h for o in hits)]
+
+
 def classify(filename: str, pages: list[str]) -> tuple[str | None, str]:
     """(type, why) from the file name and the first pages; None when nothing is clear."""
     head = " ".join((pages or [])[:3])[:20000]
@@ -196,7 +215,7 @@ def classify(filename: str, pages: list[str]) -> tuple[str | None, str]:
         sc += len(re.findall(rx, head, re.I)[:5]) if m_text else 0
         if key == "company_profile" and m_text and re.search(r"company profile|corporate profile", head, re.I):
             sc += 3  # a profile mentions every certificate the company holds; it is still a profile
-        if sc > score:
+        if sc > score or (sc and sc == score and SPECIFIC_OVER.get(key) == best):
             best, score = key, sc
             why = f"{'file name' if m_name else 'text'} reads “{(m_name or m_text).group(0)}”"
     return (best, why) if score else (None, "")

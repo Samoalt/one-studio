@@ -94,7 +94,7 @@ def is_fresh(o: PriceObservation, today: date | None = None) -> bool:
 
 
 def visible(s, org_id: int):
-    return s.query(PriceObservation).filter(or_(PriceObservation.scope == "shared", PriceObservation.org_id == org_id))
+    return s.query(PriceObservation).filter(or_(PriceObservation.scope.in_(SHARED_SCOPES), PriceObservation.org_id == org_id))
 
 
 def org_settings(s, org_id: int) -> dict:
@@ -478,10 +478,55 @@ def _rows(data: bytes, filename: str) -> list[dict]:
     raise ValueError("No header row with Description, Unit and Price (or Rate) found in the first 15 rows")
 
 
+# Three pricing domains, never mixed:
+#   private   a contractor's own price lists, quotes received and approved rates — that organisation only
+#   shared    public market observations the Market Agent collected from the web, each linked to its source page
+#   supplier  supplier-published catalogues, verified: shared only once someone with authority records that the
+#             supplier published them (or authorised their publication)
+# A catalogue a contractor uploads is private until it is published that way.
+SHARED_SCOPES = ("shared", "supplier")
+PUBLICATION_BASIS = {
+    "published_by_supplier": "The supplier publishes this catalogue publicly (website, printed price list)",
+    "supplier_authorised": "The supplier authorised its publication in writing",
+    "uploaded_by_supplier": "Uploaded by the supplier's own account",
+}
+
+
+def publish_catalogue(org_id: int, evidence_id: int, user: str | None, role: str | None, basis: str, note: str) -> int:
+    """Move a private catalogue into the verified supplier domain, with its publication authority on record.
+    Quotes and the contractor's own price lists can never be published."""
+    if role not in ("owner", "admin"):
+        raise ValueError("Only owners and admins can publish a catalogue")
+    if basis not in PUBLICATION_BASIS:
+        raise ValueError("Say on what authority the catalogue is published")
+    if len(note.strip()) < 10:
+        raise ValueError("Record the evidence of that authority (for example the supplier's web address or letter)")
+    with session_scope() as s:
+        ev = s.get(EvidenceRef, evidence_id)
+        if not ev or ev.org_id != org_id:
+            raise ValueError("Catalogue not found")
+        if ev.kind != "supplier_catalogue_private":
+            raise ValueError("Only a supplier catalogue can be published; quotes and your own price lists stay private")
+        auth_ref = EvidenceRef(org_id=org_id, kind="publication_authority", title=f"Publication of {ev.title}"[:500],
+                               supplier=ev.supplier, as_of=date.today().isoformat(), captured_by=user,
+                               excerpt=f"{PUBLICATION_BASIS[basis]}. {note.strip()}"[:2000])
+        s.add(auth_ref)
+        s.flush()
+        ev.kind = "supplier_catalogue"
+        ev.excerpt = ((ev.excerpt or "") + f"; published by {user} (authority record {auth_ref.id})")[:2000]
+        ev.org_id = None
+        n = 0
+        for o in s.query(PriceObservation).filter_by(evidence_id=ev.id, org_id=org_id, source="supplier_catalogue").all():
+            o.scope, o.org_id = "supplier", None
+            n += 1
+        return n
+
+
 def import_list(org_id: int, kind: str, data: bytes, filename: str, user: str | None, supplier: str = "",
                 basis: str = "supply", vat_default: str = "incl", region: str | None = None) -> int:
-    """kind: 'contractor_rate' (private: your price list, past rates, a quote) or 'supplier_catalogue' (shared: a
-    supplier's published prices, named as theirs)."""
+    """kind: 'contractor_rate' (your price list, past rates), 'supplier_quote' (a quote you received) or
+    'supplier_catalogue' (a supplier's prices, named as theirs). Every upload is private to the organisation; a
+    catalogue becomes shared only through publish_catalogue, with its publication authority recorded."""
     if kind not in ("contractor_rate", "supplier_quote", "supplier_catalogue"):
         raise ValueError("Unknown price list kind")
     if kind == "supplier_catalogue" and not supplier.strip():
@@ -490,7 +535,7 @@ def import_list(org_id: int, kind: str, data: bytes, filename: str, user: str | 
     if not rows:
         raise ValueError("No priced rows found")
     desc = describe([{"text": str(r["description"]) + (" " + str(r["spec"]) if r.get("spec") else ""), "unit": r.get("unit")} for r in rows])
-    shared = kind == "supplier_catalogue"
+    shared = False  # contractor uploads are private by default (publish_catalogue moves a catalogue to the supplier domain)
     digest = hashlib.sha256(data).hexdigest()
     folder = os.path.join(settings.storage_dir, "price-lists", "shared" if shared else str(org_id))
     os.makedirs(folder, exist_ok=True)
@@ -499,7 +544,7 @@ def import_list(org_id: int, kind: str, data: bytes, filename: str, user: str | 
         f.write(data)
     today = date.today().isoformat()
     with session_scope() as s:
-        ev = EvidenceRef(org_id=None if shared else org_id, kind="supplier_catalogue" if shared else "price_list",
+        ev = EvidenceRef(org_id=org_id, kind="supplier_catalogue_private" if kind == "supplier_catalogue" else "price_list",
                          title=filename[:500], supplier=(supplier or "")[:300] or None, as_of=today, path=path, sha256=digest, captured_by=user,
                          excerpt=f"{len(rows)} priced rows")
         s.add(ev)

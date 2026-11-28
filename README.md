@@ -175,6 +175,67 @@ cd services/qs-boq && pytest -q                                         # QS eng
 
 ---
 
+## 4c. What build 3b contains (1.4.0)
+
+Build 3b puts the Evidence Manager on the three masters and makes the Company Master a product.
+
+- **A. Permanent identity and the relationship contract** (`app/kgraph.py`):
+  - every fact gets an entity (company, person, project, equipment, certificate, financial year, organisation) using
+    the engine's own reconciliation rules (`canon_company`, `person_clusters`);
+  - ids never move;
+  - certificates are one entity per certificate number, so a renewed TCC is a new certificate and the same TCC found
+    in two files is one;
+  - relationships use a fixed vocabulary (`has_director`, `has_shareholder`, `employs`, `holds_qualification`,
+    `holds_certificate`, `participated_in`, `executed`, `owns_or_accesses`, `reports_period`) and record the facts
+    they rest on;
+  - a relationship that stops holding is marked superseded, never deleted;
+  - conflicts are shown with their **source authority**: a person's confirmation first, then the issuing document,
+    then a profile's narrative. The latest upload does not win by default.
+- **B. Evidence intelligence** (`app/evidence_intel.py`):
+  - **evidence units** are proposed from Company Master entities and their exact pages, never from container dates;
+  - every unit records **holding** (original pages, or only a claim), **certified** (Commissioner for Oaths or
+    notary stamp read), number, NCA category and dates;
+  - one click confirms a unit as an append-only revision;
+  - **duplicates** (the same pages, or the same number, in two files) are kept once, listing every source;
+  - **renewals** keep the earlier certificate as history;
+  - the **register** is read from the tender's own text (labelled rows MR1…, the scored technical parameters, the
+    itemised equipment) and merged with the Tender Master. Anything the Tender Master missed is added and named;
+  - **clauses** are read for their structure:
+    - AND / OR documents;
+    - certified copy;
+    - NCA categories;
+    - "issued within the last N months";
+    - JV-only requirements and sole-proprietorship-only documents;
+    - routing to Forms, AutoBonds, Pricing, Submission Studio or the Technical Agent;
+  - **criteria** use what you chose in Prepare: the Project Manager's CV and certificates, each chosen project's
+    completion certificate and letter of award, equipment items and quantities by size, and each financial year;
+  - statuses include verified, supported, claim only, needs certified copy, category mismatch, too old, expired,
+    expires before closing, partial, missing, not applicable (with its reason) and routed;
+  - decisions need a reason and go stale when the evidence changes;
+  - requests are made per missing piece and close only when the evidence satisfies the requirement;
+  - `resolve_ref` checks a reference before it is used;
+  - `/api/jobs/{id}/evidence-manifest` lists the exact original pages and their hashes, for Submission Studio.
+- **C. Company Master workspace** (company page):
+  - identity, certificates and licences, people, projects, equipment, financial history;
+  - each item with its facts, relationships and original documents;
+  - where the documents disagree, and what is missing.
+  - The evidence library (Vault) lists the units by entity.
+- **Document-agnostic onboarding:**
+  - a consolidated profile, separate documents, or both over time all converge on the same canonical knowledge;
+  - this is tested: company A uploads one file, company B the same documents one by one, and both produce identical
+    entities, relationships, facts, evidence units and Kajiado assessment, each with its own provenance;
+  - progressive uploads, duplicate files and certificate renewal are tested too.
+- **Three pricing domains:**
+  - **private:** your price lists, quotes and approved rates. A supplier catalogue you upload is private too.
+  - **shared:** web observations from the Market Agent, each linked to its page.
+  - **verified supplier catalogues:** shared only when an owner or admin publishes them with the publication
+    authority on record. Quotes and own price lists can never be published.
+- **Acceptance report:** `docker compose exec app python -m app.acceptance --job N`.
+  - It makes no model calls.
+  - It checks that facts, answers and responses are unchanged.
+  - It prints the register completeness against the tender text.
+  - It prints the evidence chain for every requirement.
+
 ## 4b. What build 3 contains (1.3.0)
 
 - **Company Vault** (company page → Vault):

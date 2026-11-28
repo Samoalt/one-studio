@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from app import auth, pricelib, qs
 from app.db import session_scope
 from app.main import app
-from app.models import MarketSearch, Organisation, PriceObservation, QsRun, RateBook
+from app.models import EvidenceRef, MarketSearch, Organisation, PriceObservation, QsRun, RateBook
 from app.worker import run_pending
 from tests.test_pipeline import client
 from tests.test_qs import _job
@@ -62,13 +62,30 @@ def test_price_library_end_to_end(qs_engine):
         own = s.query(PriceObservation).filter_by(source="contractor_rate").one()
         assert own.scope == "private" and own.org_id == org_a and own.price == pytest.approx(862 * 1.16, abs=0.01)
         cat = s.query(PriceObservation).filter_by(source="supplier_catalogue").one()
-        assert cat.scope == "shared" and cat.org_id is None and cat.supplier == "Muthokinju"
+        assert cat.scope == "private" and cat.org_id == org_a and cat.supplier == "Muthokinju"  # private until published
         found = pricelib.find_for_lines(s, org_a, [l1, l2, l3], None)
+        cat_ev = cat.evidence_id
     assert found[l1["item_id"]][0][1].supplier == "Muthokinju"
     assert found[l2["item_id"]][0][1].source == "contractor_rate"
-
-    # another organisation sees the shared catalogue, never our private list
     b, org_b = _org_b()
+    with session_scope() as s:
+        assert l1["item_id"] not in pricelib.find_for_lines(s, org_b, [l1], None)  # not yet shared
+    # publication needs its authority on record; a price list or a quote can never be published
+    r = client.post("/price-library/publish", data={"evidence_id": cat_ev, "basis": "published_by_supplier", "note": ""}, follow_redirects=False)
+    assert "err=" in r.headers["location"]
+    with session_scope() as s:
+        own_ev = s.query(PriceObservation).filter_by(source="contractor_rate").one().evidence_id
+    r = client.post("/price-library/publish", data={"evidence_id": own_ev, "basis": "published_by_supplier", "note": "https://example.com"},
+                    follow_redirects=False)
+    assert "stay+private" in r.headers["location"] or "stay%20private" in r.headers["location"]
+    client.post("/price-library/publish", data={"evidence_id": cat_ev, "basis": "published_by_supplier",
+                                                "note": "Price list on https://muthokinju.example/prices"})
+    with session_scope() as s:
+        cat = s.query(PriceObservation).filter_by(source="supplier_catalogue").one()
+        assert cat.scope == "supplier" and cat.org_id is None
+        assert s.query(EvidenceRef).filter_by(kind="publication_authority").count() == 1
+
+    # another organisation sees the verified catalogue, never our private list
     with session_scope() as s:
         found_b = pricelib.find_for_lines(s, org_b, [l1, l2], None)
     assert l1["item_id"] in found_b and l2["item_id"] not in found_b

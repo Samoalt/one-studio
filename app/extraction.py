@@ -82,8 +82,9 @@ def _mock_company(user: str) -> dict:
                     k, v = kv.split("=", 1)
                     facts.append(dict(entity_type="person", entity_name=name, attribute=k.strip(), value=v.strip(),
                                       value_type="text", unit=None, document_id=doc, page=page, excerpt=line[:120], effective_date=None))
-        elif line.upper().startswith(("PROJECT:", "EQUIPMENT:", "FINANCIAL:")):
-            etype = {"PROJECT": "project", "EQUIPMENT": "equipment", "FINANCIAL": "financial_period"}[line.split(":")[0].upper()]
+        elif line.upper().startswith(("PROJECT:", "EQUIPMENT:", "FINANCIAL:", "CERTIFICATE:")):
+            etype = {"PROJECT": "project", "EQUIPMENT": "equipment", "FINANCIAL": "financial_period",
+                     "CERTIFICATE": "certificate"}[line.split(":")[0].upper()]
             parts = [p.strip() for p in line.split(":", 1)[1].split("|")]
             for kv in parts[1:]:
                 if "=" in kv:

@@ -2,7 +2,7 @@
 {% block body %}
 <h1>Price library</h1>
 <p class="muted">Every price ONE STUDIO knows, with its source and date. Your own prices stay private to your organisation;
-public web prices and supplier catalogues are shared and feed the <a href="/price-index">Construction Price Index</a>.</p>
+public web prices (each linked to its source page) and verified supplier catalogues are shared and feed the <a href="/price-index">Construction Price Index</a>.</p>
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
 {% set labels = {'web':'Web prices (Market Agent)','supplier_catalogue':'Supplier catalogues','supplier_quote':'Supplier quotes','contractor_rate':'Your price lists','approved_tender_rate':'Your QS-approved rates'} %}
@@ -12,7 +12,7 @@ public web prices and supplier catalogues are shared and feed the <a href="/pric
 </div>
 <div class="card"><h2 style="margin-top:0">Add prices</h2>
 <form method="post" action="/price-library/import" enctype="multipart/form-data" class="grid">
-<label>What is it?<select name="kind"><option value="contractor_rate">Our price list / past rates (private)</option><option value="supplier_quote">A supplier quote we received (private)</option><option value="supplier_catalogue">A supplier's published catalogue (shared, named as theirs)</option></select></label>
+<label>What is it?<select name="kind"><option value="contractor_rate">Our price list / past rates (private)</option><option value="supplier_quote">A supplier quote we received (private)</option><option value="supplier_catalogue">A supplier's catalogue (private until published, named as theirs)</option></select></label>
 <label>Supplier<input type="text" name="supplier" placeholder="e.g. Muthokinju Paints"></label>
 <label>The prices are<select name="basis"><option value="supply">supply only</option><option value="supply_and_fix">supply and fix</option><option value="rate">complete bill rates</option></select></label>
 <label>VAT (if no VAT column)<select name="vat"><option value="incl">included</option><option value="excl">excluded (16% is added)</option></select></label>
@@ -25,5 +25,9 @@ public web prices and supplier catalogues are shared and feed the <a href="/pric
 {% if me.role in ('owner','admin') %}<button>Save</button>{% endif %}</form>
 <p class="small muted">Added to a supply-only price to make it a bill rate: fixing labour, accessories, transport and margin. Applies from the next pricing run.</p></div>
 {% if lists %}<div class="card"><h2 style="margin-top:0">Lists added</h2><table><tr><th>File</th><th>Kind</th><th>Supplier</th><th>Rows</th><th>Added</th><th>By</th></tr>
-{% for e in lists %}<tr><td>{{e.title}}</td><td class="small">{{ 'shared catalogue' if e.org_id is none else 'private list' }}</td><td>{{e.supplier or '—'}}</td><td class="small">{{e.excerpt}}</td><td class="small">{{ e.captured_at|local('%d %b %Y') }}</td><td class="small">{{e.captured_by}}</td></tr>{% endfor %}</table></div>{% endif %}
+{% for e in lists %}<tr><td>{{e.title}}</td><td class="small">{% if e.kind == 'supplier_catalogue' %}verified supplier catalogue (shared){% elif e.kind == 'supplier_catalogue_private' %}supplier catalogue — private
+  {% if me.role in ('owner','admin') %}<details><summary class="muted">publish</summary><form method="post" action="/price-library/publish">
+  <input type="hidden" name="evidence_id" value="{{e.id}}"><select name="basis">{% for k, v in basis.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select>
+  <input type="text" name="note" placeholder="evidence of authority (web address, letter)" required><button class="secondary">Publish</button></form></details>{% endif %}
+  {% else %}private list{% endif %}</td><td>{{e.supplier or '—'}}</td><td class="small">{{e.excerpt}}</td><td class="small">{{ e.captured_at|local('%d %b %Y') }}</td><td class="small">{{e.captured_by}}</td></tr>{% endfor %}</table></div>{% endif %}
 {% endblock %}

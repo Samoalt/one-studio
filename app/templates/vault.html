@@ -1,31 +1,50 @@
 {% extends "base.html" %}{% block title %}Vault · {{c.name}}{% endblock %}
 {% block body %}
-<p class="small"><a href="/companies/{{c.id}}">← {{c.name}}</a></p>
-<h1>Company Vault · {{c.name}}</h1>
-<p class="muted">Certificates inside a bundled file (for example a company profile carrying its certificates) are found page by page and listed under it. Every company document: what it is, its number, when it was issued and when it expires, and how many Company Master facts it proves.
-ONE STUDIO reads the type and dates from the document itself (<i>auto</i>); confirm or correct them once (<i>confirmed</i>) and every tender uses them.</p>
+<p class="small"><a href="/companies/{{c.id}}">← Company Master · {{c.name}}</a></p>
+<h1>Evidence library · {{c.name}}</h1>
+<p class="muted">The original pages that prove what the Company Master knows. Each item belongs to one entity: the company, a certificate, a person, a project, an asset or a financial year.
+It doesn't matter how the documents arrived (a company profile, separate certificates, or both over time): every item has the same shape.
+<b>Original</b> = the document's own page is on file. <b>Claim</b> = the Company Master knows of it (for example a certificate number in a profile), but the document itself is not on file.
+<b>Certified</b> = a Commissioner for Oaths or notary stamp was read on the pages.</p>
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
+{% if err %}<div class="err">{{err}}</div>{% endif %}
 {% if busy %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Reading newly uploaded documents… this page refreshes itself.</div>{% endif %}
 <div class="card"><form method="post" action="/companies/{{c.id}}/documents" enctype="multipart/form-data" class="row">
-<input type="hidden" name="next" value="/companies/{{c.id}}/vault"><input type="file" name="files" multiple accept=".pdf,.docx,.txt"><button>Upload documents</button>
-<span class="small muted">Certificates, licences, CR12, tax compliance, NCA, AGPO, audited accounts, CVs, logbooks, completion certificates.</span></form></div>
-<div class="card"><table><tr><th>Document</th><th>Type</th><th>Number</th><th>Issued</th><th>Expires</th><th>Status</th><th style="text-align:right">Facts</th><th></th></tr>
-{% for r in rows %}{% set d = r.d %}<tr>
-<td style="max-width:300px{% if r.section %};padding-left:26px{% endif %}">{% if r.section %}<span class="muted">↳ </span>{% endif %}{{ d.filename }}{% if d.vault_note %}<details class="small"><summary class="muted">how it was read</summary>{{ d.vault_note }}</details>{% endif %}</td>
-<td><select name="doc_type" form="v{{d.id}}"><option value="">— unknown —</option>{% for k, t in types.items() %}<option value="{{k}}" {{ 'selected' if d.doc_type == k }}>{{ t[0] }}</option>{% endfor %}</select></td>
-<td><input type="text" name="doc_ref" form="v{{d.id}}" value="{{ d.doc_ref or '' }}" style="width:130px"></td>
-<td><input type="date" name="issued_on" form="v{{d.id}}" value="{{ d.issued_on or '' }}"></td>
-<td><input type="date" name="expires_on" form="v{{d.id}}" value="{{ d.expires_on or '' }}"></td>
-<td>{% set st = r.state[0] %}<span class="{{ {'valid':'q-ok','permanent':'q-ok','expiring':'q-review','expired':'q-missing','check':'q-review'}[st] }}">{{ st }}</span>
-  <div class="small muted">{{ r.state[1] }}</div><div class="small muted">{{ d.type_method or '' }}{% if d.confirmed_by %} · {{d.confirmed_by}}{% endif %}</div></td>
-<td style="text-align:right">{{ r.proves }}</td>
-<td><form id="v{{d.id}}" method="post" action="/documents/{{d.id}}/vault"><button class="secondary">Confirm</button></form>
-{% if r.section %}<form method="post" action="/documents/{{d.id}}/remove-section" style="margin-top:4px"><button class="link small">remove</button></form>{% endif %}</td></tr>
-{% if not r.section and r.pages >= 3 %}<tr><td colspan="8" class="small" style="padding-left:26px;background:var(--surface-muted)">
-<form method="post" action="/documents/{{d.id}}/sections" class="row" style="gap:6px">This file has {{ r.pages }} pages. A certificate inside it that is not listed:
-<select name="doc_type">{% for k, t in types.items() if k != 'company_profile' %}<option value="{{k}}">{{ t[0] }}</option>{% endfor %}</select>
-page <input type="number" name="first" min="1" max="{{r.pages}}" style="width:70px" required> to <input type="number" name="last" min="1" max="{{r.pages}}" style="width:70px">
-<button class="secondary">Add</button></form></td></tr>{% endif %}
-{% else %}<tr><td colspan="8" class="muted">No documents yet.</td></tr>{% endfor %}</table>
-<p class="small muted">Leave Expires empty for documents that expire a fixed time after issue (tax compliance 12 months, NCA 12 months, AGPO 24 months, business permit to 31 December): it is worked out from the issue date.</p></div>
+<input type="hidden" name="next" value="/companies/{{c.id}}/vault"><input type="file" name="files" multiple accept=".pdf,.docx,.txt,.jpg,.png"><button>Upload documents</button>
+<span class="small muted">Whatever you have, in any order: a company profile, single certificates, CVs, accounts, logbooks, contracts. Only new files are read.</span></form></div>
+
+{% for e, us in grouped %}
+<div class="card"><h2 style="margin-top:0">{{ e.name }} <span class="small muted">{{ e.kind.replace('_',' ') }}</span></h2>
+<table><tr><th>Document</th><th>Source pages</th><th>Holding</th><th>Number · category</th><th>Issued</th><th>Expires</th><th>Status</th><th></th></tr>
+{% for u in us %}{% set fid = 'u' ~ loop.index ~ '-' ~ e.id %}
+<tr{% if u.duplicate_of or u.historical %} style="opacity:.6"{% endif %}>
+<td>{{ types.get(u.doc_type, (u.doc_type,))[0] }}<div class="small muted">{{ u.why }}</div>
+  {% if u.basis == 'page_reader' %}<div class="small muted">found by reading the page (no Company Master fact)</div>{% endif %}</td>
+<td class="small">{% if u.document_id %}<a href="/documents/{{u.document_id}}/source{% if u.page_from %}#page={{u.page_from}}{% endif %}" target="_blank">{{ files.get(u.document_id, '?') }}</a>{% if u.page_from %} · p{{u.page_from}}{% if u.page_to and u.page_to != u.page_from %}–{{u.page_to}}{% endif %}{% endif %}{% else %}—{% endif %}
+  {% for o in u.sources %}<div class="muted">also in {{ files.get(o.document_id,'?') }} p{{o.page_from}}</div>{% endfor %}</td>
+<td>{% if u.holding == 'original' %}<span class="q-ok">original</span>{% else %}<span class="q-review">claim only</span>{% endif %}
+  <div class="small">{% if u.certified %}certified{% elif u.certified == false and u.holding == 'original' %}<span class="muted">not certified</span>{% endif %}</div></td>
+<td><input type="text" name="reference" form="{{fid}}" value="{{ u.reference or '' }}" style="width:120px"><br>
+    <input type="text" name="category" form="{{fid}}" value="{{ u.category or '' }}" placeholder="e.g. NCA 2" style="width:120px;margin-top:3px"></td>
+<td><input type="date" name="issued_on" form="{{fid}}" value="{{ u.issued_on or '' }}"></td>
+<td><input type="date" name="expires_on" form="{{fid}}" value="{{ u.expires_on or '' }}"></td>
+<td class="small">{% if u.historical %}<span class="muted">historical: replaced by a renewal</span>
+  {% elif u.duplicate_of %}<span class="muted">same document as another item</span>
+  {% elif u.confirmed %}<span class="q-ok">confirmed</span><div class="muted">{{ u.reviewed_by or '' }} · rev {{ u.revision }}</div>
+  {% else %}<span class="q-review">proposed</span>{% endif %}</td>
+<td><form id="{{fid}}" method="post" action="/companies/{{c.id}}/evidence/confirm"><input type="hidden" name="unit_key" value="{{u.unit_key}}">
+  {% if u.holding == 'original' %}<select name="certified" class="small"><option value="">certified?</option><option value="yes" {{ 'selected' if u.certified }}>certified</option><option value="no" {{ 'selected' if u.certified == false }}>not certified</option></select>{% endif %}
+  <button class="secondary">{{ 'Update' if u.confirmed else 'Confirm' }}</button></form>
+  {% if u.confirmed %}<details class="small"><summary class="muted">withdraw</summary><form method="post" action="/companies/{{c.id}}/evidence/withdraw">
+  <input type="hidden" name="unit_key" value="{{u.unit_key}}"><input type="text" name="note" placeholder="reason" required><button class="link">withdraw</button></form></details>{% endif %}</td></tr>
+{% endfor %}</table></div>
+{% else %}<div class="card muted">No documents yet: upload them above.</div>{% endfor %}
+
+<div class="card"><h2 style="margin-top:0">Source files</h2>
+<table><tr><th>File</th><th>Pages</th><th>Status</th><th style="text-align:right">Facts</th></tr>
+{% for d in docs %}<tr><td><a href="/documents/{{d.id}}/source" target="_blank">{{ d.filename }}</a></td><td class="small">{{ d.page_count or '' }}</td>
+<td><span class="status s-{{ 'completed' if d.status=='facts_extracted' else d.status }}">{{ d.status.replace('_',' ') }}</span></td><td style="text-align:right">{{ nfacts.get(d.id, 0) }}</td></tr>{% endfor %}</table></div>
+
+{% if history %}<div class="card"><h2 style="margin-top:0">History</h2><p class="small muted">Every confirmation is a new revision; nothing is overwritten. A tender assessment made earlier still points at the revision it used.</p>
+<table>{% for h in history %}<tr class="small"><td>{{ h.created_at|local }}</td><td>{{ ents[h.entity_id].name if h.entity_id in ents else '' }}</td><td>{{ types.get(h.doc_type,(h.doc_type,))[0] }}</td><td>rev {{h.revision}}</td><td>{{ h.status }}</td><td>{{ h.reviewed_by or '' }}</td><td class="muted">{{ h.note or '' }}</td></tr>{% endfor %}</table></div>{% endif %}
 {% endblock %}

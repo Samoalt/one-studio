@@ -26,7 +26,7 @@ def _handlers():
     from . import extraction, preparation, qs
 
     return {
-        "ingest_company": lambda t, p: extraction.ingest_company(t.payload["company_id"], t.id, p),
+        "ingest_company": lambda t, p: _ingest_company(t, p),
         "ingest_tender": lambda t, p: extraction.ingest_tender(t.payload["tender_id"], t.id, p),
         "prepare_initial": lambda t, p: preparation.prepare_initial(t.job_id, t.id, p),
         "prepare_rerun": lambda t, p: preparation.prepare_rerun(t.job_id, t.id, p),
@@ -34,6 +34,15 @@ def _handlers():
         "prepare_followup": lambda t, p: preparation.prepare_followup(t.job_id, t.id, p, (t.payload or {}).get("keys")),
         "qs_price": lambda t, p: qs.price_task(t, p),
     }
+
+
+def _ingest_company(t, p):
+    """The engine reads the new documents; then the knowledge graph gives new facts their entities and refreshes the
+    relationships (progressive onboarding: any documents, any order)."""
+    from . import extraction, kgraph
+    out = extraction.ingest_company(t.payload["company_id"], t.id, p)
+    kgraph.derive_relationships(t.payload["company_id"])
+    return out
 
 
 def claim_next() -> Task | None:

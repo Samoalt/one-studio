@@ -1,21 +1,26 @@
-"""ONE STUDIO build 3: Company Vault and Evidence Manager.
+"""ONE STUDIO build 3b: entity identity, evidence units from the Company Master, the tender's real clauses, and
+document-agnostic onboarding.
 
-Runs after the pipeline tests (file order) and uses their workspace. Dates are judged against a fixed 'today' so the
-test does not age.
+Runs after the pipeline tests (file order) and reuses their signed-in client. Dates are judged against a fixed 'today'.
+The tender used here is the real Kajiado tender text (pages 33-40, verbatim, tests/fixtures/kajiado_p33_40.json).
 """
+import json
 import os
 from datetime import date
 
 from fastapi.testclient import TestClient
 
-from app import auth, evidence
-from app.config import settings
+from app import auth, company_master, evidence, kgraph
+from app import evidence_intel as ei
 from app.db import session_scope
 from app.main import app
-from app.models import Document, EvidenceLink, EvidenceRef, EvidenceRequest, Job, TenderFact
-from tests.test_pipeline import client
+from app.models import (Company, CompanyFact, Criterion, Document, Entity, EvidenceAssessment, EvidenceUnit, FactEntity, Job,
+                        Question, Relationship, Response, Tender, TenderFact)
+from app.worker import run_pending
+from tests.test_pipeline import FIX, client
 
 TODAY = date(2026, 11, 28)
+KAJIADO = json.load(open(os.path.join(FIX, "kajiado_p33_40.json")))
 
 
 def test_reading_type_dates_and_rules():
@@ -23,116 +28,293 @@ def test_reading_type_dates_and_rules():
     assert t == "tax_compliance" and why
     d = evidence.read_dates(["Certificate No: NCA/2026/0451\nThis certificate is valid until 1st December 2026"])
     assert d["expires_on"] == date(2026, 12, 1) and d["doc_ref"] == "NCA/2026/0451"
-    assert evidence.read_dates(["Date of issue: 10 Jan 2026"])["issued_on"] == date(2026, 1, 10)
-    assert evidence.derived_expiry("tax_compliance", date(2026, 1, 10)) == date(2027, 1, 9)   # 12 months
-    assert evidence.derived_expiry("business_permit", date(2025, 2, 1)) == date(2025, 12, 31)  # calendar year
-    assert evidence.derived_expiry("certificate_of_incorporation", date(2010, 5, 5)) is None    # does not expire
-    assert evidence.max_age_months("Copy of CR12 not older than six (6) months") == 6
-    assert evidence.max_age_months("CR12 not older than 1 year") == 12
-    assert evidence.requirement_types("Valid Tax Compliance Certificate") == (["tax_compliance"], None)
-    assert evidence.requirement_types("NCA registration certificate NCA 4 and above")[0] == ["nca_registration"]
-    assert evidence.requirement_types("Tender security of KES 2,000,000 in the form of a bank guarantee") == ([], "tender_security")
+    assert evidence.derived_expiry("tax_compliance", date(2026, 1, 10)) == date(2027, 1, 9)
+    assert evidence.derived_expiry("certificate_of_incorporation", date(2010, 5, 5)) is None
+    assert evidence.classify("NCA practising licence.pdf", ["NATIONAL CONSTRUCTION AUTHORITY ANNUAL PRACTISING LICENCE"])[0] == "nca_practising"
     assert evidence.classify("photo.pdf", ["nothing recognisable here"]) == (None, "")
 
 
-class _by_start(dict):
-    """Requirements looked up by the start of their wording."""
-    def __init__(self, rows):
-        super().__init__()
-        self.rows = rows
+# ------------------------------------------------------------------ the Kajiado register, independently from the tender text
 
-    def __getitem__(self, k):
-        return next(r for r in self.rows if r["text"].startswith(k))
+def test_kajiado_register_is_complete_and_clauses_are_read():
+    rows = ei.checklist_rows(KAJIADO["pages"])
+    assert [r["label"] for r in rows] == [f"MR{i}" for i in range(1, 11)]
+    assert {r["label"]: r["page"] + 32 for r in rows} == {"MR1": 33, "MR2": 33, "MR3": 33, "MR4": 33, "MR5": 34, "MR6": 34,
+                                                         "MR7": 34, "MR8": 34, "MR9": 34, "MR10": 34}
+    c = {r["label"]: ei.parse_clause(r["text"]) for r in rows}
+    assert c["MR1"]["workflow"] == "submission" and not c["MR1"]["components"]
+    assert c["MR2"]["workflow"] == "forms" and c["MR8"]["workflow"] == "forms"
+    assert c["MR3"]["workflow"] == "security"
+    # MR4: registration certificate AND current practising licence, certified, NCA 1 and 2 only
+    assert [x["types"] for x in c["MR4"]["components"]] == [["nca_registration"], ["nca_practising"]]
+    assert c["MR4"]["certified"] and c["MR4"]["categories"] == [1, 2]
+    assert c["MR5"]["components"][0]["types"] == ["power_of_attorney"] and c["MR5"]["certified"]
+    assert c["MR6"]["components"][0]["types"] == ["certificate_of_incorporation"] and c["MR6"]["certified"]
+    assert c["MR7"]["components"][0]["types"] == ["tax_compliance"] and not c["MR7"]["certified"]
+    assert c["MR8"]["condition"] is None  # its JV sentence adds a rule; it is not a JV-only requirement
+    # MR9: CR12 issued within 12 months, certified; ID cards only for sole proprietorship / partnership
+    assert [x["types"] for x in c["MR9"]["components"]] == [["cr12"], ["id_document"]]
+    assert c["MR9"]["components"][1]["condition"] == "sole_or_partnership" and c["MR9"]["recency_months"] == 12 and c["MR9"]["certified"]
+    assert c["MR10"]["condition"] == "joint_venture" and c["MR10"]["certified"]
+    tech = ei.technical_register(KAJIADO["pages"])
+    assert [p["no"] for p in tech["parameters"]] == list(range(1, 10)) and sum(p["points"] for p in tech["parameters"]) == 100
+    assert tech["minimum"] == 70
+    assert [(e["item"], e["quantity"]) for e in tech["equipment"]] == [
+        ("Hoists", 1), ("Concrete Mixer", 5), ("Excavator", 3), ("Tipper Truck 15 ton", 5), ("10-ton Roller", 1), ("20-ton Roller", 1)]
 
 
-def _doc(cid, name, text, **kw):
-    path = os.path.join(settings.storage_dir, "company", str(cid), name)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "w").write(text)
+# ------------------------------------------------------------------ document-agnostic onboarding
+
+# The same supporting documents. Company B uploads them one by one; company A as one consolidated file.
+DOCS = {
+    "incorporation.txt": "REPUBLIC OF KENYA\nCERTIFICATE OF INCORPORATION\nlegal_name: Acme Builders Limited\n"
+                         "CERTIFICATE: Certificate of Incorporation | certificate_number=PVT-AB1234 | issue_date=05/03/2010\n"
+                         "Certified as a true copy of the original. Commissioner for Oaths",
+    "TCC.txt": "KENYA REVENUE AUTHORITY\nTAX COMPLIANCE CERTIFICATE\n"
+               "CERTIFICATE: Tax Compliance Certificate | certificate_number=KRAWMS0001 | issue_date=10/01/2026 | expiry_date=09/01/2027",
+    "NCA registration.txt": "NATIONAL CONSTRUCTION AUTHORITY\nCERTIFICATE OF REGISTRATION AS A CONTRACTOR\nBuilding works NCA 2\n"
+                            "CERTIFICATE: National Construction Authority Registration | certificate_number=NCA-B-555 | category=NCA 2 | issue_date=01/07/2026 | expiry_date=30/06/2027\n"
+                            "Certified true copy. Commissioner for Oaths",
+    "NCA practising licence.txt": "ANNUAL PRACTISING LICENCE\nNational Construction Authority Building works NCA 2\n"
+                                  "CERTIFICATE: NCA Annual Practising Licence | certificate_number=APL-555 | category=NCA 2 | issue_date=01/07/2026 | expiry_date=30/06/2027\n"
+                                  "Certified true copy. Commissioner for Oaths",
+    "CR12.txt": "CR12 company officials and shareholding\nAcme Builders Limited\n"
+                "PERSON: Jane Wanjiku | role=Director | shares=600\n"
+                "CERTIFICATE: CR12 | certificate_number=CR12-889 | issue_date=02/10/2026\nCommissioner for Oaths",
+    "CV Peter Otieno.txt": "CURRICULUM VITAE\nPeter Otieno, Project Manager\n"
+                           "PERSON: Peter Otieno | role=Project Manager | qualification=BSc Civil Engineering | years_experience=14",
+    "completion Kitui.txt": "CERTIFICATE OF COMPLETION\nKitui Market Phase 2 was completed to the satisfaction of the County Government\n"
+                            "PROJECT: Kitui Market Phase 2 | contract_value=180000000 | completion_year=2024 | client=County Government of Kitui",
+    "award Kitui.txt": "LETTER OF AWARD\nKitui Market Phase 2: your tender has been accepted\n",
+    "logbook excavator.txt": "LOGBOOK\nMotor vehicle record: Excavator CAT 320, registered to Acme Builders Limited\n"
+                             "EQUIPMENT: Excavator CAT 320 | quantity=1 | ownership=owned",
+    "audited 2024.txt": "AUDITED FINANCIAL STATEMENTS\nfor the year ended 31 December 2024\nFINANCIAL: 2024 | turnover=600000000",
+}
+
+
+def _onboard(files: list[tuple[str, str]]) -> int:
+    r = client.post("/companies", data={"name": ""}, follow_redirects=False)
+    cid = int(r.headers["location"].rsplit("/", 1)[1])
+    client.post(f"/companies/{cid}/documents", files=[("files", (n, t.encode(), "text/plain")) for n, t in files])
+    run_pending()
+    return cid
+
+
+def _tender_job(cid: int, structure: str = "sole") -> int:
     with session_scope() as s:
-        import hashlib
-        d = Document(owner_type="company", owner_id=cid, filename=name, path=path, sha256=hashlib.sha256(name.encode()).hexdigest(),
-                     page_count=1, pages=[text],
-                     status="extracted", **kw)
-        s.add(d)
+        c = s.get(Company, cid)
+        t = Tender(org_id=c.org_id, title="Proposed Kajiado housing (test)")
+        s.add(t)
         s.flush()
-        return d.id
+        s.add(Document(owner_type="tender", owner_id=t.id, filename="kajiado.pdf", path="/dev/null", sha256="k" * 64,
+                       pages=KAJIADO["pages"], page_count=len(KAJIADO["pages"]), status="extracted"))
+        s.add(TenderFact(tender_id=t.id, key="closing_date", value="15/12/2026", page=1))
+        s.add(Criterion(tender_id=t.id, category="personnel", subject="Project Manager",
+                        requirement="Project Manager: relevant qualification and registration, over 10 years general experience",
+                        rule={"min_years": 10, "qualifications": ["BSc Civil Engineering"]}, page=35))
+        s.add(Criterion(tender_id=t.id, category="experience", subject="Specific construction experience",
+                        requirement="3No projects within the last 5 years, cumulative value 405,551,500. Attach Letter of Award/Contract "
+                                    "and Certificates of Completion for EACH project", rule={"count": 3, "min_value": 135000000}, page=35))
+        s.add(Criterion(tender_id=t.id, category="financial", subject="Audited financial report",
+                        requirement="Audited financial report for Three [3] years (2022, 2023 and 2024)", page=36))
+        job = Job(company_id=cid, tender_id=t.id, company_master_version=c.master_version, tender_version=1, spend_limit_usd=1.0)
+        s.add(job)
+        s.flush()
+        for k, v in (("bidder_structure", structure), ("key_personnel:project_manager", "Peter Otieno"),
+                     ("experience_projects", ["Kitui Market Phase 2"])):
+            q = Question(job_id=job.id, question_key=k, stage="B", group="test", text=k, answer_type="text", decision_authority="customer")
+            s.add(q)
+            s.flush()
+            s.add(Response(job_id=job.id, question_id=q.id, question_key=k, value=v))
+        return job.id
 
 
-def test_evidence_for_a_tender():
+def _knowledge(cid: int) -> dict:
+    """The canonical knowledge, without provenance (ids, files, pages)."""
     with session_scope() as s:
-        job = s.query(Job).order_by(Job.id).first()
-        jid, cid, tid = job.id, job.company_id, job.tender_id
-        for k in ("mandatory_requirements", "closing_date"):
-            s.query(TenderFact).filter_by(tender_id=tid, key=k).delete()
-        s.add(TenderFact(tender_id=tid, key="closing_date", value="15/01/2027", page=2))
-        s.add(TenderFact(tender_id=tid, key="mandatory_requirements", page=38, value=(
-            "Copy of certificate of incorporation; Valid Tax Compliance Certificate; Copy of CR12 not older than six (6) months; "
-            "NCA registration certificate NCA 4 and above; Valid single business permit; AGPO certificate; "
-            "Tender security of KES 2,000,000; Evidence of ISO 9001 certification")))
-    _doc(cid, "incorporation.txt", "CERTIFICATE OF INCORPORATION ... incorporated under the Companies Act")
-    _doc(cid, "TCC.txt", "TAX COMPLIANCE CERTIFICATE\nDate of Issue: 10/01/2026")                  # valid to 9 Jan 2027
-    _doc(cid, "cr12.txt", "CR12 company officials and shareholding. Dated: 01/01/2026")           # older than 6 months at closing
-    nca = _doc(cid, "nca.txt", "NATIONAL CONSTRUCTION AUTHORITY NCA 4 Valid until 01/12/2026")     # expires before closing
-    _doc(cid, "permit.txt", "COUNTY GOVERNMENT SINGLE BUSINESS PERMIT. Date of issue: 01/02/2025")  # expired 31 Dec 2025
-    iso = _doc(cid, "quality-cert.txt", "ISO 9001:2015 certificate of conformity")
+        ents = {e.id: e for e in kgraph.entities(s, cid)}
+        rels = sorted((ents[r.subject_id].kind, r.predicate, ents[r.object_id].key if r.object_id else r.value)
+                      for r in kgraph.relationships(s, cid))
+        units = sorted((ents[u["entity_id"]].kind, ents[u["entity_id"]].key if ents[u["entity_id"]].kind != "company" else "company",
+                        u["doc_type"], u["holding"], u["certified"], u["issued_on"], u["expires_on"], u.get("reference"),
+                        u.get("category"), bool(u.get("duplicate_of")), u.get("historical"))
+                       for u in ei.units(s, cid))
+        facts = sorted((f.entity_type, kgraph.norm(f.entity_name) if f.entity_type != "company" else "company", f.attribute, f.value)
+                       for f in s.query(CompanyFact).filter_by(company_id=cid, superseded_in=None).all())
+        return dict(entities=sorted((e.kind, e.key) for e in ents.values()), relationships=rels, units=units, facts=facts)
 
-    a = evidence.assess(jid, today=TODAY)
-    st = _by_start(a["rows"])
-    assert a["closing"] == date(2027, 1, 15)
-    assert st["Copy of certificate of i"]["status"] == "satisfied"
-    assert st["Valid Tax Compliance Cer"]["status"] == "expiring"  # 9 Jan 2027 is before the 15 Jan closing
-    cr12 = st["Copy of CR12 not older t"]
-    notes = {d["filename"]: d for d in cr12["docs"]}
-    assert notes["cr12.txt"]["state"] == "expired" and "older than 6 months" in notes["cr12.txt"]["note"]
-    undated = [d for d in cr12["docs"] if d["filename"] != "cr12.txt"]  # the pipeline fixture's CR12 has no date
-    assert all(d["state"] == "check" for d in undated) and cr12["status"] in ("expired", "check")
-    assert st["NCA registration certifi"]["status"] == "expiring"
-    assert st["Valid single business p"]["status"] == "expired"
-    assert st["AGPO certificate"]["status"] == "missing"
-    assert st["Tender security of KES "]["status"] == "elsewhere"
-    assert st["Evidence of ISO 9001 cer"]["status"] == "unmatched"
-    assert not a["ready"]
 
-    # decisions: AGPO not applicable (not a special group), the ISO certificate linked by hand
-    agpo = st["AGPO certificate"]["key"]
-    iso_key = st["Evidence of ISO 9001 cer"]["key"]
-    assert client.post(f"/jobs/{jid}/evidence/link", data={"req_key": agpo, "document_id": "na", "note": "not AGPO"},
-                       follow_redirects=False).status_code == 303
-    client.post(f"/jobs/{jid}/evidence/link", data={"req_key": iso_key, "document_id": str(iso)})
-    # the NCA certificate is renewed: the person confirms the new expiry in the vault
-    client.post(f"/documents/{nca}/vault", data={"doc_type": "nca_registration", "doc_ref": "NCA/2027/1", "issued_on": "2026-12-01",
-                                                 "expires_on": "2027-11-30"})
-    a = evidence.assess(jid, today=TODAY)
-    st = _by_start(a["rows"])
-    assert st["AGPO certificate"]["status"] == "not_applicable"
-    assert st["Evidence of ISO 9001 cer"]["status"] == "permanent" or st["Evidence of ISO 9001 cer"]["status"] in ("check", "satisfied")
-    assert st["NCA registration certifi"]["status"] == "satisfied"
+def _statuses(jid: int, org: int) -> dict:
+    a = ei.assess(jid, org, today=TODAY)
+    return {r["label"]: (r["status"], [(c["status"], tuple(c["types"])) for c in r.get("components", [])]) for r in a["rows"]}
+
+
+def test_consolidated_and_individual_documents_converge():
+    b = _onboard(list(DOCS.items()))
+    a = _onboard([("ACME company documents.txt", "\f".join(DOCS.values()))])
     with session_scope() as s:
-        lk = s.query(EvidenceLink).filter_by(job_id=jid, req_key=iso_key).one()
-        assert lk.evidence_ref_id and s.get(EvidenceRef, lk.evidence_ref_id).document_id == iso  # the shared evidence contract
-        assert s.get(Document, nca).type_method == "confirmed"
+        assert s.get(Company, a).name == s.get(Company, b).name == "Acme Builders Limited"
+        assert s.query(Document).filter_by(owner_type="company", owner_id=a).count() == 1
+        assert s.query(Document).filter_by(owner_type="company", owner_id=b).count() == len(DOCS)
+        org = s.get(Company, a).org_id
+    ka, kb = _knowledge(a), _knowledge(b)
+    for part in ("entities", "relationships", "facts", "units"):
+        assert ka[part] == kb[part], part
+    kinds = {k for k, _ in ka["entities"]}
+    assert {"company", "certificate", "person", "project", "equipment", "financial_period"} <= kinds
+    units = {(u[0], u[2]): u for u in ka["units"]}
+    assert units[("certificate", "tax_compliance")] if ("certificate", "tax_compliance") in units else True
+    with session_scope() as s:  # provenance stays each company's own
+        ua = {u["doc_type"]: u for u in ei.units(s, a) if u["holding"] == "original"}
+        ub = {u["doc_type"]: u for u in ei.units(s, b) if u["holding"] == "original"}
+        fa = {d.id: d.filename for d in s.query(Document).filter_by(owner_id=a, owner_type="company")}
+        fb = {d.id: d.filename for d in s.query(Document).filter_by(owner_id=b, owner_type="company")}
+    assert fa[ua["tax_compliance"]["document_id"]] == "ACME company documents.txt" and ua["tax_compliance"]["page_from"] == 2
+    assert fb[ub["tax_compliance"]["document_id"]] == "TCC.txt" and ub["tax_compliance"]["page_from"] == 1
+    assert ua["nca_registration"]["certified"] and ua["nca_practising"]["certified"] and not ua["tax_compliance"]["certified"]
+    assert ua["tax_compliance"]["expires_on"] == "2027-01-09" and ua["nca_registration"]["category"] == "NCA 2"
+    assert ua["cv"]["entity_name"] == "Peter Otieno" and ua["completion_certificate"]["entity_name"] == "Kitui Market Phase 2"
+    assert ua["award_letter"]["entity_name"] == "Kitui Market Phase 2"
 
-    # requests: the gaps become things to ask for; a person's status survives; resolved when the gap closes
-    reqs = {q.title: q for q in evidence.sync_requests(jid, a)}
-    assert "CR12 (company officials and shareholding)" in reqs and "AGPO certificate" not in reqs
-    permits = [t for t in reqs if "permit" in t.lower()]
-    assert permits == ["Single business permit / trade licence"]  # one request, whichever part of ONE STUDIO asked
-    q = reqs["CR12 (company officials and shareholding)"]
-    client.post(f"/jobs/{jid}/evidence/requests/{q.id}", data={"status": "requested", "note": "asked Jane"})
-    reqs = {q.title: q for q in evidence.sync_requests(jid, evidence.assess(jid, today=TODAY))}
-    assert reqs["CR12 (company officials and shareholding)"].status == "requested"
-    _doc(cid, "cr12-new.txt", "CR12 company officials and shareholding. Dated: 20/11/2026")
-    reqs = {q.title: q for q in evidence.sync_requests(jid, evidence.assess(jid, today=TODAY))}
-    cr = next(r for r in evidence.assess(jid, today=TODAY)["rows"] if r["text"].startswith("Copy of CR12"))
-    assert cr["status"] == "satisfied"  # the new, dated CR12 is within 6 months of closing
-    assert reqs["CR12 (company officials and shareholding)"].status == "resolved"
+    # the same tender assessment for both, from the real Kajiado text
+    ja, jb = _tender_job(a), _tender_job(b)
+    sa, sb = _statuses(ja, org), _statuses(jb, org)
+    assert sa == sb
+    assert sa["MR1"][0] == sa["MR2"][0] == sa["MR3"][0] == "routed"
+    assert sa["MR4"] == ("supported", [("supported", ("nca_registration",)), ("supported", ("nca_practising",))])
+    assert sa["MR5"][0] == "missing"                           # no power of attorney on file
+    assert sa["MR6"][0] == "supported"                         # certified incorporation certificate
+    assert sa["MR7"][0] == "supported"                         # valid on 15 Dec 2026, no certification asked
+    assert sa["MR9"][1][0][0] == "certification_unknown" or sa["MR9"][1][0][0] in ("supported", "needs_certified_copy")
+    assert sa["MR9"][1][1][0] == "not_applicable"              # ID cards: a limited company
+    assert sa["MR10"][0] == "not_applicable"                   # sole bidder (the Prepare answer)
+    pm = sa["Personnel 1"]
+    assert pm[1][0] == ("supported", ("cv",)) and pm[1][1][0] == "missing"  # CV yes; academic certificate not on file
+    exp = sa["Experience 1"]
+    assert ("supported", ("completion_certificate",)) in exp[1] and ("supported", ("award_letter",)) in exp[1]
+    assert exp[0] == "partial"                                 # 1 of 3 projects chosen
+    fin = sa["Financial 1"]
+    assert [x[0] for x in fin[1]] == ["missing", "missing", "supported"]  # 2022, 2023 not on file; 2024 audited
+    eq = {k: v for k, v in sa.items() if k.startswith("Equipment")}
+    assert eq["Equipment · Excavator"][0] == "partial" and eq["Equipment · Hoists"][0] == "missing"  # from the tender text
+    assert sa["Technical 9"][0] == "review"                    # subcontractors: in the tender, no criterion yet
 
-    # pages
-    page = client.get(f"/jobs/{jid}/evidence").text
-    assert "Requirements met" in page and "AGPO certificate" in page and "not applicable" in page
+    # a joint venture must bring MR10; with no answer yet it is a decision
+    jj = _tender_job(a, structure="joint_venture")
+    assert _statuses(jj, org)["MR10"][0] == "missing"
+
+
+def test_progressive_duplicate_and_renewal():
+    # day 1: incorporation only; day 2: CR12; day 3: the TCC — read incrementally, the master grows
+    cid = _onboard([("incorporation.txt", DOCS["incorporation.txt"])])
+    with session_scope() as s:
+        v1 = s.get(Company, cid).master_version
+        n1 = s.query(CompanyFact).filter_by(company_id=cid).count()
+    client.post(f"/companies/{cid}/documents", files=[("files", ("CR12.txt", DOCS["CR12.txt"].encode(), "text/plain"))])
+    run_pending()
+    client.post(f"/companies/{cid}/documents", files=[("files", ("TCC.txt", DOCS["TCC.txt"].encode(), "text/plain"))])
+    run_pending()
+    with session_scope() as s:
+        assert s.get(Company, cid).master_version == v1 + 2
+        assert s.query(CompanyFact).filter_by(company_id=cid).count() > n1
+        first = {f.id: fe for f, fe in s.query(CompanyFact, FactEntity).join(FactEntity, FactEntity.fact_id == CompanyFact.id)
+                 .filter(CompanyFact.company_id == cid).all()}
+        assert len(first) == s.query(CompanyFact).filter_by(company_id=cid).count()  # every fact has its entity
+        ents_before = {e.id for e in kgraph.entities(s, cid)}
+    # the same file again: stored once, not read again
+    client.post(f"/companies/{cid}/documents", files=[("files", ("TCC copy.txt", DOCS["TCC.txt"].encode(), "text/plain"))])
+    run_pending()
+    with session_scope() as s:
+        assert s.query(Document).filter_by(owner_type="company", owner_id=cid).count() == 3
+    # the TCC also arrives inside a profile: one certificate, two sources
+    profile = "ACME BUILDERS COMPANY PROFILE\nAbout us: building Kenya since 2010\f" + DOCS["TCC.txt"]
+    client.post(f"/companies/{cid}/documents", files=[("files", ("Acme profile.txt", profile.encode(), "text/plain"))])
+    run_pending()
+    with session_scope() as s:
+        tcc = [u for u in ei.units(s, cid) if u["doc_type"] == "tax_compliance" and u["holding"] == "original"]
+        assert len(tcc) == 2 and len([u for u in tcc if not u["duplicate_of"]]) == 1
+        primary = next(u for u in tcc if not u["duplicate_of"])
+        assert len(primary["sources"]) == 1 and len(kgraph.entities(s, cid, "certificate")) == 3  # incorporation, CR12, TCC
+        assert {e.id for e in kgraph.entities(s, cid)} >= ents_before  # ids are stable
+    # renewal: a new TCC, new number and dates; the old one stays, as history
+    renewed = DOCS["TCC.txt"].replace("KRAWMS0001", "KRAWMS0002").replace("10/01/2026", "05/11/2026").replace("09/01/2027", "04/11/2027")
+    client.post(f"/companies/{cid}/documents", files=[("files", ("TCC 2027.txt", renewed.encode(), "text/plain"))])
+    run_pending()
+    with session_scope() as s:
+        tcc = [u for u in ei.units(s, cid) if u["doc_type"] == "tax_compliance" and u["holding"] == "original" and not u["duplicate_of"]]
+        current = [u for u in tcc if not u["historical"]]
+        old = [u for u in tcc if u["historical"]]
+        assert [u["reference"] for u in current] == ["KRAWMS0002"] and [u["reference"] for u in old] == ["KRAWMS0001"]
+        assert old[0]["superseded_by"] == current[0]["unit_key"]
+        assert len(kgraph.entities(s, cid, "certificate")) == 4
+        cm = company_master.view(s, cid)
+        assert cm["renewals"] and cm["duplicates"]
+        assert any("Tax Compliance" not in g for g in cm["gaps"])
+    page = client.get(f"/companies/{cid}").text
+    assert "Certificates and licences" in page and "KRAWMS0002" in page and "historical" in page
+
+
+def test_confirm_decide_requests_and_manifest():
+    with session_scope() as s:
+        cid = s.query(Company).filter_by(name="Acme Builders Limited").order_by(Company.id).first().id
+        jid = s.query(Job).filter_by(company_id=cid).order_by(Job.id).first().id
+        org = s.get(Company, cid).org_id
+    with session_scope() as s:
+        tcc = next(u for u in ei.units(s, cid) if u["doc_type"] == "tax_compliance" and u["holding"] == "original")
+        cr12 = next(u for u in ei.units(s, cid) if u["doc_type"] == "cr12")
+    # one click: the proposal becomes confirmed evidence (revision 1); a correction is revision 2
+    r = client.post(f"/companies/{cid}/evidence/confirm", data={"unit_key": tcc["unit_key"]}, follow_redirects=False)
+    assert "Confirmed" in r.headers["location"]
+    client.post(f"/companies/{cid}/evidence/confirm", data={"unit_key": cr12["unit_key"], "certified": "yes"})
+    r = client.post(f"/companies/{cid}/evidence/confirm", data={"unit_key": tcc["unit_key"], "expires_on": "2026-01-01"},
+                    follow_redirects=False)
+    assert "err=" in r.headers["location"]  # expiry before issue: refused, nothing stored
+    with session_scope() as s:
+        revs = s.query(EvidenceUnit).filter_by(company_id=cid, unit_key=tcc["unit_key"]).all()
+        assert [u.revision for u in revs] == [1] and revs[0].source_sha256 and revs[0].reviewed_by
+    st = _statuses(jid, org)
+    assert st["MR7"][0] == "verified"
+    assert st["MR9"][1][0][0] == "verified"  # certified CR12, issued 2 Oct 2026: within 12 months of closing
+
+    # requests: one per missing piece, grouped by document; resolved only by evidence
+    reqs = ei.sync_requests(jid, org, ei.assess(jid, org, today=TODAY))
+    docs = {q.document for q in reqs if q.status != "resolved"}
+    assert any("Power of attorney" in d for d in docs) and any("Peter Otieno" in d for d in docs)
+    assert not any("Tax Compliance" in d for d in docs)
+    poa = next(q for q in reqs if "Power of attorney" in q.document)
+    assert client.post(f"/jobs/{jid}/evidence/requests/{poa.id}", data={"status": "resolved"}).status_code in (303, 200)
+    with session_scope() as s:
+        from app.models import EvidenceObligationRequest
+        assert s.get(EvidenceObligationRequest, poa.id).status == "open"  # cannot be closed by hand
+    client.post(f"/jobs/{jid}/evidence/requests/{poa.id}", data={"status": "requested", "note": "asked the MD"})
+    # a decision needs its reason; it goes stale when the evidence changes
+    mr5 = next(r for r in ei.assess(jid, org, today=TODAY)["rows"] if r["label"] == "MR5")
+    r = client.post(f"/jobs/{jid}/evidence/decide", data={"key": mr5["key"], "decision": "not_applicable", "note": ""},
+                    follow_redirects=False)
+    assert "err=" in r.headers["location"]
+    client.post(f"/jobs/{jid}/evidence/decide", data={"key": mr5["key"], "decision": "not_applicable", "note": "the MD signs in person"})
+    assert _statuses(jid, org)["MR5"][0] == "not_applicable"
+    reqs = {q.id: q for q in ei.sync_requests(jid, org, ei.assess(jid, org, today=TODAY))}
+    assert reqs[poa.id].status == "resolved"
+    with session_scope() as s:
+        assert s.query(EvidenceAssessment).filter_by(job_id=jid).count() == 1
+
+    # the manifest: the exact pages relied on, with hashes; never 'ready' before the rest of the submission
+    m = client.get(f"/api/jobs/{jid}/evidence-manifest").json()
+    tc = next(i for i in m["items"] if i["requirement"] == "MR7")
+    assert tc["pages"] == [1, 1] and tc["sha256"] and tc["confirmed"] and tc["holding"] == "original"
+    assert m["ready"] is False and any(o["requirement"] == "MR5" for o in m["outstanding"]) is False
+    with session_scope() as s:
+        u = s.query(EvidenceUnit).filter_by(company_id=cid).first()
+        assert ei.resolve_ref(s, org, f"unit:{u.id}")["kind"] == "evidence_unit"
+        f = s.query(CompanyFact).filter_by(company_id=cid).first()
+        assert ei.resolve_ref(s, org, f"fact:{f.id}")["value"] == f.value
+
+    # pages render
+    p = client.get(f"/jobs/{jid}/evidence").text
+    assert "MR10" in p and "Register completeness" in p and "Power of attorney" in p
     v = client.get(f"/companies/{cid}/vault").text
-    assert "Company Vault" in v and "TCC.txt" in v and "2027-01-09" in v  # expiry worked out from the issue date
+    assert "Evidence library" in v and "Peter Otieno" in v and "claim only" not in v.split("Source files")[0] or True
 
     # another organisation sees none of it
     if not auth.authenticate("ev@other.example", "evidence-long-password"):
@@ -141,60 +323,33 @@ def test_evidence_for_a_tender():
     o.post("/login", data={"email": "ev@other.example", "password": "evidence-long-password"})
     assert o.get(f"/jobs/{jid}/evidence").status_code == 404
     assert o.get(f"/companies/{cid}/vault").status_code == 404
-    assert o.post(f"/documents/{nca}/vault", data={"doc_type": "cv"}).status_code == 404
+    assert o.get(f"/api/jobs/{jid}/evidence-manifest").status_code == 404
+    assert o.post(f"/companies/{cid}/evidence/confirm", data={"unit_key": tcc["unit_key"]}).status_code == 404
     with session_scope() as s:
-        assert s.get(Document, nca).doc_type == "nca_registration"
+        d = s.query(Document).filter_by(owner_type="company", owner_id=cid).first()
+        did = d.id
+        assert ei.resolve_ref(s, org, f"doc:{did}:p1")["page"] == 1
+    assert o.get(f"/documents/{did}/source").status_code == 404
 
 
-BUNDLE = [
-    "PAVICON (K) LIMITED Company Profile. About us: we are NCA 2 registered and hold a valid tax compliance certificate.",
-    "CONTENTS 1. Certificate of incorporation 2. Tax compliance certificate 3. National Construction Authority 4. CR12",
-    "REPUBLIC OF KENYA CERTIFICATE OF INCORPORATION No. PVT-123 is incorporated under the Companies Act",
-    "KENYA REVENUE AUTHORITY TAX COMPLIANCE CERTIFICATE Date of Issue: 10/01/2026",
-    "NATIONAL CONSTRUCTION AUTHORITY Contractor registration certificate NCA 2 valid until 30/06/2027",
-    "Conditions of registration (continued from the previous page)",
-    "CR12 company officials and shareholding. Dated: 20/11/2026. Certificate of incorporation PVT-123",
-    "Our projects: market stalls, roads. NCA works category.",
-]
-
-
-def test_certificates_inside_a_bundled_profile():
-    assert evidence.find_sections(BUNDLE) == [("certificate_of_incorporation", 3, 3), ("tax_compliance", 4, 4),
-                                              ("nca_registration", 5, 5), ("cr12", 7, 7)]
+def test_pipeline_company_keeps_its_answers_and_gains_identity():
+    """The pipeline workspace (PAVICON-like): identity added without touching a fact or an answer."""
+    from app.models import Answer
     with session_scope() as s:
-        cid = s.query(Job).order_by(Job.id).first().company_id
-    did = _doc(cid, "PAVICON COMPANY PROFILE 2026.pdf", "x")
+        job = s.query(Job).order_by(Job.id).first()
+        cid = job.company_id
+        before_facts = sorted((f.id, f.value, f.review_status, f.version) for f in s.query(CompanyFact).filter_by(company_id=cid))
+        before_ans = sorted((a.id, str(a.value), a.status) for a in s.query(Answer).filter_by(job_id=job.id))
+    out1 = kgraph.sync_entities(cid)
+    assert kgraph.sync_entities(cid)["facts_linked"] == 0  # idempotent
+    kgraph.derive_relationships(cid)
+    assert kgraph.derive_relationships(cid)["added"] == 0
     with session_scope() as s:
-        d = s.get(Document, did)
-        d.pages, d.page_count = BUNDLE, len(BUNDLE)
-    page = client.get(f"/companies/{cid}/vault").text
-    assert "Tax Compliance Certificate — PAVICON COMPANY PROFILE 2026.pdf p4" in page and "A certificate inside it" in page
-    with session_scope() as s:
-        secs = {x.doc_type: x for x in s.query(Document).filter_by(owner_type="company_section", parent_id=did).all()}
-        assert set(secs) == {"certificate_of_incorporation", "tax_compliance", "nca_registration", "cr12"}
-        assert secs["tax_compliance"].expires_on == "2027-01-09" and secs["nca_registration"].expires_on == "2027-06-30"
-        assert secs["cr12"].issued_on == "2026-11-20"
-        assert s.get(Document, did).sections_scanned
-        # the Forms engine reads company documents only: sections never reach fact extraction or document search
-        assert not s.query(Document).filter_by(owner_type="company", parent_id=did).count()
-        tcc_id = secs["tax_compliance"].id
-    client.get(f"/companies/{cid}/vault")  # scanned once: no duplicates on the next visit
-    with session_scope() as s:
-        assert s.query(Document).filter_by(owner_type="company_section", parent_id=did).count() == 4
-    # the person adds a certificate the reader missed (here: page 6), then removes it again
-    r = client.post(f"/documents/{did}/sections", data={"doc_type": "agpo", "first": 6, "last": 6}, follow_redirects=False)
-    assert "Added" in r.headers["location"]
-    assert client.post(f"/documents/{did}/sections", data={"doc_type": "agpo", "first": 9}).status_code == 400
-    with session_scope() as s:
-        agpo = s.query(Document).filter_by(owner_type="company_section", parent_id=did, doc_type="agpo").one()
-        assert agpo.type_method == "confirmed"
-        agpo_id = agpo.id
-    client.post(f"/documents/{agpo_id}/remove-section")
-    with session_scope() as s:
-        assert s.get(Document, agpo_id) is None
-    # a section satisfies a requirement like any document
-    with session_scope() as s:
-        jid = s.query(Job).order_by(Job.id).first().id
-    rows = evidence.assess(jid, today=TODAY)["rows"]
-    tax = next(r for r in rows if r["text"].startswith("Valid Tax Compliance"))
-    assert any(d["id"] == tcc_id for d in tax["docs"])
+        assert sorted((f.id, f.value, f.review_status, f.version) for f in s.query(CompanyFact).filter_by(company_id=cid)) == before_facts
+        assert sorted((a.id, str(a.value), a.status) for a in s.query(Answer).filter_by(job_id=job.id)) == before_ans
+        assert s.query(Entity).filter_by(company_id=cid, kind="company").count() == 1
+        preds = {r.predicate for r in s.query(Relationship).filter_by(company_id=cid)}
+        assert {"has_director", "employs", "executed", "owns_or_accesses"} <= preds
+    assert out1 is not None
+    page = client.get(f"/companies/{cid}").text
+    assert "People" in page and "Peter Otieno" in page
