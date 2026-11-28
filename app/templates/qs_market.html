@@ -45,6 +45,6 @@ Prices found once are reused on every matching line and every future tender. Onl
 <form id="pick" method="post" action="/jobs/{{job.id}}/qs/market/research"></form>{% endif %}
 
 {% if data.searches %}<div class="card"><h2 style="margin-top:0">Searches</h2><table><tr><th>#</th><th>When</th><th>By</th><th>Searched</th><th>Lines covered</th><th>Prices kept</th><th>Tokens</th><th>Status</th></tr>
-{% for m in data.searches %}<tr><td>{{m.id}}</td><td class="small">{{m.created_at.strftime('%d %b %H:%M')}}</td><td class="small">{{m.created_by}}</td><td>{{m.lines}}</td><td>{{m.covers}}</td><td>{{m.ingested}}</td>
+{% for m in data.searches %}<tr><td>{{m.id}}</td><td class="small">{{ m.created_at|local('%d %b %H:%M') }}</td><td class="small">{{m.created_by}}</td><td>{{m.lines}}</td><td>{{m.covers}}</td><td>{{m.ingested}}</td>
 <td class="small">{{ '{:,}'.format((m.tokens.input or 0) + (m.tokens.output or 0)) if m.tokens else '—' }}</td><td><span class="status s-{{ 'completed' if m.state=='done' else m.state }}">{{m.state}}</span>{% if m.error %} <span class="small">{{m.error}}</span>{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}
 {% endblock %}

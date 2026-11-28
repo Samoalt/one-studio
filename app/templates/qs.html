@@ -12,7 +12,7 @@
 <div class="grid" style="grid-template-columns:repeat(3,1fr)">
   <div class="card kpi"><div class="lab">Tender price (Form of Tender)</div>
     <div class="big">{{ price.value if price else '—' }}</div>
-    <div class="small muted">{% if approved %}approved from pricing run {{approved.id}} by {{approved.approved_by}}, {{approved.approved_at.strftime('%d %b %Y %H:%M')}}{% elif price %}entered as a customer answer{% else %}not approved yet{% endif %}</div></div>
+    <div class="small muted">{% if approved %}approved from pricing run {{approved.id}} by {{approved.approved_by}}, {{ approved.approved_at|local('%d %b %Y %H:%M') }}{% elif price %}entered as a customer answer{% else %}not approved yet{% endif %}</div></div>
   <div class="card kpi"><div class="lab">Latest BoQ total</div>
     <div class="big">{{ ('KES {:,.0f}'.format(latest.total)) if latest and latest.total is not none else '—' }}</div>
     <div class="small muted">{% if latest %}run {{latest.id}} · {{book_names.get(latest.rate_book_id,'?')}}{% if latest.region %} · {{latest.region}}{% endif %}{% endif %}</div></div>
@@ -60,7 +60,7 @@ rb.addEventListener('change',fill);fill()})();</script>
 {% endif %}</div>
 
 {% if latest %}
-<div class="card"><div class="row"><h2 style="margin:0">Run {{latest.id}}</h2><span class="small muted">{{latest.created_at.strftime('%d %b %Y %H:%M')}} · {{latest.created_by}}</span><span style="flex:1"></span>
+<div class="card"><div class="row"><h2 style="margin:0">Run {{latest.id}}</h2><span class="small muted">{{ latest.created_at|local('%d %b %Y %H:%M') }} · {{latest.created_by}}</span><span style="flex:1"></span>
   {% for f in files %}<a class="small" href="/jobs/{{job.id}}/qs/runs/{{latest.id}}/files/{{f}}">⬇ {{f}}</a>{% endfor %}</div>
   <p class="small">{% for st, n in (latest.summary.by_status or {}).items() %}<span class="status q-{{groups.get(st,'muted')}}">{{st.replace('_',' ')}} {{n}}</span> {% endfor %}</p>
   <table><tr><th>Bill</th><th>Lines</th><th>Needing QS</th><th style="text-align:right">Amount (KES)</th></tr>
@@ -98,7 +98,7 @@ rb.addEventListener('change',fill);fill()})();</script>
 {% endif %}
 
 {% if runs %}<div class="card"><h2 style="margin-top:0">Run history</h2><table><tr><th>Run</th><th>When</th><th>By</th><th>Action</th><th>Status</th><th style="text-align:right">Total</th><th></th></tr>
-{% for r in runs %}<tr><td>{{r.id}}</td><td class="small">{{r.created_at.strftime('%d %b %H:%M')}}</td><td class="small">{{r.created_by}}</td>
+{% for r in runs %}<tr><td>{{r.id}}</td><td class="small">{{ r.created_at|local('%d %b %H:%M') }}</td><td class="small">{{r.created_by}}</td>
 <td class="small">{{ r.action }}{% if r.overrides %} · {{r.overrides|length}} decision(s){% endif %}</td><td><span class="status s-{{r.status}}">{{r.status}}</span></td>
 <td style="text-align:right">{{ '{:,.2f}'.format(r.total) if r.total is not none else '—' }}</td>
 <td class="small">{% if r.approved_at %}<span class="status s-approved">approved</span>{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}

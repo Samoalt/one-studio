@@ -25,5 +25,5 @@ public web prices and supplier catalogues are shared and feed the <a href="/pric
 {% if me.role in ('owner','admin') %}<button>Save</button>{% endif %}</form>
 <p class="small muted">Added to a supply-only price to make it a bill rate: fixing labour, accessories, transport and margin. Applies from the next pricing run.</p></div>
 {% if lists %}<div class="card"><h2 style="margin-top:0">Lists added</h2><table><tr><th>File</th><th>Kind</th><th>Supplier</th><th>Rows</th><th>Added</th><th>By</th></tr>
-{% for e in lists %}<tr><td>{{e.title}}</td><td class="small">{{ 'shared catalogue' if e.org_id is none else 'private list' }}</td><td>{{e.supplier or '—'}}</td><td class="small">{{e.excerpt}}</td><td class="small">{{e.captured_at.strftime('%d %b %Y')}}</td><td class="small">{{e.captured_by}}</td></tr>{% endfor %}</table></div>{% endif %}
+{% for e in lists %}<tr><td>{{e.title}}</td><td class="small">{{ 'shared catalogue' if e.org_id is none else 'private list' }}</td><td>{{e.supplier or '—'}}</td><td class="small">{{e.excerpt}}</td><td class="small">{{ e.captured_at|local('%d %b %Y') }}</td><td class="small">{{e.captured_by}}</td></tr>{% endfor %}</table></div>{% endif %}
 {% endblock %}

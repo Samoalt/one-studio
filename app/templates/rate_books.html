@@ -11,6 +11,6 @@ upload the handbook workbook (.xlsx with the <i>Regional Rates</i> and <i>CPU Ra
 <div class="card"><table><tr><th>Rate book</th><th>File</th><th>Regions</th><th>Added</th></tr>
 {% for b in books %}<tr><td>{{ b.name }}</td><td class="small muted">{{ b.filename }}</td>
 <td class="small">{% if b.regions %}{{ b.regions|join(' · ') }}{% else %}<span class="muted">single rate</span>{% endif %}</td>
-<td class="small muted">{{ b.created_at.strftime('%d %b %Y') }}</td></tr>
+<td class="small muted">{{ b.created_at|local('%d %b %Y') }}</td></tr>
 {% else %}<tr><td colspan="4" class="muted">No rate books yet.</td></tr>{% endfor %}</table></div>
 {% endblock %}

@@ -40,6 +40,20 @@ templates = Jinja2Templates(directory=os.path.join(BASE, "templates"))
 templates.env.filters["tojson_attr"] = lambda v: json.dumps(v)
 
 
+def _local(dt, fmt="%d %b %Y %H:%M"):
+    """Times are stored in UTC; people read them in their own time zone (STUDIO_TZ, default Africa/Nairobi)."""
+    if dt is None:
+        return ""
+    from datetime import timezone as _tz
+    from zoneinfo import ZoneInfo
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_tz.utc)
+    return dt.astimezone(ZoneInfo(os.getenv("STUDIO_TZ", "Africa/Nairobi"))).strftime(fmt)
+
+
+templates.env.filters["local"] = _local
+
+
 def page(request, name, **ctx):
     st = request.state
     ctx.update(request=request, provider=settings.llm_provider, version=VERSION, build_name=BUILD_NAME,
