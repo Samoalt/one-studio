@@ -96,8 +96,40 @@ def test_import_from_forms_lab():
         assert c.execute(text("select count(*) from users")).scalar() == 0  # people sign up, they are not copied
         paths = [p for (p,) in c.execute(text("select path from documents"))]
     assert paths and all(p.startswith(f"{dest}/storage") and os.path.exists(p) for p in paths)
+    # the imported answers are exactly the source's: the check ran on a throwaway copy
+    q = text("select job_id, field_id, status, value, source_refs from answers order by id")
+    import json
+
+    def norm(rows):  # SQLite returns JSON columns as text, Postgres as values
+        return [tuple(json.loads(v) if isinstance(v, str) and v[:1] in '["{' or v == "null" else v for v in r) for r in rows]
+    with create_engine(source).connect() as c1, e.connect() as c2:
+        assert norm(c1.execute(q)) == norm(c2.execute(q))
     # a second import into the same system is refused rather than duplicating
     again = subprocess.run([sys.executable, "-m", "app.importer", "--org", "PAVICON", "--source", source,
                             "--source-storage", f"{_tmp}/storage"], env=env, capture_output=True, text=True,
                            cwd=os.path.dirname(os.path.dirname(__file__)))
     assert again.returncode != 0 and "already has companies" in (again.stdout + again.stderr)
+
+
+def test_import_check_never_changes_jobs():
+    """A job whose recompile WOULD change (here: forced by editing the source copy) is reported, not altered."""
+    import pytest
+    from sqlalchemy import create_engine, text
+    if not os.environ["DATABASE_URL"].startswith("sqlite"):
+        pytest.skip("builds its source by copying the SQLite test database")
+    src_dir = tempfile.mkdtemp()
+    src = f"sqlite:///{src_dir}/src.db"
+    # make a source: this run's database with one answer put into a state today's engine would correct
+    import shutil
+    shutil.copy(os.environ["DATABASE_URL"].replace("sqlite:///", ""), f"{src_dir}/src.db")
+    with create_engine(src).begin() as c:
+        c.execute(text("update answers set status='awaiting_decision', reason='old build' where id = (select a.id from answers a join fields f on f.id=a.field_id where f.field_key like '%custom_guarantor' limit 1)"))
+    dest = tempfile.mkdtemp()
+    env = dict(os.environ, DATABASE_URL=f"sqlite:///{dest}/studio.db", STORAGE_DIR=f"{dest}/storage", LLM_PROVIDER="mock")
+    r = subprocess.run([sys.executable, "-m", "app.importer", "--org", "PAVICON", "--source", src,
+                        "--source-storage", f"{_tmp}/storage"], env=env, capture_output=True, text=True,
+                       cwd=os.path.dirname(os.path.dirname(__file__)))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "recompile changed 1" in r.stdout and "Would change if recompiled" in r.stdout
+    with create_engine(f"sqlite:///{dest}/studio.db").connect() as c:
+        assert c.execute(text("select count(*) from answers where reason='old build'")).scalar() == 1

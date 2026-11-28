@@ -118,7 +118,8 @@ Find your Forms Lab files volume name with `docker volume ls | grep formslab`. T
 - gives the companies and tenders to the organisation `IMPORT_ORG`;
 - copies the document files;
 - **recompiles every job and compares each field's status, value and sources** with Forms Lab. It prints
-  `job 2: N fields, recompile changed 0` and exits non-zero if anything differs.
+  `job 2: N fields, recompile changed 0`. The check runs on a throwaway copy, so your imported jobs stay exactly as
+  they were. Jobs prepared on older Forms Lab builds may show changes: they are reported, not altered.
 
 It needs a ONE STUDIO with no companies or tenders yet. Run it straight after setup. Users are not copied: you sign
 up and add your team under **Organisation**.
@@ -148,6 +149,6 @@ cd services/qs-boq && pytest -q                                         # QS eng
   bank particulars, post-award items, BoQ lines, procuring-entity use) from *out of scope* back to *awaiting
   decision*, because that rule only ran during question generation. Recompile now applies it too. This is the
   Forms Lab 2.6.3 core plus that one fix.
-- **Version**: ONE STUDIO `1.0.0`, core `2.6.3` (`/api/version`). Run snapshots are stamped `1.0.0+core2.6.3`.
+- **Version**: ONE STUDIO `1.0.1`, core `2.6.3` (`/api/version`). 1.0.1: the import check runs on a throwaway copy, so imported jobs stay exactly as they were in Forms Lab.
 
 The history of the knowledge core (Forms Lab 2.0 → 2.6.3) is in `docs/FORMS_LAB_CORE_HISTORY.md`.

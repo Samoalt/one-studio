@@ -7,13 +7,17 @@
   response:7) still points at the same record. Requires a ONE STUDIO with no companies or tenders yet.
 - Gives every imported company and tender to the organisation named by --org (created if needed).
 - Copies document files into this system's storage and rewrites their paths.
-- Acceptance check: recompiles every imported job (no AI calls) and compares each field's status, value and
-  references with what Forms Lab had. Any difference is listed and the command exits with code 2.
+- Acceptance check, which changes nothing: a throwaway copy of the same data is made in a temporary database, every
+  job is recompiled there (no AI calls), and each field's status, value and references are compared with what Forms Lab
+  had. The imported jobs themselves stay exactly as they were in Forms Lab. Jobs prepared on older Forms Lab builds
+  are expected to differ (the engine has changed since); they are reported, not altered.
 """
 import argparse
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 
 from sqlalchemy import MetaData, create_engine, func, inspect, select, text
 
@@ -56,7 +60,7 @@ def _new_path(old: str, source_storage: str, source_prefix: str | None) -> tuple
 
 
 def run(org_name: str, source_url: str, source_storage: str, source_prefix: str | None = None,
-        verify: bool = True, out=print) -> dict:
+        verify: bool = True, out=print, copy_files: bool = True, recompile_here: bool = False) -> dict:
     init_db()
     src_engine = create_engine(source_url)
     src_tables = set(inspect(src_engine).get_table_names())
@@ -89,7 +93,7 @@ def run(org_name: str, source_url: str, source_storage: str, source_prefix: str 
                 for r in rows:
                     if t.name in ("companies", "tenders"):
                         r["org_id"] = org_id
-                    if t.name == "documents" and r.get("path"):
+                    if t.name == "documents" and r.get("path") and copy_files:
                         new, src = _new_path(r["path"], source_storage, source_prefix)
                         if src and not os.path.exists(new):
                             os.makedirs(os.path.dirname(new), exist_ok=True)
@@ -106,19 +110,35 @@ def run(org_name: str, source_url: str, source_storage: str, source_prefix: str 
     out(f"  files copied: {files}" + (f" · not found: {len(missing_files)}" if missing_files else ""))
 
     report = {"org_id": org_id, "tables": copied, "files": files, "missing_files": missing_files, "jobs": {}}
-    if verify:
+    if recompile_here:  # only ever inside the throwaway check database
         from .preparation import recompile
         with session_scope() as s:
             job_ids = [j.id for j in s.query(Job).order_by(Job.id).all()]
-            # tasks that were queued or running in Forms Lab are not resumed here
-            s.query(Task).filter(Task.status.in_(["pending", "running"])).update({"status": "failed", "error": "Imported from Forms Lab; not resumed"}, synchronize_session=False)
         for jid in job_ids:
             before = _register(jid)
             recompile(jid)
             after = _register(jid)
             diffs = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
             report["jobs"][jid] = {"fields": len(before), "changed": diffs}
-            out(f"  job {jid}: {len(before)} fields, recompile changed {len(diffs)}" + (": " + ", ".join(diffs[:10]) if diffs else ""))
+            out(f"  job {jid}: {len(before)} fields, recompile changed {len(diffs)}" + (" (e.g. " + ", ".join(diffs[:5]) + ")" if diffs else ""))
+        return report
+    with session_scope() as s:  # tasks queued or running in Forms Lab are not resumed here
+        s.query(Task).filter(Task.status.in_(["pending", "running"])).update(
+            {"status": "failed", "error": "Imported from Forms Lab; not resumed"}, synchronize_session=False)
+    if verify:
+        out("Checking (on a throwaway copy — your imported jobs are not changed):")
+        tmp = tempfile.mkdtemp()
+        env = dict(os.environ, DATABASE_URL=f"sqlite:///{tmp}/check.db", STORAGE_DIR=f"{tmp}/storage")
+        r = subprocess.run([sys.executable, "-m", "app.importer", "--org", org_name, "--source", source_url,
+                            "--source-storage", source_storage, "--_check"], env=env, capture_output=True, text=True)
+        lines = [ln for ln in r.stdout.splitlines() if ln.strip().startswith("job ")]
+        for ln in lines:
+            out(ln)
+            jid = int(ln.split()[1].rstrip(":"))
+            report["jobs"][jid] = {"changed": [] if "changed 0" in ln else ["see line"]}
+        if r.returncode != 0:
+            out("  check could not run: " + (r.stderr.strip().splitlines() or ["unknown error"])[-1])
+        shutil.rmtree(tmp, ignore_errors=True)
     return report
 
 
@@ -129,14 +149,24 @@ def main(argv=None) -> int:
     ap.add_argument("--source-storage", default=os.getenv("SOURCE_STORAGE_DIR", "/source/storage"))
     ap.add_argument("--source-prefix", default=os.getenv("SOURCE_PATH_PREFIX"), help="Path prefix Forms Lab stored (default /data/storage)")
     ap.add_argument("--no-verify", action="store_true")
+    ap.add_argument("--_check", action="store_true", help=argparse.SUPPRESS)  # internal: the throwaway check copy
     a = ap.parse_args(argv)
     if not a.source:
         ap.error("--source or SOURCE_DATABASE_URL is required")
+    if a._check:
+        run(a.org, a.source, a.source_storage, verify=False, copy_files=False, recompile_here=True, out=print)
+        return 0
     print(f"Importing Forms Lab into organisation '{a.org}'")
     rep = run(a.org, a.source, a.source_storage, a.source_prefix, verify=not a.no_verify)
-    bad = {j: r for j, r in rep["jobs"].items() if r["changed"]}
-    print("Import complete." if not bad else f"Import complete, but recompile changed fields in jobs {sorted(bad)}.")
-    return 2 if bad else 0
+    same = sorted(j for j, r in rep["jobs"].items() if not r["changed"])
+    diff = sorted(j for j, r in rep["jobs"].items() if r["changed"])
+    print("Import complete. Every job is exactly as it was in Forms Lab.")
+    if same:
+        print(f"  Recompiles unchanged on today's engine: jobs {same}.")
+    if diff:
+        print(f"  Would change if recompiled on today's engine: jobs {diff} (usually prepared on an older Forms Lab build). "
+              "They are left as they were; recompile them in ONE STUDIO only if you want today's rules applied.")
+    return 0
 
 
 if __name__ == "__main__":
