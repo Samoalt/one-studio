@@ -175,6 +175,81 @@ cd services/qs-boq && pytest -q                                         # QS eng
 
 ---
 
+## 4d. What build 4 contains (1.5.0): Technical Proposal Studio, and the 3b integrity gate (1.4.5)
+
+**Rule:** automate the work, escalate the uncertainty, authorise the commitments.
+
+**Integrity gate (1.4.5, from GPT's review of 1.4.4)**
+
+- **Substantive checks decide each requirement.** These include qualifications, years of experience, cumulative
+  project value, turnover, the amount and project-specificity of a bank facility, and equipment quantity and size.
+  A confirmed document never overrides a failed or unknown check.
+- **Requirements establish themselves.** One is `established` automatically when its originals and every check pass;
+  no click is needed. Every requirement carries an autonomy level:
+  1. established automatically;
+  2. resolved by matching;
+  3. needs the contractor's help;
+  4. to authorise.
+
+  These feed a "Studio needs your help with" list.
+- **Decisions rest on a recorded basis.** The basis covers the tender wording, closing date, bidding structure, legal
+  form, selections, every document (unit, revision, file hash, pages, number, dates, certification) and every check.
+  If any of it changes, an `accepted` or `not_applicable` decision goes stale. Decisions and confirmations require a
+  signed-in person.
+- **`check_source` is the integrity gate.** A source must be readable, byte-identical to the file that was read, and
+  its pages must exist.
+  - The manifest is a draft: it lists attachments that passed the gate, and rejections with their reasons.
+  - Confirmations go stale when their source changes.
+- **Equipment** is assessed on three numbers: required, claimed and evidenced. An unknown size never satisfies a
+  sized item.
+- **Identity**
+  - Certificates never join by name alias.
+  - Entities can be merged and unmerged with an audit record, without moving any facts.
+  - Unique indexes and retries make concurrent writes safe (tested on PostgreSQL).
+- **Clauses** now parse "A and either B or C" and alternative groups, and recognise M1 / MR-1 / "Mandatory
+  Requirement 1" numbering.
+- **Supplier catalogues**
+  - A publication record is kept.
+  - Publishing shows a preview, and the confirmed price count must match it.
+  - Published catalogues can be withdrawn.
+  - Legacy shared catalogues are returned to the organisation that uploaded them.
+
+**Technical Proposal Studio (1.5.0)**
+
+The **Technical proposal** tab of every workspace. GPT's build 4 package was reviewed and integrated; see
+docs/BUILD4_ACCEPTANCE.md.
+
+- **Work packages come from the priced bill.** Lines are grouped by bill and element as the QS engine reads them,
+  falling back to the lead-in heading. Every line is mapped exactly once, and percentage lines are not treated as
+  work.
+- **Deterministic engine** (`app/technical.py`):
+  - FS/SS/FF/SF dependencies with working-day lag;
+  - a working-week calendar with holidays;
+  - early and late dates, float and the critical path;
+  - concurrent resource load against evidenced capacity;
+  - straight-line cost phasing from the priced lines;
+  - the contract period read from the Tender Master;
+  - findings classed as blocking, attention or authorise.
+- **The Technical Agent** (`app/technical_studio.py`) runs on the worker and every call is charged to the
+  workspace budget.
+  - It works in batches of 12 work packages and writes each document section in its own call.
+  - It proposes the method, logic, durations, resources (by canonical id) and requirement links.
+  - It never changes facts, quantities or commitments, and never redrafts anything a person has edited.
+- **Context comes from the three masters:**
+  - people and equipment from the Company Master, with the key personnel chosen in Prepare and the claimed and
+    evidenced equipment quantities;
+  - requirements from the evidence register plus the technical clauses in the tender text;
+  - the QS bill, including whether its approval is current.
+- **Revisions and approval**
+  - Revisions are append-only (`technical_revisions`), with optimistic concurrency.
+  - One owner/admin approval authorises all assumptions and commitments together.
+  - The approval goes stale when the bill, the resources, the requirements or the contract period change.
+- **Outputs:** a printable technical proposal document (contents, method statements, sections, a bar-chart
+  programme, resources and a requirement cross-reference), and a pack (.zip) with the programme, work packages,
+  resources, cost phasing and findings as CSV, plus the source register.
+- **Acceptance on the production machine:**
+  `docker compose exec app python -m app.acceptance --job N --technical --generate --budget 5`
+
 ## 4c. What build 3b contains (1.4.0)
 
 Build 3b puts the Evidence Manager on the three masters and makes the Company Master a product.

@@ -8,7 +8,7 @@ Execution:            Task (durable queue), Usage (tokens and cost)
 """
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -693,3 +693,24 @@ class CataloguePublication(Base):
     withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     withdrawn_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
     withdrawn_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class TechnicalRevision(Base):
+    """Build 4: one revision of a workspace's technical proposal (work packages, logic, method statements, documents,
+    resource allocations) with its calculated result. Append-only; part of the Tender Response Master for the job.
+    state: draft | approved (approval authorises the listed assumptions and commitments)."""
+
+    __tablename__ = "technical_revisions"
+    __table_args__ = (UniqueConstraint("job_id", "revision", name="uq_technical_revision"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    model: Mapped[dict] = mapped_column(JSON)
+    result: Mapped[dict] = mapped_column(JSON)
+    source_fingerprint: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(20), default="draft")
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    authorised: Mapped[list] = mapped_column(JSON, default=list)  # the assumptions/commitments/attention items accepted
+    actor: Mapped[str] = mapped_column(String(300))
+    origin: Mapped[str] = mapped_column(String(20), default="person")  # person | agent | approval
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

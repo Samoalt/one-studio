@@ -979,6 +979,75 @@ def evidence_manifest(request: Request, jid: int):
     return JSONResponse(ei.manifest(jid, request.state.org_id))
 
 
+# ---------------------------------------------------------------- build 4: Technical Proposal Studio
+
+from . import technical_studio as ts  # noqa: E402
+
+
+@app.get("/jobs/{jid}/technical", response_class=HTMLResponse)
+def technical_page(request: Request, jid: int, msg: str = "", err: str = "", tab: str = "overview"):
+    try:
+        st = ts.state(jid, request.state.org_id)
+    except RuntimeError as e:
+        return HTMLResponse(f"<p>{e}</p>", status_code=503)
+    busy = any(t["status"] in ("pending", "running") for t in st["tasks"])
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        return page(request, "technical.html", job=job, st=st, msg=msg, err=err, tab=tab, busy=busy, refresh=busy,
+                    docs=ts.eng.DOCUMENTS)
+
+
+@app.post("/jobs/{jid}/technical/save")
+async def technical_save(request: Request, jid: int):
+    form = dict(await request.form())
+    tab = str(form.pop("tab", "packages"))
+    base = int(form["revision"]) if str(form.get("revision") or "").isdigit() else None
+    try:
+        st = ts.state(jid, request.state.org_id)
+        model = ts.apply_form(st["model"], form, st["context"])
+        ts.save(jid, request.state.org_id, model, _user(request), base, ctx=st["context"])
+    except (ValueError, KeyError, TypeError) as e:
+        return back(f"/jobs/{jid}/technical?tab={tab}&err=" + quote(str(e)))
+    return back(f"/jobs/{jid}/technical?tab={tab}&msg=" + quote("Saved"))
+
+
+@app.post("/jobs/{jid}/technical/generate")
+def technical_generate(request: Request, jid: int, revision: str = F("")):
+    try:
+        ts.queue(jid, request.state.org_id, _user(request), int(revision) if revision.isdigit() else None)
+    except ValueError as e:
+        return back(f"/jobs/{jid}/technical?err=" + quote(str(e)))
+    return back(f"/jobs/{jid}/technical?msg=" + quote("The Technical Agent is drafting the proposal; this page refreshes itself"))
+
+
+@app.post("/jobs/{jid}/technical/approve")
+def technical_approve(request: Request, jid: int, revision: int = F(...), note: str = F("")):
+    try:
+        ts.approve(jid, request.state.org_id, _user(request), request.state.role, revision, note)
+    except ValueError as e:
+        return back(f"/jobs/{jid}/technical?err=" + quote(str(e)))
+    return back(f"/jobs/{jid}/technical?msg=" + quote("Approved: the assumptions and commitments are authorised"))
+
+
+@app.get("/jobs/{jid}/technical/proposal", response_class=HTMLResponse)
+def technical_proposal(request: Request, jid: int):
+    return HTMLResponse(ts.proposal_html(ts.state(jid, request.state.org_id)))
+
+
+@app.get("/api/jobs/{jid}/technical")
+def technical_api(request: Request, jid: int):
+    st = ts.state(jid, request.state.org_id)
+    return JSONResponse(json.loads(json.dumps({k: st[k] for k in ("model", "result", "revision", "approval", "stale")}, default=str)))
+
+
+@app.get("/jobs/{jid}/technical/export")
+def technical_export(request: Request, jid: int):
+    from fastapi.responses import Response as Raw
+    st = ts.state(jid, request.state.org_id)
+    return Raw(ts.pack(st), media_type="application/zip",
+               headers={"Content-Disposition": f'attachment; filename="technical-proposal-{jid}-r{st["revision"] or 0}-{st["approval"]}.zip"'})
+
+
 @app.get("/api/version")
 def api_version():
     return {"version": VERSION, "core": CORE_VERSION, "name": BUILD_NAME}

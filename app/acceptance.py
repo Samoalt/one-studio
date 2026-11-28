@@ -125,11 +125,95 @@ def find(job_id: int, pattern: str) -> int:
     return 0
 
 
+def technical(job_id: int, generate: bool, budget: float | None) -> int:
+    """Build 4 acceptance: the Technical Agent on the real provider and the real workspace, then the full report.
+    With --generate the agent runs now (model calls charged to the workspace budget); without it, the report covers the
+    latest saved revision."""
+    import os
+    import subprocess
+    from collections import Counter
+
+    from . import technical_studio as ts
+    from .config import settings
+    from .models import Task, Usage
+    from .version import BUILD
+    from .worker import run_pending
+    init_db()
+    with session_scope() as s:
+        job = s.get(Job, job_id)
+        org = s.get(Company, job.company_id).org_id
+        if budget is not None:
+            job.spend_limit_usd = budget
+        spent_before = job.spent_usd
+        usage_before = s.query(Usage).count()
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:  # noqa: BLE001
+        commit = ""
+    print(f"\n=== Technical proposal acceptance — workspace {job_id} ===")
+    print(f"build {BUILD}{' (' + commit + ')' if commit else ''}; provider {settings.llm_provider}; models {settings.model_advanced} / {settings.model_light}")
+    if generate:
+        st = ts.state(job_id, org)
+        ts.queue(job_id, org, "acceptance", st["revision"])
+        print("Technical Agent running (this takes a few minutes on a large bill)…")
+        run_pending()
+        with session_scope() as s:
+            t = s.query(Task).filter_by(job_id=job_id, kind="technical_propose").order_by(Task.id.desc()).first()
+            print(f"agent task {t.id}: {t.status}{' — ' + t.error if t.error else ''}")
+    st = ts.state(job_id, org)
+    c, m, r = st["context"], st["model"], st["result"]
+    with session_scope() as s:
+        job = s.get(Job, job_id)
+        calls = s.query(Usage).filter(Usage.id > 0).order_by(Usage.id).all()[usage_before:]
+        print(f"model calls this run: {len(calls)} ({dict(Counter(u.model for u in calls))}); "
+              f"tokens in {sum(u.input_tokens for u in calls):,} out {sum(u.output_tokens for u in calls):,}; "
+              f"cost ${sum(u.cost_usd for u in calls):.2f}; workspace spend ${job.spent_usd:.2f} of ${job.spend_limit_usd:.2f} "
+              f"(was ${spent_before:.2f})")
+    print(f"\nrevision {st['revision']} · {st['approval']}{' · SOURCES CHANGED' if st['stale'] else ''}")
+    print(f"bill: QS run {c['qs']['run_id']} ({'approved' if c['qs']['approved'] else 'not approved'}), {r['coverage']['total']} lines, "
+          f"{r['coverage']['mapped']} mapped to exactly one work package; mapped cost KES {float(r['mapped_cost']):,.0f}")
+    print(f"contract period: {c['completion_period'] or 'not read'} -> {m.get('deadline_workdays')} working days; "
+          f"programme: {r['working_days']} working days; week {m['weekdays']}; start {m.get('start_date') or 'not set'}")
+    print(f"requirements addressed: {r['requirements']['addressed']} of {r['requirements']['total']}")
+    print("\n--- work packages ---")
+    sched = {x["id"]: x for x in r["schedule"]}
+    for a in m["activities"]:
+        x = sched.get(a["id"], {})
+        print(f"{a['id']} {a['title'][:70]} | {len(a['boq_ids'])} lines | {x.get('duration', a.get('duration_days'))} d"
+              f" | start {x.get('early_start', '?')} float {x.get('float', '?')}{' CRITICAL' if x.get('critical') else ''}"
+              f" | {a['source']} | logic {[p['id'] + (p['type'] if p['type'] != 'FS' else '') for p in a.get('predecessors') or []]}"
+              f" | resources {[x2['resource_id'] for x2 in a.get('allocations') or []]}")
+        print(f"     method: {(a.get('methodology') or '')[:260]}")
+    print("\n--- resources ---")
+    for x in c["resources"]:
+        print(f"{x['id']} {x['name']} [{x['kind']}] {x.get('selected') or x.get('role') or ''}"
+              + (f" claimed {x.get('claimed')} evidenced {x.get('evidenced')}" if x["kind"] == "equipment" else ""))
+    print("\n--- documents ---")
+    for k, v in (m.get("documents") or {}).items():
+        print(f"{k}: {len(v.split())} words — {v[:200]!r}")
+    print("\n--- findings ---")
+    for sev in ("blocking", "attention", "authorise"):
+        fs = [f for f in r["findings"] if f["severity"] == sev]
+        print(f"{sev}: {len(fs)}")
+        for f in fs[:40]:
+            print(f"   {f['message'][:200]}")
+    out = os.path.join(settings.storage_dir, "acceptance", f"technical-job{job_id}-r{st['revision'] or 0}.zip")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    open(out, "wb").write(ts.pack(st))
+    print(f"\nproposal pack written: {out}")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--job", type=int)
     p.add_argument("--find", help="show the pages of the company's documents that mention this (a word or pattern)")
+    p.add_argument("--technical", action="store_true", help="build 4: the technical proposal report")
+    p.add_argument("--generate", action="store_true", help="with --technical: run the Technical Agent now (real model calls)")
+    p.add_argument("--budget", type=float, help="with --generate: set the workspace's spending limit in USD first")
     args = p.parse_args()
+    if args.job and args.technical:
+        return technical(args.job, args.generate, args.budget)
     if args.job and args.find:
         return find(args.job, args.find)
     if not args.job:

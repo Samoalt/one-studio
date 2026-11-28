@@ -33,7 +33,13 @@ def _handlers():
         "recompile": lambda t, p: preparation.recompile(t.job_id, t.id, p),
         "prepare_followup": lambda t, p: preparation.prepare_followup(t.job_id, t.id, p, (t.payload or {}).get("keys")),
         "qs_price": lambda t, p: qs.price_task(t, p),
+        "technical_propose": lambda t, p: _technical(t, p),
     }
+
+
+def _technical(t, p):
+    from .technical_studio import propose_task
+    return propose_task(t, p)
 
 
 def _ingest_company(t, p):

@@ -1,0 +1,98 @@
+{% extends "base.html" %}{% block title %}Technical proposal · Job #{{job.id}}{% endblock %}
+{% block body %}
+{% set c = st.context %}{% set m = st.model %}{% set r = st.result %}
+<p class="small"><a href="/jobs/{{job.id}}">← Workspace #{{job.id}}</a> · {{ c.tender }} · {{ c.company }}</p>
+<h1>Technical proposal</h1>
+<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/evidence">Evidence</a><a href="/jobs/{{job.id}}/qs">Pricing (QS)</a><a href="/jobs/{{job.id}}/technical" class="on">Technical proposal</a></div>
+{% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
+{% if err %}<div class="err">{{err}}</div>{% endif %}
+{% for t in st.tasks if t.status in ('pending','running') %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Technical Agent: {{ t.progress or 'queued' }} — this page refreshes itself.</div>{% endfor %}
+{% for t in st.tasks[:1] if t.status in ('failed','blocked_budget') %}<div class="err">Technical Agent stopped: {{ t.error }}</div>{% endfor %}
+
+{% set blocking = r.findings|selectattr('severity','equalto','blocking')|list %}
+{% set attention = r.findings|selectattr('severity','equalto','attention')|list %}
+{% set authorise = r.findings|selectattr('severity','equalto','authorise')|list %}
+<div class="grid" style="grid-template-columns:repeat(5,1fr)">
+  <div class="card kpi"><div class="lab">Programme</div><div class="big">{{ r.working_days or '—' }}</div><div class="small muted">working days{% if m.deadline_workdays %} of {{ m.deadline_workdays }} allowed{% endif %}</div></div>
+  <div class="card kpi"><div class="lab">Work packages</div><div class="big">{{ m.activities|length }}</div><div class="small muted">{{ r.coverage.mapped }} of {{ r.coverage.total }} BoQ lines mapped</div></div>
+  <div class="card kpi"><div class="lab">Requirements</div><div class="big">{{ r.requirements.addressed }} / {{ r.requirements.total }}</div><div class="small muted">addressed in a package or document</div></div>
+  <div class="card kpi"><div class="lab">Needs your help</div><div class="big" style="color:{{ 'var(--bad)' if blocking else 'inherit' }}">{{ blocking|length + attention|length }}</div><div class="small muted">{{ blocking|length }} blocking · {{ authorise|length }} to authorise</div></div>
+  <div class="card kpi"><div class="lab">State</div><div class="big" style="font-size:20px">{{ st.approval }}</div><div class="small muted">revision {{ st.revision or '—' }}{% if st.stale %} · sources changed{% endif %}</div></div>
+</div>
+
+<div class="card row" style="gap:10px;flex-wrap:wrap">
+  <form method="post" action="/jobs/{{job.id}}/technical/generate"><input type="hidden" name="revision" value="{{ st.revision or '' }}">
+    <button {{ 'disabled' if not c.boq }}>{{ 'Draft with the Technical Agent' if not st.revision else 'Redraft what you have not edited' }}</button></form>
+  <a class="btn secondary" href="/jobs/{{job.id}}/technical/proposal" target="_blank">Open the proposal document</a>
+  <a class="btn secondary" href="/jobs/{{job.id}}/technical/export">Download the proposal pack (.zip)</a>
+  <span class="small muted">{% if not c.boq %}Price the bill first (Pricing tab): the work packages come from it.{% else %}Bill: QS run {{ c.qs.run_id }}{{ ' (approved)' if c.qs.approved else ' (not approved yet)' }} · contract period: {{ c.completion_period or 'not read from the tender' }}{% endif %}</span>
+</div>
+
+<div class="tabs">{% for k, l in [('overview','Studio needs your help'),('programme','Programme'),('packages','Work packages'),('documents','Documents'),('resources','Resources'),('requirements','Requirements'),('settings','Calendar')] %}<a href="?tab={{k}}" class="{{ 'on' if tab == k }}">{{ l }}</a>{% endfor %}</div>
+
+{% if tab == 'overview' %}
+<div class="card"><h2 style="margin-top:0">Studio needs your help with</h2>
+{% for f in blocking + attention %}<div class="small" style="margin:3px 0"><span class="{{ 'q-missing' if f.severity == 'blocking' else 'q-review' }}">{{ 'must fix' if f.severity == 'blocking' else 'check' }}</span> {{ f.message }}</div>
+{% else %}<p class="small muted">Nothing: the proposal is complete as far as ONE STUDIO can tell.</p>{% endfor %}</div>
+<div class="card"><h2 style="margin-top:0">You authorise, in one approval</h2>
+<p class="small muted">Approving authorises these assumptions and commitments together; it goes stale if the bill, resources or tender requirements change.</p>
+{% for f in authorise %}<div class="small">• {{ f.message }}</div>{% else %}<p class="small muted">Nothing to authorise yet.</p>{% endfor %}
+{% if me.role in ('owner','admin') and st.revision %}<form method="post" action="/jobs/{{job.id}}/technical/approve" class="row" style="gap:6px;margin-top:10px">
+<input type="hidden" name="revision" value="{{ st.revision }}"><input type="text" name="note" placeholder="what you reviewed (required)" style="width:360px" required>
+<button {{ 'disabled' if blocking }}>Approve revision {{ st.revision }}</button></form>{% if blocking %}<p class="small muted">Fix the blocking items first.</p>{% endif %}{% endif %}
+{% if st.approval == 'approved' %}<p class="small q-ok">Approved: {{ st.approved_note }}</p>{% endif %}</div>
+<div class="card"><h2 style="margin-top:0">History</h2><table>{% for h in st.history %}<tr class="small"><td>rev {{ h.revision }}</td><td>{{ h.state }}</td><td>{{ h.origin }}</td><td>{{ h.actor }}</td><td>{{ h.at|local }}</td><td class="muted">{{ h.note or '' }}</td></tr>{% else %}<tr><td class="muted small">Not saved yet.</td></tr>{% endfor %}</table></div>
+{% endif %}
+
+{% if tab == 'programme' %}
+<div class="card"><h2 style="margin-top:0">Programme {% if r.working_days %}<span class="small muted">{{ r.working_days }} working days{% if m.start_date %} from {{ m.start_date }}{% endif %}</span>{% endif %}</h2>
+{% if r.schedule %}{% set T = r.working_days %}
+<table><tr><th style="width:28%">Work package</th><th class="n">Days</th><th class="n">Float</th><th>{% if m.start_date %}Dates{% else %}Working days{% endif %}</th><th style="width:40%"></th></tr>
+{% for x in r.schedule %}<tr class="small"><td>{{ x.id }} {{ x.title[:60] }}</td><td style="text-align:right">{{ x.duration }}</td><td style="text-align:right">{{ x.float }}</td>
+<td>{% if x.start %}{{ x.start }} → {{ x.finish }}{% else %}{{ x.early_start + 1 }}–{{ x.early_finish }}{% endif %}</td>
+<td><div style="position:relative;height:10px;background:var(--surface-muted)"><div style="position:absolute;left:{{ 100 * x.early_start / T }}%;width:{{ [100 * x.duration / T, 0.8]|max }}%;height:10px;background:{{ 'var(--bad)' if x.critical else 'var(--studio-teal)' }}"></div></div></td></tr>{% endfor %}</table>
+<p class="small muted">Red: critical (no float). Cost phasing by period: {% for k, v in r.phased_cost.items() %}{{ k }} KES {{ '{:,.0f}'.format(v|float) }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+{% else %}<p class="muted">The programme is calculated once every work package has a duration: draft with the Technical Agent, or enter durations under Work packages.</p>{% endif %}</div>
+{% endif %}
+
+{% if tab == 'packages' %}
+<form method="post" action="/jobs/{{job.id}}/technical/save" class="card"><input type="hidden" name="revision" value="{{ st.revision or '' }}"><input type="hidden" name="tab" value="packages">
+<p class="small muted">Logic: e.g. <code>WP002, WP003 SS+2</code>. Resources: e.g. <code>entity:12 x2</code> (ids under Resources). A package you change here is yours: the Technical Agent will not redraft it.</p>
+<table><tr><th style="width:24%">Work package</th><th>Days</th><th>Daily output</th><th>Logic</th><th>Resources</th><th>Method statement</th></tr>
+{% for a in m.activities %}<tr class="small"><td><b>{{ a.id }}</b> {{ a.title[:70] }}<div class="muted">{{ a.boq_ids|length }} lines{% if a.qty %} · {{ '{:,.0f}'.format(a.qty) }} {{ a.unit }}{% endif %} · {{ {'ai':'Technical Agent','person':'you','seed':'from the bill'}[a.source] }}</div></td>
+<td><input type="number" name="d_{{a.id}}" value="{{ a.duration_days if a.duration_days is not none else '' }}" style="width:60px" min="1"></td>
+<td><input type="number" step="any" name="p_{{a.id}}" value="{{ a.productivity if a.productivity is not none else '' }}" style="width:70px" {{ 'disabled' if not a.qty }}></td>
+<td><input type="text" name="pred_{{a.id}}" value="{% for p in a.predecessors %}{{ p.id }}{% if p.type != 'FS' or p.lag %} {{ p.type }}{{ '%+d'|format(p.lag) if p.lag }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}" style="width:110px"></td>
+<td><input type="text" name="alloc_{{a.id}}" value="{% for x in a.allocations %}{{ x.resource_id }}{% if x.quantity != 1 %} x{{ x.quantity|round|int }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}" style="width:120px"></td>
+<td><details><summary class="muted">{{ (a.methodology or 'not written')[:60] }}…</summary><textarea name="m_{{a.id}}" rows="6" style="width:100%">{{ a.methodology }}</textarea></details></td></tr>{% endfor %}</table>
+<button>Save</button></form>
+{% endif %}
+
+{% if tab == 'documents' %}
+<form method="post" action="/jobs/{{job.id}}/technical/save" class="card"><input type="hidden" name="revision" value="{{ st.revision or '' }}"><input type="hidden" name="tab" value="documents">
+{% for k, label in docs.items() if k not in ('programme','resources') %}<h3>{{ label }}{% if k in c.required_documents %} <span class="pill">asked for by the tender</span>{% endif %}</h3>
+<textarea name="doc_{{k}}" rows="8" style="width:100%">{{ m.documents.get(k, '') }}</textarea>{% endfor %}
+<button>Save</button></form>
+{% endif %}
+
+{% if tab == 'resources' %}
+<div class="card"><table><tr><th>Id</th><th>Resource</th><th>Type</th><th>For this tender</th><th class="n">Claimed</th><th class="n">Evidenced</th></tr>
+{% for x in c.resources %}<tr class="small"><td><code>{{ x.id }}</code></td><td>{{ x.name }}</td><td>{{ x.kind }}</td><td>{{ x.selected or x.role or '' }}</td><td style="text-align:right">{{ x.claimed if x.claimed is not none else '' }}</td><td style="text-align:right">{{ x.evidenced if x.kind == 'equipment' else 1 }}</td></tr>{% endfor %}</table>
+<p class="small muted">From the Company Master. Equipment is planned against the evidenced quantity (logbooks, vehicle records, hire agreements); a claimed quantity without evidence is flagged.</p></div>
+{% endif %}
+
+{% if tab == 'requirements' %}
+<div class="card"><table><tr><th>Requirement</th><th>Tender wording</th><th>Asks for</th><th>Source</th></tr>
+{% for q in c.requirements %}<tr class="small"><td>{{ q.label }}</td><td>{{ q.text[:300] }}</td><td>{{ q.documents|join(', ') }}</td><td class="muted">{{ q.source }}</td></tr>{% endfor %}</table></div>
+{% endif %}
+
+{% if tab == 'settings' %}
+<form method="post" action="/jobs/{{job.id}}/technical/save" class="card"><input type="hidden" name="revision" value="{{ st.revision or '' }}"><input type="hidden" name="tab" value="settings">
+<label>Commencement date <input type="date" name="start_date" value="{{ m.start_date }}"></label>
+<label>Contract period (working days) <input type="number" name="deadline_workdays" value="{{ m.deadline_workdays or '' }}"></label>
+<label>Working week (0 = Monday … 6 = Sunday) <input type="text" name="weekdays" value="{{ m.weekdays|join(',') }}"></label>
+<label>Holidays (YYYY-MM-DD, comma separated) <input type="text" name="holidays" value="{{ m.holidays|join(', ') }}" style="width:420px"></label>
+<input type="hidden" name="calendar_confirmed" value="1">
+<p class="small muted">The tender's completion period: {{ c.completion_period or 'not read' }}.</p><button>Save</button></form>
+{% endif %}
+{% endblock %}

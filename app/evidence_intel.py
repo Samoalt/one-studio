@@ -25,7 +25,7 @@ from . import evidence as ev
 from . import kgraph
 from .db import session_scope
 from .models import (Company, CompanyFact, Criterion, Document, Entity, EvidenceAssessment, EvidenceObligationRequest, EvidenceRef,
-                     EvidenceRequestEvent, EvidenceUnit, Job, Tender, TenderFact)
+                     EvidenceRequestEvent, EvidenceUnit, Job, TechnicalRevision, Tender, TenderFact)
 
 CERT_STAMP = re.compile(r"commissioner\s+for\s+oaths|certified\s+(as\s+a\s+)?true\s+copy|certified\s+copy|notary\s+public|"
                         r"advocate\s*(&|and)\s*commissioner", re.I)
@@ -41,7 +41,7 @@ WORKFLOWS = [  # requirements met by another part of ONE STUDIO, not by a compan
     ("security", r"tender\s+security|bid\s+(bond|security)|securing\s+declaration", "Tender security: AutoBonds (build 6)"),
     ("forms", r"form\s+of\s+tender|questionnaire|duly\s+(filled|completed)|signed\s+and\s+stamped|declaration\s+form", "Prepared form (Forms)"),
     ("pricing", r"bills?\s+of\s+quantities|price\s+schedule|priced\s+bo?q", "Priced BoQ (Pricing tab)"),
-    ("technical", r"works\s+program|methodology|work\s+programme", "Technical proposal (Technical Agent — later build)"),
+    ("technical", r"works\s+program|methodology|work\s+programme", "Technical proposal (Technical proposal tab)"),
 ]
 # Status vocabulary. A component is one document for one requirement; a row is one requirement.
 #   verified      a person confirmed the evidence, and every check passes
@@ -949,6 +949,9 @@ def assess(job_id: int, org_id: int, today: date | None = None) -> dict:
                 if cl["workflow"] == "forms":
                     hit = [(k, v) for k, v in forms.items() if _tokens(k) & _tokens(r["text"]) & {"tender", "questionnaire", "business", "confidential"}]
                     note += "; " + "; ".join(f"{k}: {v[0]} of {v[1]} fields prepared" for k, v in hit[:2]) if hit else ""
+                if cl["workflow"] == "technical":
+                    tr = s.query(TechnicalRevision).filter_by(job_id=job_id).order_by(TechnicalRevision.revision.desc()).first()
+                    note += f"; revision {tr.revision} {tr.state}" if tr else "; not drafted yet"
                 if cl["workflow"] == "pricing":
                     from . import qs
                     ap = qs.approved_run(s, job_id)
