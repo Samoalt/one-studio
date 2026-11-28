@@ -88,6 +88,12 @@ class Document(Base):
     type_method: Mapped[str | None] = mapped_column(String(20), nullable=True)  # auto | confirmed
     vault_note: Mapped[str | None] = mapped_column(Text, nullable=True)  # how the type and dates were read (page, wording)
     confirmed_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # a certificate found inside a bundled PDF (e.g. a company profile carrying its certificates): owner_type
+    # "company_section" and the pages it occupies in the parent file. The Forms engine never sees sections.
+    parent_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_from: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_to: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sections_scanned: Mapped[bool] = mapped_column(Boolean, default=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 

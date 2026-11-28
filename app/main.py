@@ -16,7 +16,7 @@ from .config import settings
 from .db import init_db, session_scope
 from .documents import store_upload
 from .models import (
-    MANDATES, Answer, Company, CompanyFact, Criterion, Document, Field, Form, Job, Membership, Organisation, QsRun, Question,
+    MANDATES, Answer, Company, CompanyFact, Criterion, Document, EvidenceLink, Field, Form, Job, Membership, Organisation, QsRun, Question,
     RateBook, Response, Task, Tender, TenderFact, Usage, User,
 )
 from .preparation import condition_met, latest_responses, readiness
@@ -810,14 +810,27 @@ def vault_page(request: Request, cid: int, msg: str = ""):
     today = __import__("datetime").date.today()
     with session_scope() as s:
         c = s.get(Company, cid)
-        docs = s.query(Document).filter_by(owner_type="company", owner_id=cid).order_by(Document.id).all()
+        for d in s.query(Document).filter_by(owner_type="company", owner_id=cid).all():
+            evidence.split_bundle(s, d)
+        docs = evidence.vault_docs(s, cid)
         for d in docs:
             evidence.autofill(s, d)
         s.flush()
         proves = dict(s.query(CompanyFact.document_id, func.count()).filter(CompanyFact.company_id == cid,
                                                                           CompanyFact.superseded_in.is_(None))
                       .group_by(CompanyFact.document_id).all())
-        rows = [dict(d=d, state=evidence.validity(d, None, today), proves=proves.get(d.id, 0)) for d in docs]
+        kids: dict = {}
+        for d in docs:
+            if d.parent_id:
+                kids.setdefault(d.parent_id, []).append(d)
+        rows = []
+        for d in docs:
+            if d.parent_id:
+                continue
+            rows.append(dict(d=d, state=evidence.validity(d, None, today), proves=proves.get(d.id, 0), section=False,
+                             pages=len(d.pages or [])))
+            for k in sorted(kids.get(d.id, []), key=lambda x: x.page_from or 0):
+                rows.append(dict(d=k, state=evidence.validity(k, None, today), proves=0, section=True, pages=0))
         busy = bool(_running(s, kind="ingest_company", payload_key=("company_id", cid)))
         return page(request, "vault.html", c=c, rows=rows, types=evidence.TYPES, msg=msg, busy=busy, refresh=busy)
 
@@ -827,7 +840,7 @@ def vault_update(request: Request, did: int, doc_type: str = F(""), doc_ref: str
                  expires_on: str = F(""), next: str = F("")):
     with session_scope() as s:
         d = s.get(Document, did)
-        if not d or d.owner_type != "company":
+        if not d or d.owner_type not in evidence.VAULT_KINDS:
             raise HTTPException(404)
         if doc_type and doc_type not in evidence.TYPES:
             raise HTTPException(400, "Unknown document type")
@@ -843,6 +856,34 @@ def vault_update(request: Request, did: int, doc_type: str = F(""), doc_ref: str
         cid = d.owner_id
     target = next if next.startswith("/") and not next.startswith("//") else f"/companies/{cid}/vault"
     return back(target + ("&" if "?" in target else "?") + "msg=" + quote("Saved and confirmed"))
+
+
+@app.post("/documents/{did}/sections")
+def vault_add_section(request: Request, did: int, doc_type: str = F(...), first: int = F(...), last: int = F(0)):
+    """A certificate the reader missed inside a bundled file: the person names it and its pages."""
+    with session_scope() as s:
+        d = s.get(Document, did)
+        if not d or d.owner_type != "company":
+            raise HTTPException(404)
+        last = last or first
+        if doc_type not in evidence.TYPES or not 1 <= first <= last <= len(d.pages or []):
+            raise HTTPException(400, f"Choose a type and pages between 1 and {len(d.pages or [])}")
+        sec = evidence.add_section(s, d, doc_type, first, last, method="confirmed")
+        sec.confirmed_by = _user(request)
+        cid = d.owner_id
+    return back(f"/companies/{cid}/vault?msg=" + quote(f"Added: {evidence.TYPES[doc_type][0]}, pages {first}–{last}"))
+
+
+@app.post("/documents/{did}/remove-section")
+def vault_remove_section(did: int):
+    with session_scope() as s:
+        d = s.get(Document, did)
+        if not d or d.owner_type != "company_section":
+            raise HTTPException(404)
+        cid = d.owner_id
+        s.query(EvidenceLink).filter_by(document_id=d.id).delete()
+        s.delete(d)
+    return back(f"/companies/{cid}/vault?msg=" + quote("Section removed"))
 
 
 @app.get("/jobs/{jid}/evidence", response_class=HTMLResponse)

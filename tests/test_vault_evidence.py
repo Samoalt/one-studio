@@ -142,3 +142,57 @@ def test_evidence_for_a_tender():
     assert o.post(f"/documents/{nca}/vault", data={"doc_type": "cv"}).status_code == 404
     with session_scope() as s:
         assert s.get(Document, nca).doc_type == "nca_registration"
+
+
+BUNDLE = [
+    "PAVICON (K) LIMITED Company Profile. About us: we are NCA 2 registered and hold a valid tax compliance certificate.",
+    "CONTENTS 1. Certificate of incorporation 2. Tax compliance certificate 3. National Construction Authority 4. CR12",
+    "REPUBLIC OF KENYA CERTIFICATE OF INCORPORATION No. PVT-123 is incorporated under the Companies Act",
+    "KENYA REVENUE AUTHORITY TAX COMPLIANCE CERTIFICATE Date of Issue: 10/01/2026",
+    "NATIONAL CONSTRUCTION AUTHORITY Contractor registration certificate NCA 2 valid until 30/06/2027",
+    "Conditions of registration (continued from the previous page)",
+    "CR12 company officials and shareholding. Dated: 20/11/2026. Certificate of incorporation PVT-123",
+    "Our projects: market stalls, roads. NCA works category.",
+]
+
+
+def test_certificates_inside_a_bundled_profile():
+    assert evidence.find_sections(BUNDLE) == [("certificate_of_incorporation", 3, 3), ("tax_compliance", 4, 4),
+                                              ("nca_registration", 5, 5), ("cr12", 7, 7)]
+    with session_scope() as s:
+        cid = s.query(Job).order_by(Job.id).first().company_id
+    did = _doc(cid, "PAVICON COMPANY PROFILE 2026.pdf", "x")
+    with session_scope() as s:
+        d = s.get(Document, did)
+        d.pages, d.page_count = BUNDLE, len(BUNDLE)
+    page = client.get(f"/companies/{cid}/vault").text
+    assert "Tax Compliance Certificate — PAVICON COMPANY PROFILE 2026.pdf p4" in page and "A certificate inside it" in page
+    with session_scope() as s:
+        secs = {x.doc_type: x for x in s.query(Document).filter_by(owner_type="company_section", parent_id=did).all()}
+        assert set(secs) == {"certificate_of_incorporation", "tax_compliance", "nca_registration", "cr12"}
+        assert secs["tax_compliance"].expires_on == "2027-01-09" and secs["nca_registration"].expires_on == "2027-06-30"
+        assert secs["cr12"].issued_on == "2026-11-20"
+        assert s.get(Document, did).sections_scanned
+        # the Forms engine reads company documents only: sections never reach fact extraction or document search
+        assert not s.query(Document).filter_by(owner_type="company", parent_id=did).count()
+        tcc_id = secs["tax_compliance"].id
+    client.get(f"/companies/{cid}/vault")  # scanned once: no duplicates on the next visit
+    with session_scope() as s:
+        assert s.query(Document).filter_by(owner_type="company_section", parent_id=did).count() == 4
+    # the person adds a certificate the reader missed (here: page 6), then removes it again
+    r = client.post(f"/documents/{did}/sections", data={"doc_type": "agpo", "first": 6, "last": 6}, follow_redirects=False)
+    assert "Added" in r.headers["location"]
+    assert client.post(f"/documents/{did}/sections", data={"doc_type": "agpo", "first": 9}).status_code == 400
+    with session_scope() as s:
+        agpo = s.query(Document).filter_by(owner_type="company_section", parent_id=did, doc_type="agpo").one()
+        assert agpo.type_method == "confirmed"
+        agpo_id = agpo.id
+    client.post(f"/documents/{agpo_id}/remove-section")
+    with session_scope() as s:
+        assert s.get(Document, agpo_id) is None
+    # a section satisfies a requirement like any document
+    with session_scope() as s:
+        jid = s.query(Job).order_by(Job.id).first().id
+    rows = evidence.assess(jid, today=TODAY)["rows"]
+    tax = next(r for r in rows if r["text"].startswith("Valid Tax Compliance"))
+    assert any(d["id"] == tcc_id for d in tax["docs"])

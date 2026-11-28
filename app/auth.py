@@ -141,7 +141,7 @@ def owner_org(s, kind: str, oid: int) -> int | None:
         d = s.get(Document, oid)
         if not d:
             return None
-        return owner_org(s, "company" if d.owner_type == "company" else "tender", d.owner_id)
+        return owner_org(s, "company" if d.owner_type in ("company", "company_section") else "tender", d.owner_id)
     if kind == "rate_book":
         from .models import RateBook
         rb = s.get(RateBook, oid)

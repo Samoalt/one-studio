@@ -2,7 +2,7 @@
 {% block body %}
 <p class="small"><a href="/companies/{{c.id}}">← {{c.name}}</a></p>
 <h1>Company Vault · {{c.name}}</h1>
-<p class="muted">Every company document: what it is, its number, when it was issued and when it expires, and how many Company Master facts it proves.
+<p class="muted">Certificates inside a bundled file (for example a company profile carrying its certificates) are found page by page and listed under it. Every company document: what it is, its number, when it was issued and when it expires, and how many Company Master facts it proves.
 ONE STUDIO reads the type and dates from the document itself (<i>auto</i>); confirm or correct them once (<i>confirmed</i>) and every tender uses them.</p>
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if busy %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Reading newly uploaded documents… this page refreshes itself.</div>{% endif %}
@@ -11,7 +11,7 @@ ONE STUDIO reads the type and dates from the document itself (<i>auto</i>); conf
 <span class="small muted">Certificates, licences, CR12, tax compliance, NCA, AGPO, audited accounts, CVs, logbooks, completion certificates.</span></form></div>
 <div class="card"><table><tr><th>Document</th><th>Type</th><th>Number</th><th>Issued</th><th>Expires</th><th>Status</th><th style="text-align:right">Facts</th><th></th></tr>
 {% for r in rows %}{% set d = r.d %}<tr>
-<td style="max-width:260px">{{ d.filename }}{% if d.vault_note %}<details class="small"><summary class="muted">how it was read</summary>{{ d.vault_note }}</details>{% endif %}</td>
+<td style="max-width:300px{% if r.section %};padding-left:26px{% endif %}">{% if r.section %}<span class="muted">↳ </span>{% endif %}{{ d.filename }}{% if d.vault_note %}<details class="small"><summary class="muted">how it was read</summary>{{ d.vault_note }}</details>{% endif %}</td>
 <td><select name="doc_type" form="v{{d.id}}"><option value="">— unknown —</option>{% for k, t in types.items() %}<option value="{{k}}" {{ 'selected' if d.doc_type == k }}>{{ t[0] }}</option>{% endfor %}</select></td>
 <td><input type="text" name="doc_ref" form="v{{d.id}}" value="{{ d.doc_ref or '' }}" style="width:130px"></td>
 <td><input type="date" name="issued_on" form="v{{d.id}}" value="{{ d.issued_on or '' }}"></td>
@@ -19,7 +19,13 @@ ONE STUDIO reads the type and dates from the document itself (<i>auto</i>); conf
 <td>{% set st = r.state[0] %}<span class="{{ {'valid':'q-ok','permanent':'q-ok','expiring':'q-review','expired':'q-missing','check':'q-review'}[st] }}">{{ st }}</span>
   <div class="small muted">{{ r.state[1] }}</div><div class="small muted">{{ d.type_method or '' }}{% if d.confirmed_by %} · {{d.confirmed_by}}{% endif %}</div></td>
 <td style="text-align:right">{{ r.proves }}</td>
-<td><form id="v{{d.id}}" method="post" action="/documents/{{d.id}}/vault"><button class="secondary">Confirm</button></form></td></tr>
+<td><form id="v{{d.id}}" method="post" action="/documents/{{d.id}}/vault"><button class="secondary">Confirm</button></form>
+{% if r.section %}<form method="post" action="/documents/{{d.id}}/remove-section" style="margin-top:4px"><button class="link small">remove</button></form>{% endif %}</td></tr>
+{% if not r.section and r.pages >= 3 %}<tr><td colspan="8" class="small" style="padding-left:26px;background:var(--surface-muted)">
+<form method="post" action="/documents/{{d.id}}/sections" class="row" style="gap:6px">This file has {{ r.pages }} pages. A certificate inside it that is not listed:
+<select name="doc_type">{% for k, t in types.items() if k != 'company_profile' %}<option value="{{k}}">{{ t[0] }}</option>{% endfor %}</select>
+page <input type="number" name="first" min="1" max="{{r.pages}}" style="width:70px" required> to <input type="number" name="last" min="1" max="{{r.pages}}" style="width:70px">
+<button class="secondary">Add</button></form></td></tr>{% endif %}
 {% else %}<tr><td colspan="8" class="muted">No documents yet.</td></tr>{% endfor %}</table>
 <p class="small muted">Leave Expires empty for documents that expire a fixed time after issue (tax compliance 12 months, NCA 12 months, AGPO 24 months, business permit to 31 December): it is worked out from the issue date.</p></div>
 {% endblock %}

@@ -110,6 +110,75 @@ def derived_expiry(doc_type: str | None, issued: date | None) -> date | None:
     return None
 
 
+VAULT_KINDS = ("company", "company_section")
+SECTION_TYPES = [k for k in TYPES if k not in ("company_profile", "site_visit_certificate")]
+
+
+def vault_docs(s, company_id: int) -> list[Document]:
+    return (s.query(Document).filter(Document.owner_type.in_(VAULT_KINDS), Document.owner_id == company_id)
+            .order_by(Document.parent_id.is_not(None), Document.parent_id, Document.page_from, Document.id).all())
+
+
+# ------------------------------------------------------------------ bundled PDFs (a profile carrying its certificates)
+
+def page_type(text: str) -> str | None:
+    """A certificate page carries its title in its first lines; narrative pages only mention it. Profile narrative
+    ("about us", "our mission") and contents pages (many certificate names together) are not certificates."""
+    flat = re.sub(r"\s+", " ", text or "")
+    if re.search(TYPES["company_profile"][1], flat[:600], re.I):
+        return None
+    top = flat[:250]
+    hits = [k for k in SECTION_TYPES if re.search(TYPES[k][1], top, re.I)]
+    if len(hits) == 2:
+        return _prefer(hits, top)
+    return hits[0] if len(hits) == 1 else None
+
+
+def _prefer(hits: list[str], top: str) -> str | None:
+    """Two candidates on one page: the one whose wording comes first is the title (a CR12 that mentions the
+    certificate of incorporation is a CR12)."""
+    pos = {k: re.search(TYPES[k][1], top, re.I).start() for k in hits}
+    return min(pos, key=pos.get)
+
+
+def find_sections(pages: list[str]) -> list[tuple[str, int, int]]:
+    """[(type, first page, last page)] — consecutive pages of the same certificate are one section."""
+    out = []
+    for i, t in enumerate(pages or []):
+        k = page_type(t)
+        if k and out and out[-1][0] == k and out[-1][2] == i:  # continues the previous page
+            out[-1] = (k, out[-1][1], i + 1)
+        elif k:
+            out.append((k, i + 1, i + 1))
+    return out
+
+
+def add_section(s, parent: Document, doc_type: str | None, first: int, last: int, method: str = "auto") -> Document:
+    pages = (parent.pages or [])[first - 1:last]
+    label = TYPES[doc_type][0] if doc_type in TYPES else "Section"
+    sec = Document(owner_type="company_section", owner_id=parent.owner_id, parent_id=parent.id, page_from=first, page_to=last,
+                   filename=f"{label} — {parent.filename} p{first}" + (f"–{last}" if last != first else ""),
+                   path=parent.path, sha256=f"{parent.sha256}:p{first}-{last}", page_count=len(pages), pages=pages,
+                   status="section", doc_type=doc_type, type_method=method if doc_type else None,
+                   vault_note=f"found inside {parent.filename}, pages {first}–{last}")
+    s.add(sec)
+    s.flush()
+    autofill(s, sec)
+    return sec
+
+
+def split_bundle(s, doc: Document) -> int:
+    """Once per uploaded company document of 3+ pages: list each certificate inside it as its own vault entry."""
+    if doc.owner_type != "company" or doc.sections_scanned or len(doc.pages or []) < 3:
+        return 0
+    n = 0
+    for k, a, b in find_sections(doc.pages):
+        add_section(s, doc, k, a, b)
+        n += 1
+    doc.sections_scanned = True
+    return n
+
+
 # ------------------------------------------------------------------ reading a document
 
 def classify(filename: str, pages: list[str]) -> tuple[str | None, str]:
@@ -153,7 +222,7 @@ def read_dates(pages: list[str]) -> dict:
 def autofill(s, doc: Document) -> bool:
     """Fill a company document's type and dates once, from its text and the facts that cite it. Confirmed values are
     never overwritten."""
-    if doc.owner_type != "company" or doc.type_method == "confirmed":
+    if doc.owner_type not in VAULT_KINDS or doc.type_method == "confirmed":
         return False
     changed = False
     notes = []
@@ -283,7 +352,9 @@ def assess(job_id: int, today: date | None = None) -> dict:
     today = today or date.today()
     with session_scope() as s:
         job = s.get(Job, job_id)
-        docs = s.query(Document).filter_by(owner_type="company", owner_id=job.company_id).order_by(Document.id).all()
+        for d in s.query(Document).filter_by(owner_type="company", owner_id=job.company_id).all():
+            split_bundle(s, d)
+        docs = vault_docs(s, job.company_id)
         for d in docs:
             autofill(s, d)
         s.flush()
@@ -355,7 +426,7 @@ def link(job_id: int, req_key: str, document_id: int | None, org_id: int, user: 
         job = s.get(Job, job_id)
         if document_id:
             doc = s.get(Document, document_id)
-            if not doc or doc.owner_type != "company" or doc.owner_id != job.company_id:
+            if not doc or doc.owner_type not in VAULT_KINDS or doc.owner_id != job.company_id:
                 raise ValueError("That document is not in this company's vault")
             s.add(EvidenceLink(job_id=job_id, req_key=req_key, document_id=doc.id, evidence_ref_id=ref_for_document(s, doc, org_id, user),
                                decision="linked", note=note or None, decided_by=user))
