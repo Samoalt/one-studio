@@ -72,10 +72,11 @@ rb.addEventListener('change',fill);fill()})();</script>
 </div>
 
 <div class="card"><div class="row"><h2 style="margin:0">QS review</h2><span style="flex:1"></span>
-  <span class="small">Show: <a href="?status={{review}}" class="{{'on' if status==review}}">needs review</a> · <a href="?status=none">no rate</a> · <a href="?status=closest">closest</a> · <a href="?status=">all lines</a></span></div>
+  <span class="small">Show: <a href="?status={{review}}&order={{order}}">needs review</a> · <a href="?status=none&order={{order}}">no rate</a> · <a href="?status=closest&order={{order}}">closest</a> · <a href="?status=&order={{order}}">all lines</a>
+  &nbsp;·&nbsp; Order: {% if order == 'stake' %}<b>money at stake</b> · <a href="?status={{status}}&order=bill">bill order</a>{% else %}<a href="?status={{status}}&order=stake">money at stake</a> · <b>bill order</b>{% endif %}</span></div>
 {% if engine_error %}<div class="err">{{engine_error}}</div>{% endif %}
 <form method="post" action="/jobs/{{job.id}}/qs/reprice">
-<table style="margin-top:8px"><tr><th>Item</th><th>Description</th><th>Unit</th><th style="text-align:right">Qty</th><th>Status</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th><th>Your decision</th></tr>
+<table style="margin-top:8px"><tr><th>Item</th><th>Description</th><th>Unit</th><th style="text-align:right">Qty</th><th>Status</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th><th style="text-align:right" title="The line's amount; for a line with no rate, quantity x the nearest rate-book line (~ estimate)">At stake</th><th>Your decision</th></tr>
 {% for it in lines %}<tr>
   <td class="tag">{{it.id}}</td>
   <td style="max-width:420px"><div>{{ it.resolved or it.text }}</div><div class="small muted">{{ (it.headings or [])|join(' › ') }}</div>
@@ -84,11 +85,12 @@ rb.addEventListener('change',fill);fill()})();</script>
   <td><span class="status q-{{groups.get(it.status,'muted')}}">{{it.status.replace('_',' ')}}</span></td>
   <td style="text-align:right">{{ it.display_rate or ('{:,.2f}'.format(it.rate) if it.rate is not none else '—') }}</td>
   <td style="text-align:right">{{ '{:,.2f}'.format(it.amount) if it.amount is not none else '—' }}</td>
+  <td style="text-align:right" class="small">{% if it._stake %}{{ '~' if it._stake_est }}{{ '{:,.0f}'.format(it._stake) }}{% else %}—{% endif %}</td>
   <td style="min-width:220px">{% if it.kind not in ('fixed','percent') %}
     <input type="text" name="rate_{{it.id}}" placeholder="Rate (KES)" style="margin-bottom:4px">
     {% if it.alternatives %}<select name="alt_{{it.id}}"><option value="">— or a rate-book line —</option>{% for a in it.alternatives[:3] %}<option value="{{a.code}}">{{a.code}} · {{a.description[:50]}} · {{a.rate}}/{{a.unit}}</option>{% endfor %}</select>{% endif %}
   {% else %}<span class="small muted">{{ 'printed in the tender' if it.kind=='fixed' else 'percentage policy' }}</span>{% endif %}</td>
-</tr>{% else %}<tr><td colspan="8" class="muted">No lines in this view.</td></tr>{% endfor %}</table>
+</tr>{% else %}<tr><td colspan="9" class="muted">No lines in this view.</td></tr>{% endfor %}</table>
 {% if lines %}<div class="row" style="margin-top:10px"><button>Save QS decisions and re-price</button><span class="small muted">One save re-prices every line you changed; the run history below keeps every version.</span></div>{% endif %}
 </form></div>
 {% endif %}

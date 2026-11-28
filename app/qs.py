@@ -190,6 +190,27 @@ def items(service_id: str, status: str | None = None) -> list[dict]:
     return _call("GET", f"/v1/boq/{service_id}/items", params=params, timeout=60).json()["items"]
 
 
+def at_stake(it: dict) -> float:
+    """Money riding on a line's QS decision: its amount, or for an unpriced line, quantity x the nearest rate-book
+    alternative (an order of magnitude, shown as an estimate)."""
+    if it.get("amount"):
+        return float(it["amount"])
+    alts = it.get("alternatives") or []
+    try:
+        return float(it.get("qty") or 0) * float(alts[0]["rate"]) if alts else 0.0
+    except (TypeError, ValueError, KeyError):
+        return 0.0
+
+
+def sort_lines(lines: list[dict], order: str) -> list[dict]:
+    for it in lines:
+        it["_stake"] = at_stake(it)
+        it["_stake_est"] = not it.get("amount") and it["_stake"] > 0
+    if order == "stake":
+        return sorted(lines, key=lambda i: -i["_stake"])
+    return lines
+
+
 def file_stream(service_id: str, name: str):
     if name not in FILES:
         raise ValueError("Unknown file")

@@ -582,7 +582,7 @@ def _user(request) -> str:
 
 
 @app.get("/jobs/{jid}/qs", response_class=HTMLResponse)
-def qs_page(request: Request, jid: int, status: str = qs.REVIEW_STATUSES, msg: str = "", err: str = ""):
+def qs_page(request: Request, jid: int, status: str = qs.REVIEW_STATUSES, msg: str = "", err: str = "", order: str = "stake"):
     with session_scope() as s:
         job = s.get(Job, jid)
         if not job:
@@ -601,7 +601,7 @@ def qs_page(request: Request, jid: int, status: str = qs.REVIEW_STATUSES, msg: s
         lines, engine_error = [], None
         if latest:
             try:
-                lines = qs.items(latest.service_id, status or None)
+                lines = qs.sort_lines(qs.items(latest.service_id, status or None), order)
             except Exception as e:  # noqa: BLE001
                 engine_error = str(e)
         busy = bool(current and current.status in ("pending", "running"))
@@ -618,7 +618,7 @@ def qs_page(request: Request, jid: int, status: str = qs.REVIEW_STATUSES, msg: s
         return page(request, "qs.html", controls=controls, control_rows=control_rows, job=job, company=company, tender=tender, books=books, runs=runs, latest=latest,
                     current=current, approved=approved, price=price, stale=stale, book_names=book_names, docs=docs,
                     lines=lines, status=status, engine_error=engine_error, engine_ok=qs.available(), busy=busy,
-                    refresh=busy, groups=qs.STATUS_GROUP, review=qs.REVIEW_STATUSES, msg=msg, err=err, files=qs.FILES)
+                    refresh=busy, groups=qs.STATUS_GROUP, review=qs.REVIEW_STATUSES, msg=msg, err=err, files=qs.FILES, order=order)
 
 
 @app.post("/jobs/{jid}/qs/price")
