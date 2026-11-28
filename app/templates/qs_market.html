@@ -3,7 +3,7 @@
 {% block body %}
 <p class="small"><a href="/jobs/{{job.id}}">← Workspace #{{job.id}}</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a></p>
 <h1>Market prices · {{company.name}}</h1>
-<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/qs">Pricing (QS)</a><a href="/jobs/{{job.id}}/qs/market" class="on">Market prices</a></div>
+<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/evidence">Evidence</a><a href="/jobs/{{job.id}}/qs">Pricing (QS)</a><a href="/jobs/{{job.id}}/qs/market" class="on">Market prices</a></div>
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
 {% if engine_error %}<div class="err">{{engine_error}}</div>{% endif %}

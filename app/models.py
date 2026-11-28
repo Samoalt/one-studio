@@ -80,6 +80,14 @@ class Document(Base):
     page_count: Mapped[int] = mapped_column(Integer, default=0)
     pages: Mapped[list] = mapped_column(JSON, default=list)  # list[str] text per page
     status: Mapped[str] = mapped_column(String(40), default="uploaded")
+    # ONE STUDIO build 3 — Company Vault: what the document is, its dates and how that was established
+    doc_type: Mapped[str | None] = mapped_column(String(60), nullable=True)  # see evidence.TYPES
+    doc_ref: Mapped[str | None] = mapped_column(String(120), nullable=True)  # certificate / registration number
+    issued_on: Mapped[str | None] = mapped_column(String(10), nullable=True)  # YYYY-MM-DD
+    expires_on: Mapped[str | None] = mapped_column(String(10), nullable=True)  # YYYY-MM-DD
+    type_method: Mapped[str | None] = mapped_column(String(20), nullable=True)  # auto | confirmed
+    vault_note: Mapped[str | None] = mapped_column(Text, nullable=True)  # how the type and dates were read (page, wording)
+    confirmed_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
@@ -415,6 +423,7 @@ class EvidenceRef(Base):
     as_of: Mapped[str | None] = mapped_column(String(20), nullable=True)  # date shown on the source (YYYY-MM-DD)
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     path: Mapped[str | None] = mapped_column(String(800), nullable=True)  # stored file, for uploads
+    document_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # a Company Vault document (build 3)
     sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
     captured_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
@@ -471,4 +480,37 @@ class MarketSearch(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class EvidenceLink(Base):
+    """ONE STUDIO build 3: a person's decision about one tender requirement's evidence — this document satisfies it,
+    or it does not apply / is waived. Automatic matches are computed live; only decisions are stored."""
+
+    __tablename__ = "evidence_links"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    req_key: Mapped[str] = mapped_column(String(200))
+    document_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    evidence_ref_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    decision: Mapped[str] = mapped_column(String(20))  # linked | not_applicable
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class EvidenceRequest(Base):
+    """ONE STUDIO build 3: one document asked of the contractor for a workspace, tracked until it arrives."""
+
+    __tablename__ = "evidence_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    title: Mapped[str] = mapped_column(String(400))
+    covers: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source: Mapped[str] = mapped_column(String(20), default="forms")  # forms (unresolved form fields) | requirement
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="open")  # open | requested | received | resolved | waived
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
 

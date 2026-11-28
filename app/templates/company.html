@@ -4,6 +4,7 @@
 {% block body %}
 <p class="small"><a href="/">← Workspace</a></p>
 <h1>{{c.name}}</h1>
+<p><a href="/companies/{{c.id}}/vault" class="btn secondary">Company Vault — documents, dates and validity →</a></p>
 <p class="muted">Company Master v{{c.master_version}} · {{nfacts}} facts. Each fact keeps its source document, page and excerpt.</p>
 <div class="grid">
 <div class="card"><h2 style="margin-top:0">Evidence</h2>

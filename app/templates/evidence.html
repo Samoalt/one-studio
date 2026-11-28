@@ -1,0 +1,42 @@
+{% extends "base.html" %}{% block title %}Evidence · Job #{{job.id}}{% endblock %}
+{% block body %}
+<p class="small"><a href="/jobs/{{job.id}}">← Workspace #{{job.id}}</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a> · <a href="/companies/{{company.id}}/vault">{{company.name}} vault</a></p>
+<h1>Evidence · {{company.name}}</h1>
+<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/evidence" class="on">Evidence</a><a href="/jobs/{{job.id}}/qs">Pricing (QS)</a><a href="/jobs/{{job.id}}/qs/market">Market prices</a></div>
+{% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
+{% if err %}<div class="err">{{err}}</div>{% endif %}
+{% if busy %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Reading newly uploaded documents… this page refreshes itself.</div>{% endif %}
+{% set n = a.rows|length %}{% set c = a.counts %}
+<div class="grid" style="grid-template-columns:repeat(4,1fr)">
+  <div class="card kpi"><div class="lab">Requirements met</div><div class="big">{{ c.get('satisfied',0) }} / {{ n - c.get('not_applicable',0) - c.get('elsewhere',0) }}</div><div class="small muted">{{ c.get('elsewhere',0) }} met in Forms, Pricing or AutoBonds</div></div>
+  <div class="card kpi"><div class="lab">Gaps</div><div class="big" style="color:{{ 'var(--bad)' if c.get('missing',0)+c.get('expired',0) else 'inherit' }}">{{ c.get('missing',0) + c.get('expired',0) + c.get('unmatched',0) }}</div><div class="small muted">missing {{c.get('missing',0)}} · expired {{c.get('expired',0)}} · to link {{c.get('unmatched',0)}}</div></div>
+  <div class="card kpi"><div class="lab">To check</div><div class="big">{{ c.get('expiring',0) + c.get('check',0) + c.get('partial',0) }}</div><div class="small muted">expiring {{c.get('expiring',0)}} · dates unknown {{c.get('check',0)}} · partial {{c.get('partial',0)}}</div></div>
+  <div class="card kpi"><div class="lab">Closing date</div><div class="big" style="font-size:22px">{{ a.closing.strftime('%d %b %Y') if a.closing else '—' }}</div><div class="small muted">documents must be valid on this date</div></div>
+</div>
+
+<div class="card"><h2 style="margin-top:0">Requirements</h2>
+<table><tr><th>Requirement</th><th>Status</th><th>Document(s)</th><th>Decide</th></tr>
+{% set cls = {'satisfied':'q-ok','not_applicable':'q-muted','elsewhere':'q-derived','partial':'q-review','check':'q-review','expiring':'q-review','expired':'q-missing','missing':'q-missing','unmatched':'q-missing'} %}
+{% set lab = {'satisfied':'met','not_applicable':'not applicable','elsewhere':'elsewhere','partial':'partly met','check':'check dates','expiring':'expires before closing','expired':'expired','missing':'missing','unmatched':'link a document'} %}
+{% for r in a.rows %}<tr>
+<td style="max-width:360px">{{ r.text }}<div class="small muted">{{ r.source }}{% if r.max_age %} · not older than {{r.max_age}} months{% endif %}{% if r.count > 1 %} · {{r.count}} needed{% endif %}</div></td>
+<td><span class="{{ cls[r.status] }}">{{ lab[r.status] }}</span><div class="small muted">{{ r.note }}</div></td>
+<td class="small">{% for d in r.docs %}<div>{{ d.filename }} <span class="muted">· {{ d.note }}{% if d.linked %} · linked{% endif %}</span></div>{% else %}<span class="muted">—</span>{% endfor %}</td>
+<td style="min-width:230px">{% if r.status != 'elsewhere' %}<form method="post" action="/jobs/{{job.id}}/evidence/link" class="row" style="gap:4px">
+<input type="hidden" name="req_key" value="{{ r.key }}"><select name="document_id" style="max-width:190px"><option value="">— choose —</option>
+{% for d in a.docs %}<option value="{{d.id}}">{{ d.filename[:40] }}</option>{% endfor %}<option value="na">Not applicable</option>{% if r.docs|selectattr('linked')|list or r.status == 'not_applicable' %}<option value="unlink">Undo my decision</option>{% endif %}</select>
+<button class="secondary small">Save</button></form>{% endif %}</td>
+</tr>{% else %}<tr><td colspan="4" class="muted">No requirements found for this tender yet (analyse the tender first).</td></tr>{% endfor %}</table></div>
+
+<div class="card"><div class="row"><h2 style="margin:0">Evidence requests</h2><span style="flex:1"></span>
+<form method="post" action="/companies/{{company.id}}/documents" enctype="multipart/form-data" class="row"><input type="hidden" name="next" value="/jobs/{{job.id}}/evidence">
+<input type="file" name="files" multiple accept=".pdf,.docx,.txt"><button class="secondary">Upload received documents</button></form></div>
+<p class="small muted">What to ask {{company.name}} for: the documents the forms still need and the gaps above. Each closes by itself once the document is uploaded and does its job.</p>
+<table><tr><th>Document</th><th>Why</th><th>Status</th><th></th></tr>
+{% for q in reqs if q.status != 'resolved' %}<tr><td>{{ q.title }}{% if q.count > 1 %}<div class="small muted">resolves {{q.count}} form items</div>{% endif %}</td>
+<td class="small" style="max-width:420px">{{ q.covers }}</td>
+<td><span class="{{ {'open':'q-missing','requested':'q-review','received':'q-derived','waived':'q-muted'}[q.status] }}">{{ q.status }}</span>{% if q.updated_by %}<div class="small muted">{{q.updated_by}}</div>{% endif %}{% if q.note %}<div class="small">{{q.note}}</div>{% endif %}</td>
+<td><form method="post" action="/jobs/{{job.id}}/evidence/requests/{{q.id}}" class="row" style="gap:4px"><select name="status">{% for st in ['open','requested','received','waived'] %}<option {{ 'selected' if q.status==st }}>{{st}}</option>{% endfor %}</select><input type="text" name="note" placeholder="note" style="width:120px"><button class="secondary">Save</button></form></td></tr>
+{% else %}<tr><td colspan="4" class="muted">Nothing outstanding.</td></tr>{% endfor %}</table>
+{% set done = reqs|selectattr('status','equalto','resolved')|list %}{% if done %}<p class="small muted">{{ done|length }} earlier request(s) resolved.</p>{% endif %}</div>
+{% endblock %}

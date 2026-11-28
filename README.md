@@ -80,7 +80,7 @@ and the copy proves itself by recompiling every job and comparing the results.
 | **1** | **Studio shell on the core** (this release) | Organisations, users, roles, sign-in; Companies, My Tenders, preparation workspace; Forms Lab 2.6.3 core; one-time Forms Lab import | Kajiado (job 2) opens with the same answers as in Forms Lab 2.6.3; ⟳ Recompile changes nothing |
 | 2 | **QS service** (1.1.0, this release) | `services/qs-boq` in compose; *Price BoQ* in the tender workspace; review table; approved total → Form of Tender price (one value, referenced); Market Agent behind a flag | Kajiado BoQ priced; reprice keeps history; tender price on the form = approved QS total |
 | 2b | **Construction Cost Intelligence: Price Library, Market Agent, Price Index** (1.2.0, this release) | See section 2b | A market price accepted on one tender is proposed on the next; the index shows a price history per item |
-| 3 | **Evidence Manager** | Document types, expiry, "what this proves"; per-tender attachment list from the requirements; gaps → evidence requests | Each mandatory requirement shows the attachment that satisfies it, or the gap |
+| 3 | **Evidence Manager** (1.3.0, this release) | Document types, expiry, "what this proves"; per-tender attachment list from the requirements; gaps → evidence requests | Each mandatory requirement shows the attachment that satisfies it, or the gap |
 | 4 | **Submission Studio** | The Document Design and Composition Engine (themes, covers, dividers, TOC, bookmarks) rendering forms + priced BoQ + attachments; submission gate from the Examiner | One designed PDF package for Kajiado, in order, with page numbers and bookmarks |
 | 5 | **AutoBonds** | Tender security request from the spine (amount, validity, beneficiary, approved price); status back into the workspace | Sandbox request and response round-trip. *Needs: AutoBonds API docs and sandbox credentials* |
 | 6 | **Commercial pilot hardening** | Backups, audit log, invitations and password reset, usage limits per organisation, deployment off the laptop | A second contractor prepares a real tender without our help |
@@ -174,6 +174,38 @@ cd services/qs-boq && pytest -q                                         # QS eng
 ```
 
 ---
+
+## 4b. What build 3 contains (1.3.0)
+
+- **Company Vault** (company page → Vault):
+  - every company document with its type, number, issue and expiry dates, validity, and how many Company Master
+    facts it proves;
+  - types and dates are read without AI, from the file name, the text ("Valid until …", "Date of issue …") and the
+    facts already extracted; a person confirms or corrects them once.
+  - Expiry is worked out where the type fixes it: tax compliance 12 months, NCA 12 months, AGPO 24 months, business
+    permit to 31 December.
+  - A company profile is recognised as a profile, even though it mentions every certificate.
+- **Evidence tab** in each workspace:
+  - every mandatory requirement and qualification criterion (CVs, completion certificates, logbooks, audited
+    accounts), each with its status:
+    - met
+    - missing
+    - expired
+    - expires before the closing date
+    - too old for "not older than N months"
+    - dates unknown
+    - partly met (e.g. 2 of 3 CVs)
+    - met elsewhere (tender security → AutoBonds; priced BoQ → Pricing; forms → Forms)
+  - a person can link a document by hand or mark a requirement not applicable; only those decisions are stored, and
+    links are evidence references (`evidence_refs`, the same contract as the Price Library).
+- **Evidence requests:**
+  - one list of what to ask the contractor for: documents the forms still need plus requirement gaps, one name per
+    document;
+  - status open, requested, received or waived;
+  - each closes by itself once the uploaded document does its job.
+- **Matching rules learned from testing:**
+  - a requirement naming NCA is never met by a certificate of incorporation;
+  - an undated CR12 cannot meet "not older than 6 months".
 
 ## 4a. What build 2b contains (1.2.0)
 

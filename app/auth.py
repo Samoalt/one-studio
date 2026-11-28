@@ -118,7 +118,7 @@ def authenticate(email: str, password: str) -> tuple[int, int] | None:
 _OWNED = [
     (re.compile(r"^/companies/(\d+)"), "company"), (re.compile(r"^/tenders/(\d+)"), "tender"),
     (re.compile(r"^/(?:api/)?jobs/(\d+)"), "job"), (re.compile(r"^/facts/(\d+)"), "fact"), (re.compile(r"^/tasks/(\d+)"), "task"),
-    (re.compile(r"^/rate-books/(\d+)"), "rate_book"),
+    (re.compile(r"^/rate-books/(\d+)"), "rate_book"), (re.compile(r"^/documents/(\d+)"), "document"),
 ]
 
 
@@ -136,6 +136,12 @@ def owner_org(s, kind: str, oid: int) -> int | None:
     if kind == "fact":
         f = s.get(CompanyFact, oid)
         return owner_org(s, "company", f.company_id) if f else None
+    if kind == "document":
+        from .models import Document
+        d = s.get(Document, oid)
+        if not d:
+            return None
+        return owner_org(s, "company" if d.owner_type == "company" else "tender", d.owner_id)
     if kind == "rate_book":
         from .models import RateBook
         rb = s.get(RateBook, oid)

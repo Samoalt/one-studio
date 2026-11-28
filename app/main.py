@@ -1,6 +1,7 @@
 """ONE STUDIO web application (FastAPI + server-rendered pages) on the Forms Lab knowledge core."""
 import json
 import os
+import re
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form as F, HTTPException, Request, UploadFile
@@ -9,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func
 
-from . import auth, budget, exports, inspector, preparation, pricelib, qs
+from . import auth, budget, evidence, exports, inspector, preparation, pricelib, qs
 from .version import CORE_VERSION, NAME as BUILD_NAME, VERSION
 from .config import settings
 from .db import init_db, session_scope
@@ -193,14 +194,14 @@ def create_company(request: Request, name: str = F("")):
 
 
 @app.post("/companies/{cid}/documents")
-async def upload_company_docs(cid: int, files: list[UploadFile] = File(...)):
+async def upload_company_docs(cid: int, files: list[UploadFile] = File(...), next: str = F("")):
     for f in files:
         if f.filename:
             store_upload("company", cid, f.filename, await f.read())
     with session_scope() as s:
         if not _running(s, kind="ingest_company", payload_key=("company_id", cid)):
             preparation.enqueue(s, "ingest_company", None, {"company_id": cid})
-    return back(f"/companies/{cid}")
+    return back(next if next.startswith("/") and not next.startswith("//") else f"/companies/{cid}")
 
 
 @app.get("/companies/{cid}", response_class=HTMLResponse)
@@ -800,6 +801,85 @@ def price_library_settings(request: Request, supply_only_uplift_pct: float = F(.
 @app.get("/price-index", response_class=HTMLResponse)
 def price_index_page(request: Request, q: str = ""):
     return page(request, "price_index.html", q=q, rows=pricelib.index(request.state.org_id, q))
+
+
+# ---------------------------------------------------------------- build 3: Company Vault and Evidence
+
+@app.get("/companies/{cid}/vault", response_class=HTMLResponse)
+def vault_page(request: Request, cid: int, msg: str = ""):
+    today = __import__("datetime").date.today()
+    with session_scope() as s:
+        c = s.get(Company, cid)
+        docs = s.query(Document).filter_by(owner_type="company", owner_id=cid).order_by(Document.id).all()
+        for d in docs:
+            evidence.autofill(s, d)
+        s.flush()
+        proves = dict(s.query(CompanyFact.document_id, func.count()).filter(CompanyFact.company_id == cid,
+                                                                          CompanyFact.superseded_in.is_(None))
+                      .group_by(CompanyFact.document_id).all())
+        rows = [dict(d=d, state=evidence.validity(d, None, today), proves=proves.get(d.id, 0)) for d in docs]
+        busy = bool(_running(s, kind="ingest_company", payload_key=("company_id", cid)))
+        return page(request, "vault.html", c=c, rows=rows, types=evidence.TYPES, msg=msg, busy=busy, refresh=busy)
+
+
+@app.post("/documents/{did}/vault")
+def vault_update(request: Request, did: int, doc_type: str = F(""), doc_ref: str = F(""), issued_on: str = F(""),
+                 expires_on: str = F(""), next: str = F("")):
+    with session_scope() as s:
+        d = s.get(Document, did)
+        if not d or d.owner_type != "company":
+            raise HTTPException(404)
+        if doc_type and doc_type not in evidence.TYPES:
+            raise HTTPException(400, "Unknown document type")
+        for v in (issued_on, expires_on):
+            if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+                raise HTTPException(400, "Dates as YYYY-MM-DD")
+        d.doc_type, d.doc_ref = doc_type or None, doc_ref.strip() or None
+        d.issued_on, d.expires_on = issued_on or None, expires_on or None
+        if d.issued_on and not d.expires_on:
+            de = evidence.derived_expiry(d.doc_type, __import__("datetime").date.fromisoformat(d.issued_on))
+            d.expires_on = de.isoformat() if de else None
+        d.type_method, d.confirmed_by = "confirmed", _user(request)
+        cid = d.owner_id
+    target = next if next.startswith("/") and not next.startswith("//") else f"/companies/{cid}/vault"
+    return back(target + ("&" if "?" in target else "?") + "msg=" + quote("Saved and confirmed"))
+
+
+@app.get("/jobs/{jid}/evidence", response_class=HTMLResponse)
+def evidence_page(request: Request, jid: int, msg: str = "", err: str = ""):
+    a = evidence.assess(jid)
+    reqs = evidence.sync_requests(jid, a)
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        company, tender = s.get(Company, job.company_id), s.get(Tender, job.tender_id)
+        busy = bool(_running(s, kind="ingest_company", payload_key=("company_id", job.company_id)))
+        return page(request, "evidence.html", job=job, company=company, tender=tender, a=a, reqs=reqs, types=evidence.TYPES,
+                    msg=msg, err=err, busy=busy, refresh=busy)
+
+
+@app.post("/jobs/{jid}/evidence/link")
+def evidence_link(request: Request, jid: int, req_key: str = F(...), document_id: str = F(""), note: str = F("")):
+    try:
+        if document_id == "unlink":
+            evidence.unlink(jid, req_key)
+        else:
+            evidence.link(jid, req_key, int(document_id) if document_id.isdigit() else None, request.state.org_id, _user(request), note)
+    except ValueError as e:
+        return back(f"/jobs/{jid}/evidence?err=" + quote(str(e)))
+    return back(f"/jobs/{jid}/evidence?msg=" + quote("Saved"))
+
+
+@app.post("/jobs/{jid}/evidence/requests/{rid}")
+def evidence_request_update(request: Request, jid: int, rid: int, status: str = F(...), note: str = F("")):
+    if status not in ("open", "requested", "received", "waived"):
+        raise HTTPException(400)
+    with session_scope() as s:
+        q = s.get(evidence.EvidenceRequest, rid)
+        if not q or q.job_id != jid:
+            raise HTTPException(404)
+        q.status, q.note, q.updated_by = status, note.strip() or q.note, _user(request)
+        q.updated_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    return back(f"/jobs/{jid}/evidence")
 
 
 @app.get("/api/version")
