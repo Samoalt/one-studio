@@ -50,7 +50,9 @@ def _doc(cid, name, text, **kw):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     open(path, "w").write(text)
     with session_scope() as s:
-        d = Document(owner_type="company", owner_id=cid, filename=name, path=path, sha256=name, page_count=1, pages=[text],
+        import hashlib
+        d = Document(owner_type="company", owner_id=cid, filename=name, path=path, sha256=hashlib.sha256(name.encode()).hexdigest(),
+                     page_count=1, pages=[text],
                      status="extracted", **kw)
         s.add(d)
         s.flush()

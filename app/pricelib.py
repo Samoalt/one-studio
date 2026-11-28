@@ -312,8 +312,9 @@ def poll(search_id: int, org_id: int) -> dict:
             for c in res.get("candidates") or []:
                 if not c.get("usable") or not c.get("unit_price"):
                     continue
-                ev = EvidenceRef(org_id=None, kind="web_page", title=c.get("url_title") or c.get("product"), url=c.get("url"),
-                                 supplier=c.get("supplier"), as_of=(c.get("as_of") or "")[:10] or None,
+                ev = EvidenceRef(org_id=None, kind="web_page", title=(c.get("url_title") or c.get("product") or "")[:500] or None,
+                                 url=(c.get("url") or "")[:1000] or None, supplier=(c.get("supplier") or "")[:300] or None,
+                                 as_of=(c.get("as_of") or "")[:10] or None,
                                  excerpt=f"{c.get('product')} — {c.get('currency', 'KES')} {c.get('price')} ({c.get('sold_as') or 'each'})")
                 s.add(ev)
                 s.flush()
@@ -322,8 +323,10 @@ def poll(search_id: int, org_id: int) -> dict:
                     hint=ln["search_hint"][:300], key=norm_key(ln["search_hint"]), spec=ln.get("spec") or {}, unit=ln["unit"],
                     price=float(c["unit_price"]), price_as_given=c.get("price"), vat_as_given=c.get("vat"),
                     price_basis="supply_and_fix" if c.get("price_basis") == "supply_and_fix" else "supply",
-                    region=region, supplier=c.get("supplier"), observed_on=(c.get("as_of") or date.today().isoformat())[:10],
-                    category=ln.get("bill"), tender_id=tender_id, job_id=job_id, item_id=ln["item_id"], evidence_id=ev.id))
+                    region=(region or "")[:80] or None, supplier=(c.get("supplier") or "")[:300] or None,
+                    observed_on=(c.get("as_of") or date.today().isoformat())[:10],
+                    category=(ln.get("bill") or "")[:300] or None, tender_id=tender_id, job_id=job_id, item_id=ln["item_id"][:20],
+                    evidence_id=ev.id))
                 added += 1
         ms = s.get(MarketSearch, search_id)
         ms.state = "failed" if state == "error" else "done"
@@ -418,7 +421,7 @@ def record_approved(run_id: int, org_id: int, user: str | None) -> int:
     rates = {i["id"]: i for i in qs.items(sid, "user,market")}
     n = 0
     with session_scope() as s:
-        ev = EvidenceRef(org_id=org_id, kind="qs_decision", title=f"QS-approved pricing run {run_id} — {tender_title}",
+        ev = EvidenceRef(org_id=org_id, kind="qs_decision", title=f"QS-approved pricing run {run_id} — {tender_title}"[:500],
                          captured_by=user, excerpt=f"Approved BoQ total; {len(lines)} QS-decided line(s)")
         s.add(ev)
         s.flush()
@@ -432,7 +435,8 @@ def record_approved(run_id: int, org_id: int, user: str | None) -> int:
                 scope="private", org_id=org_id, source="approved_tender_rate", description=ln["description"][:2000],
                 hint=ln["search_hint"][:300], key=norm_key(ln["search_hint"]), spec=ln.get("spec") or {}, unit=ln["unit"],
                 price=float(it["rate"]), price_basis="rate", installation_scope="complete bill rate as approved",
-                region=region, observed_on=date.today().isoformat(), approval="qs_approved", category=ln.get("bill"),
+                region=(region or "")[:80] or None, observed_on=date.today().isoformat(), approval="qs_approved",
+                category=(ln.get("bill") or "")[:300] or None,
                 tender_id=tender_id, job_id=job_id, item_id=ln["item_id"], evidence_id=ev.id, created_by=user))
             n += 1
     return n
@@ -496,7 +500,7 @@ def import_list(org_id: int, kind: str, data: bytes, filename: str, user: str | 
     today = date.today().isoformat()
     with session_scope() as s:
         ev = EvidenceRef(org_id=None if shared else org_id, kind="supplier_catalogue" if shared else "price_list",
-                         title=filename, supplier=supplier or None, as_of=today, path=path, sha256=digest, captured_by=user,
+                         title=filename[:500], supplier=(supplier or "")[:300] or None, as_of=today, path=path, sha256=digest, captured_by=user,
                          excerpt=f"{len(rows)} priced rows")
         s.add(ev)
         s.flush()
@@ -509,9 +513,9 @@ def import_list(org_id: int, kind: str, data: bytes, filename: str, user: str | 
             s.add(PriceObservation(
                 scope="shared" if shared else "private", org_id=None if shared else org_id, source=kind,
                 description=str(r["description"])[:2000], hint=d["hint"][:300], key=norm_key(d["hint"]), spec=d["spec"],
-                unit=d["unit"], price=round(price, 2), price_as_given=r["price"], vat_as_given=vat,
+                unit=d["unit"][:20], price=round(price, 2), price_as_given=r["price"], vat_as_given=vat,
                 price_basis="rate" if basis == "rate" else ("supply_and_fix" if basis == "supply_and_fix" else "supply"),
-                region=str(r.get("region") or region or "") or None, supplier=str(r.get("supplier") or supplier or "") or None,
+                region=str(r.get("region") or region or "")[:80] or None, supplier=str(r.get("supplier") or supplier or "")[:300] or None,
                 observed_on=today, approval="observed", evidence_id=ev.id, created_by=user))
         return len(rows)
 

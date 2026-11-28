@@ -11,6 +11,7 @@ unknown. Form attachments the Forms engine could not resolve become tracked evid
 Links are evidence references (evidence_refs, the contract the Price Library already uses), so the Submission
 Studio can assemble exactly the documents relied on.
 """
+import hashlib
 import re
 from datetime import date, datetime, timedelta, timezone
 
@@ -157,8 +158,9 @@ def add_section(s, parent: Document, doc_type: str | None, first: int, last: int
     pages = (parent.pages or [])[first - 1:last]
     label = TYPES[doc_type][0] if doc_type in TYPES else "Section"
     sec = Document(owner_type="company_section", owner_id=parent.owner_id, parent_id=parent.id, page_from=first, page_to=last,
-                   filename=f"{label} — {parent.filename} p{first}" + (f"–{last}" if last != first else ""),
-                   path=parent.path, sha256=f"{parent.sha256}:p{first}-{last}", page_count=len(pages), pages=pages,
+                   filename=(f"{label} — {parent.filename} p{first}" + (f"–{last}" if last != first else ""))[:400],
+                   path=parent.path, page_count=len(pages), pages=pages,
+                   sha256=hashlib.sha256(f"{parent.sha256}:p{first}-{last}".encode()).hexdigest(),  # fits the 64-character column
                    status="section", doc_type=doc_type, type_method=method if doc_type else None,
                    vault_note=f"found inside {parent.filename}, pages {first}–{last}")
     s.add(sec)
@@ -215,7 +217,7 @@ def read_dates(pages: list[str]) -> dict:
         if "doc_ref" not in out:
             m = REFNO.search(t)
             if m:
-                out["doc_ref"] = m.group(1)
+                out["doc_ref"] = m.group(1)[:120]
     return out
 
 
@@ -414,7 +416,7 @@ def assess(job_id: int, today: date | None = None) -> dict:
 def ref_for_document(s, doc: Document, org_id: int, user: str | None) -> int:
     ev = s.query(EvidenceRef).filter_by(document_id=doc.id, kind="document").first()
     if not ev:
-        ev = EvidenceRef(org_id=org_id, kind="document", title=doc.filename, document_id=doc.id, path=doc.path, sha256=doc.sha256,
+        ev = EvidenceRef(org_id=org_id, kind="document", title=doc.filename[:500], document_id=doc.id, path=doc.path, sha256=doc.sha256,
                          as_of=doc.issued_on, captured_by=user, excerpt=(TYPES.get(doc.doc_type or "", ("",))[0] or None))
         s.add(ev)
         s.flush()
