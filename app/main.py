@@ -914,6 +914,15 @@ def evidence_decide(request: Request, jid: int, key: str = F(...), decision: str
     return back(f"/jobs/{jid}/evidence?msg=" + quote("Recorded"))
 
 
+@app.post("/jobs/{jid}/evidence/person")
+def evidence_choose_person(request: Request, jid: int, key: str = F(...), name: str = F(...)):
+    try:
+        ei.choose_person(jid, request.state.org_id, _user(request), key, name)
+    except ValueError as e:
+        return back(f"/jobs/{jid}/evidence?err=" + quote(str(e)))
+    return back(f"/jobs/{jid}/evidence?msg=" + quote(f"{name} recorded"))
+
+
 @app.post("/jobs/{jid}/evidence/requests/{rid}")
 def evidence_request_update(request: Request, jid: int, rid: int, status: str = F(...), note: str = F("")):
     try:

@@ -38,6 +38,9 @@
       <span class="muted">({{ u.holding }}{% if u.certified %}, certified{% endif %}{% if u.reference %}, {{ u.reference }}{% endif %}{% if u.expires_on %}, expires {{ u.expires_on }}{% endif %}{% if u.fact_ids %}, {{ u.fact_ids|length }} facts{% endif %})</span> — {% endif %}
     <span class="muted">{{ comp.note }}</span></div>{% endfor %}
   {% if not r.components %}<span class="muted">{{ r.note }}</span>{% endif %}
+  {% if r.choose_key %}<form method="post" action="/jobs/{{job.id}}/evidence/person" class="row" style="gap:4px;margin-top:4px">
+    <input type="hidden" name="key" value="{{ r.choose_key }}"><select name="name">{% for p in a.people %}<option>{{ p }}</option>{% endfor %}</select>
+    <button class="secondary">Choose</button></form>{% endif %}
   {% for ch in r.checks[:6] %}<div class="muted">{{ ch.criterion }}: {{ ch.result }} — {{ ch.detail }}</div>{% endfor %}</td>
 <td>{% if r.status not in ('verified','routed') %}<form method="post" action="/jobs/{{job.id}}/evidence/decide" class="small">
   <input type="hidden" name="key" value="{{ r.key }}"><input type="text" name="note" placeholder="reason (required)" required style="width:100%">

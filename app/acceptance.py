@@ -90,10 +90,32 @@ def report(job_id: int) -> int:
     return 0 if same else 1
 
 
+def find(job_id: int, pattern: str) -> int:
+    """Where the company's documents mention something (e.g. 'practi' for the practising licence, 'CR12'), with the
+    type each page was read as — to see why a document was or was not recognised."""
+    import re
+    init_db()
+    rx = re.compile(pattern, re.I)
+    with session_scope() as s:
+        job = s.get(Job, job_id)
+        for d in s.query(Document).filter_by(owner_type="company", owner_id=job.company_id).order_by(Document.id):
+            for i, t in enumerate(d.pages or []):
+                m = rx.search(t or "")
+                if m:
+                    flat = " ".join((t or "").split())
+                    at = max(0, flat.lower().find(m.group(0).lower()) - 80)
+                    print(f"{d.filename} p{i + 1} [read as: {ev.page_type(t) or '-'}] top: {flat[:110]!r}")
+                    print(f"      …{flat[at:at + 220]}…")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--job", type=int)
+    p.add_argument("--find", help="show the pages of the company's documents that mention this (a word or pattern)")
     args = p.parse_args()
+    if args.job and args.find:
+        return find(args.job, args.find)
     if not args.job:
         init_db()
         with session_scope() as s:

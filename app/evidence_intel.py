@@ -63,7 +63,14 @@ GENERIC_PROJECT = {"proposed", "construction", "residential", "commercial", "bui
 
 
 def _distinct(v: str) -> set:
-    return _tokens(v) - GENERIC_PROJECT
+    """Words that tell one project from another: names and numbers ("Krishna Valley", "678 units"), not the words
+    every building contract shares. Years are not distinctive."""
+    nums = {n for n in re.findall(r"\b\d{2,}\b", v or "") if not re.fullmatch(r"(19|20)\d{2}", n)}
+    return (_tokens(v) - GENERIC_PROJECT) | nums
+
+
+def _page_words(text: str) -> set:
+    return _tokens(text) | set(re.findall(r"\b\d{2,}\b", text or ""))
 
 
 def _iso(v) -> date | None:
@@ -133,6 +140,36 @@ def _page_kinds(d: Document) -> list:
             if len(pages) <= 2:
                 kinds = [t] * len(pages)
     return kinds
+
+
+YEAR_ENDED = re.compile(r"(?:year|period)\s+ended[^.]{0,40}?((?:19|20)\d{2})|(?:31(?:st)?\s+)?december,?\s+((?:19|20)\d{2})\s*$", re.I | re.M)
+
+
+def _audited_runs(did: int, pages: list[str], kinds: list) -> list[tuple]:
+    """Each set of audited statements as (document, first page, last page, year reported). A set reports one year
+    and shows the previous year as comparatives, so the year is the one it says it ended, not every year on the page."""
+    runs, cur = [], None
+    for i, k in enumerate(kinds):
+        text = pages[i] or ""
+        m = YEAR_ENDED.search(text[:1500])
+        y = (m.group(1) or m.group(2)) if m else None
+        if k == "audited_accounts":
+            if cur and (not y or y == cur[3]) and i - cur[2] <= 1:
+                cur[2] = i + 1
+                continue
+            if cur:
+                runs.append(tuple(cur))
+            cur = [did, i + 1, i + 1, y]
+        elif cur and k is None and i + 1 - cur[1] < 60 and not (y and cur[3] and y != cur[3] and re.search(r"auditor", text[:800], re.I)):
+            cur[2] = i + 1
+            if not cur[3] and y:
+                cur[3] = y
+        elif cur:
+            runs.append(tuple(cur))
+            cur = None
+    if cur:
+        runs.append(tuple(cur))
+    return [r for r in runs if r[3]]
 
 
 def _settle(out: list[dict], docs: dict) -> list[dict]:
@@ -228,6 +265,9 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
                 loc.setdefault(f.document_id, set()).add(f.page)
         return loc
 
+    audited_runs = {"runs": []}
+    for did, d in docs.items():
+        audited_runs["runs"] += _audited_runs(did, _pages(d), kinds[did])
     # each completion certificate / letter of award page belongs to the project(s) it names best, by distinctive words
     # ("Krishna Valley", "Dennis Pritt"), never by words every building contract shares
     projects = [(e.id, _distinct(e.name)) for e in ents.values() if e.kind == "project" and e.id in by_e]
@@ -237,7 +277,7 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
         for i, k in enumerate(kinds[did]):
             if k not in ("completion_certificate", "award_letter"):
                 continue
-            words = _tokens(pages[i][:3000])
+            words = _page_words(pages[i][:3000])
             scored = [(len(w & words), pid) for pid, w in projects if w and len(w & words) >= min(2, len(w))]
             if scored:
                 top = max(x[0] for x in scored)
@@ -309,6 +349,14 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
                         add(e, k, did, i + 1, _run(pages, i + 1, {k}, 3), "original", "company_master", [f.id for f in fs],
                             f"{'completion certificate' if k == 'completion_certificate' else 'letter of award'} naming {e.name}")
                         found = True
+            if not found:
+                for did, pgs in loc.items():
+                    for pg in sorted(pgs):
+                        k = kinds[did][pg - 1] if 0 < pg <= len(kinds[did]) else None
+                        if k in ("completion_certificate", "award_letter") and not page_project.get((did, pg - 1)):
+                            add(e, k, did, pg, _run(_pages(docs[did]), pg, {k}, 3), "original", "company_master", [f.id for f in fs],
+                                f"the page this project's facts were read from is a {ev.TYPES[k][0].lower()}")
+                            found = True
             if not found and fs:
                 did, pgs = next(iter(loc.items()), (None, set()))
                 add(e, "completion_certificate", did, min(pgs) if pgs else None, max(pgs) if pgs else None, "claim", "company_master",
@@ -330,17 +378,15 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
                     [f.id for f in fs], f"{e.name}: in the equipment register of the Company Master, no logbook or agreement page found")
         elif e.kind == "financial_period" and e.key.isdigit():
             found = False
-            for did, d in docs.items():
-                pages = _pages(d)
-                for i, k in enumerate(kinds[did]):
-                    if k == "audited_accounts" and e.key in " ".join(pages[i:i + 2]):
-                        add(e, k, did, i + 1, _run(pages, i + 1, {k}, 40), "original", "company_master", [f.id for f in fs],
-                            f"audited statements covering {e.key}")
-                        found = True
+            for did, a, b, year in audited_runs.get("runs", []):
+                if year == e.key:
+                    add(e, "audited_accounts", did, a, b, "original", "company_master", [f.id for f in fs],
+                        f"audited statements for the year ended {year} (pages {a}–{b})")
+                    found = True
             if not found and fs:
                 did, pgs = next(iter(loc.items()), (None, set()))
                 add(e, "audited_accounts", did, min(pgs) if pgs else None, max(pgs) if pgs else None, "claim", "company_master",
-                    [f.id for f in fs], f"{e.key} figures in the Company Master, no audited statements found")
+                    [f.id for f in fs], f"{e.key} figures in the Company Master, no audited statements for that year found")
     # page reader: certificates in the documents that no Company Master entity accounts for
     for did, d in docs.items():
         pages = _pages(d)
@@ -842,7 +888,8 @@ def assess(job_id: int, org_id: int, today: date | None = None) -> dict:
         for r in rows:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
         docs_ready = all(r["status"] in ("verified", "accepted", "not_applicable", "routed") for r in rows) and bool(rows)
-        return dict(job_id=job_id, company=company.name, company_id=company.id, tender=tender.title, closing=close, rows=rows,
+        people = sorted(e.name for e in ents.values() if e.kind == "person")
+        return dict(job_id=job_id, company=company.name, company_id=company.id, tender=tender.title, closing=close, rows=rows, people=people,
                     counts=counts, check=check, units=us, docs_ready=docs_ready, structure=structure, legal_form=legal)
 
 
@@ -872,7 +919,7 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
                 chosen = responses[key]
         if not chosen:
             answered = [k.split(":", 1)[1] for k in responses if k.startswith("key_personnel:")]
-            r.update(status="decision_needed", note=f"Choose the {r.get('subject')} in Prepare ({key})" +
+            r.update(status="decision_needed", choose_key=key, note=f"Choose the {r.get('subject')} ({key})" +
                      (f"; roles answered so far: {', '.join(answered)}" if answered else ""))
             return
         name = str(chosen.value)
@@ -903,6 +950,20 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
                     and not u.get("duplicate_of") and not u.get("historical")), None)
         m = re.search(r"(\d+)\s*years", text)
         need = int(m.group(1)) if m else 10
+        inc_fact = next((f for f in facts if f.entity_type == "company" and f.attribute in
+                         ("incorporation_date", "date_of_incorporation", "registration_date", "year_established", "year_of_incorporation")
+                         and _iso(f.value) or (f.entity_type == "company" and f.attribute in ("year_established", "year_of_incorporation")
+                                                and re.fullmatch(r"\s*(19|20)\d{2}\s*", str(f.value)))), None)
+        if not inc and inc_fact and close:
+            when = _iso(inc_fact.value) or date(int(str(inc_fact.value).strip()), 12, 31)
+            yrs = (close - when).days / 365.25
+            page = next((u for u in us if u["doc_type"] == "certificate_of_incorporation" and u["holding"] == "original"), None)
+            st = ("supported" if page else "claim_only") if yrs >= need else "partial"
+            c = dict(types=["certificate_of_incorporation"], entity=company.name, status=st, units=[page] if page else [], best=page,
+                     note=f"{inc_fact.attribute.replace('_', ' ')} {inc_fact.value} (Company Master, p{inc_fact.page}): {yrs:.1f} years "
+                          f"at closing vs {need} required" + ("" if page else "; the certificate itself is not on file"))
+            r["components"], r["status"], r["note"] = [c], st, c["note"]
+            return
         if inc and close:
             yrs = (close - _iso(inc["issued_on"])).days / 365.25
             st = "supported" if yrs >= need else "partial"
@@ -1184,3 +1245,29 @@ def manifest(job_id: int, org_id: int) -> dict:
     return dict(job_id=job_id, closing=str(a["closing"]) if a["closing"] else None, documents_ready=a["docs_ready"],
                 ready=False, items=items, outstanding=outstanding,
                 note="Working manifest: 'ready' stays false until forms, pricing, tender security and submission are complete")
+
+
+def choose_person(job_id: int, org_id: int, user: str | None, key: str, name: str) -> None:
+    """Record the customer's choice for a role the tender evaluates but Prepare did not ask (e.g. the Kajiado Project
+    Manager): a Tender Response Master answer like any other, with its own question and revision."""
+    from .models import Question, Response
+    from .preparation import latest_responses
+    if not re.fullmatch(r"key_personnel:[a-z0-9_]{1,60}", key or ""):
+        raise ValueError("Unknown role")
+    with session_scope() as s:
+        job = s.get(Job, job_id)
+        if not job or s.get(Company, job.company_id).org_id != org_id:
+            raise ValueError("Workspace not in your organisation")
+        if not kgraph.find(s, job.company_id, "person", name):
+            raise ValueError(f"{name} is not in the Company Master")
+        q = s.query(Question).filter_by(job_id=job_id, question_key=key).first()
+        if not q:
+            role = key.split(":", 1)[1].replace("_", " ")
+            q = Question(job_id=job_id, question_key=key, stage="B", group="Key personnel", text=f"Who is the {role}?",
+                         answer_type="person", decision_authority="confirmation", status="confirmed",
+                         help_text="Asked by the Evidence Manager: the tender evaluates this role.")
+            s.add(q)
+            s.flush()
+        prev = latest_responses(s, job_id).get(key)
+        s.add(Response(job_id=job_id, question_id=q.id, question_key=key, value=name, respondent=(user or "customer")[:120],
+                       revision=(prev.revision + 1) if prev else 1))

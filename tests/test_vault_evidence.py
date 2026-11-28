@@ -200,7 +200,7 @@ def test_consolidated_and_individual_documents_converge():
     assert sa["MR9"][1][0][0] == "certification_unknown" or sa["MR9"][1][0][0] in ("supported", "needs_certified_copy")
     assert sa["MR9"][1][1][0] == "not_applicable"              # ID cards: a limited company
     assert sa["MR10"][0] == "not_applicable"                   # sole bidder (the Prepare answer)
-    pm = sa["Personnel 1"]
+    pm = sa["Personnel 1"]  # (personnel choice for an unasked role is tested below)
     assert pm[1][0] == ("supported", ("cv",)) and pm[1][1][0] == "missing"  # CV yes; academic certificate not on file
     exp = sa["Experience 1"]  # specific experience (criteria are numbered within their category)
     assert ("supported", ("completion_certificate",)) in exp[1] and ("supported", ("award_letter",)) in exp[1]
@@ -377,3 +377,30 @@ def test_validity_is_judged_on_the_closing_date():
     assert st == "supported" and "expired since 11 Sep 2026" in note
     assert ei._judge(u, {}, date(2026, 12, 15), TODAY)[0] == "expired"
     assert ei._judge(dict(u, expires_on="2026-12-31"), {}, date(2027, 1, 15), TODAY)[0] == "expires_before_closing"
+
+
+def test_audited_statements_are_split_by_the_year_they_report():
+    pages = ["REPORT OF THE INDEPENDENT AUDITOR\nAudited financial statements for the year ended 31 December 2024",
+             "Statement of profit or loss  2024  2023", "Notes  2024  2023",
+             "REPORT OF THE INDEPENDENT AUDITOR\nAudited financial statements for the year ended 31 December 2023",
+             "Statement of financial position  2023  2022", "OUR PROJECTS: roads"]
+    kinds = [evidence.page_type(p) for p in pages]
+    kinds[5] = "completion_certificate"
+    assert ei._audited_runs(1, pages, kinds) == [(1, 1, 3, "2024"), (1, 4, 5, "2023")]
+    assert "678" in ei._distinct("Proposed construction of 678 units (1-, 2-, and 3-bedroom apartments)")
+    assert ei._distinct("Proposed residential construction of Krishna Valley") == {"krishna", "valley"}
+
+
+def test_choose_a_person_the_tender_evaluates_but_prepare_did_not_ask():
+    with session_scope() as s:
+        cid = s.query(Company).filter_by(name="Acme Builders Limited").order_by(Company.id).first().id
+        job = s.query(Job).filter_by(company_id=cid).order_by(Job.id).first()
+        jid, org = job.id, s.get(Company, cid).org_id
+        s.add(Criterion(tender_id=job.tender_id, category="personnel", subject="Site Agent", requirement="Site Agent with relevant qualifications"))
+    row = next(r for r in ei.assess(jid, org, today=TODAY)["rows"] if r.get("subject") == "Site Agent")
+    assert row["status"] == "decision_needed" and row["choose_key"] == "key_personnel:site_agent"
+    r = client.post(f"/jobs/{jid}/evidence/person", data={"key": row["choose_key"], "name": "Nobody Known"}, follow_redirects=False)
+    assert "err=" in r.headers["location"]
+    client.post(f"/jobs/{jid}/evidence/person", data={"key": row["choose_key"], "name": "Peter Otieno"})
+    row = next(r for r in ei.assess(jid, org, today=TODAY)["rows"] if r.get("subject") == "Site Agent")
+    assert row["selected"] == ["Peter Otieno"] and row["status"] != "decision_needed"
