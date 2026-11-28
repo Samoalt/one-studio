@@ -22,6 +22,7 @@
 {% block body %}
 <p class="small"><a href="/">← Workspace</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a> · <a href="/companies/{{company.id}}">{{company.name}}</a></p>
 <h1>Tender preparation · {{company.name}}</h1>
+<p><a href="/jobs/{{job.id}}/technical">Technical execution workspace →</a></p>
 {% if current_master > job.company_master_version %}<div class="warn">New company evidence is available (Company Master v{{current_master}}; this job uses v{{job.company_master_version}}).
 <form method="post" action="/jobs/{{job.id}}/refresh_company" style="display:inline"><button class="secondary">Use new evidence and re-check missing fields</button></form></div>{% endif %}
 <p class="muted">{{tender.title}} {% if tender.reference %}· {{tender.reference}}{% endif %} · Company Master v{{job.company_master_version}} snapshot{% if job.mandate %} · Mandate: <b>{{mandates.get(job.mandate, job.mandate)}}</b>{% endif %}</p>
