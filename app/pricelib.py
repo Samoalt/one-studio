@@ -205,7 +205,7 @@ def proposals(job_id: int, org_id: int) -> dict:
                      url=(s.get(EvidenceRef, o.evidence_id).url if o.evidence_id and s.get(EvidenceRef, o.evidence_id) else None))
                 for sc, o in m[:3]], suggested=suggestion(m)))
         out.sort(key=lambda x: (not x["matches"], -x["stake"]))
-        searches = [dict(id=m.id, state=m.state, ingested=m.ingested, lines=len(m.groups or {}),
+        searches = [dict(id=m.id, state=m.state, ingested=m.ingested, lines=len(m.groups or {}), cost=search_cost(m.tokens),
                          covers=sum(len(v) for v in (m.groups or {}).values()), tokens=m.tokens or {}, error=m.error,
                          created_at=m.created_at, created_by=m.created_by)
                     for m in s.query(MarketSearch).filter_by(job_id=job_id).order_by(MarketSearch.id.desc()).all()]
@@ -221,6 +221,34 @@ def batch(lines: list[dict]) -> dict:
         k = (norm_key(ln.get("search_hint") or ""), ln.get("unit"), json.dumps(ln.get("spec") or {}, sort_keys=True))
         groups.setdefault(k, []).append(ln["item_id"])
     return {ids[0]: ids for ids in groups.values()}
+
+
+FAMILY_MAX = 6
+
+
+def family_key(ln: dict) -> tuple:
+    """The same product in different sizes or ratings: wording without its numbers, same unit, same kinds of spec."""
+    words = [w for w in norm_key(ln.get("search_hint") or "").split() if not re.search(r"\d", w)]
+    return (" ".join(words), ln.get("unit"), tuple(sorted((ln.get("spec") or {}).keys())))
+
+
+def families(lines: list[dict], groups: dict) -> dict:
+    """Identical-line groups (from batch) gathered into product families: lead representative -> sibling
+    representatives. One web search then prices the whole family; each size still gets its own prices."""
+    by_id = {ln["item_id"]: ln for ln in lines}
+    fam: dict = {}
+    for rep in groups:
+        k = family_key(by_id[rep])
+        if not k[0]:
+            fam[(rep,)] = [rep]
+            continue
+        fam.setdefault(k, []).append(rep)
+    out = {}
+    for reps in fam.values():
+        for i in range(0, len(reps), FAMILY_MAX):
+            chunk = reps[i:i + FAMILY_MAX]
+            out[chunk[0]] = chunk[1:]
+    return out
 
 
 def research(job_id: int, org_id: int, user: str | None, item_ids: list[str] | None = None, max_lines: int = MAX_RESEARCH) -> int:
@@ -240,14 +268,18 @@ def research(job_id: int, org_id: int, user: str | None, item_ids: list[str] | N
                                       ln["item_id"] not in found and line_kind(ln) == "product")]
         todo.sort(key=lambda ln: -stake.get(ln["item_id"], 0))
         groups = batch(todo)
-        reps = list(groups)[:max_lines]
+        fams = families(todo, groups)
+        leads = list(fams)[:max_lines]  # one web search per family, highest stake first
+        reps = leads
         if not reps:
             raise ValueError("Nothing to search: every open product line already has a library price. Workmanship lines "
                              "(screeds, plaster, formwork …) need a QS rate or build-up; tick a line to search it anyway.")
         run_id, sid = run.id, run.service_id
-    qs._call("POST", f"/v1/boq/{sid}/market/run", json={"item_ids": reps, "max_lines": len(reps)}, timeout=60)
+    qs._call("POST", f"/v1/boq/{sid}/market/run", timeout=60,
+             json={"item_ids": leads, "max_lines": len(leads), "families": {l: fams[l] for l in leads if fams[l]}})
+    covered = {l: [x for r in [l] + fams[l] for x in groups[r]] for l in leads}
     with session_scope() as s:
-        ms = MarketSearch(job_id=job_id, run_id=run_id, service_id=sid, groups={r: groups[r] for r in reps}, created_by=user)
+        ms = MarketSearch(job_id=job_id, run_id=run_id, service_id=sid, groups=covered, created_by=user)
         s.add(ms)
         s.flush()
         return ms.id
@@ -297,6 +329,35 @@ def poll(search_id: int, org_id: int) -> dict:
         ms.state = "failed" if state == "error" else "done"
         ms.ingested, ms.tokens, ms.error = added, run.get("tokens") or {}, run.get("error")
     return {"state": "done", "ingested": added}
+
+
+# ------------------------------------------------------------------ cost of market searches
+
+def search_cost(tokens: dict) -> dict:
+    """Tokens and web-search calls, and their cost when the prices are configured (.env MARKET_PRICE_*; check OpenAI's
+    current pricing for the model you use). Without prices, tokens only — never a guessed figure."""
+    t = tokens or {}
+    tin, tout, calls = t.get("input") or 0, t.get("output") or 0, t.get("web_searches") or 0
+    pin, pout = settings.market_price_in, settings.market_price_out
+    usd = None
+    if pin or pout or settings.market_price_search:
+        usd = tin / 1e6 * pin + tout / 1e6 * pout + calls * settings.market_price_search
+    return {"tokens": tin + tout, "web_searches": calls, "usd": usd,
+            "kes": usd * settings.usd_to_kes if usd is not None and settings.usd_to_kes else None}
+
+
+def workspace_cost(job_id: int) -> dict:
+    with session_scope() as s:
+        tok = {"input": 0, "output": 0, "web_searches": 0}
+        n = 0
+        for m in s.query(MarketSearch).filter_by(job_id=job_id).all():
+            n += 1
+            for k in tok:
+                tok[k] += (m.tokens or {}).get(k) or 0
+        spent = s.get(Job, job_id).spent_usd or 0.0
+    c = search_cost(tok)
+    c.update(searches=n, forms_usd=spent, forms_kes=spent * settings.usd_to_kes if settings.usd_to_kes else None)
+    return c
 
 
 # ------------------------------------------------------------------ accept → the bill (QS decision)

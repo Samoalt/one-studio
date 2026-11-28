@@ -178,3 +178,28 @@ def test_freshness_and_spec_rules():
     assert pricelib.score(line, PriceObservation(unit="nr", spec={"amp": ["32"]}, key="32a sp mcb", price=1, source="web"), None) >= 1
     assert pricelib.score(line, PriceObservation(unit="nr", spec={"amp": ["63"]}, key="63a sp mcb", price=1, source="web"), None) is None
     assert pricelib.score(line, PriceObservation(unit="m", spec={"amp": ["32"]}, key="32a sp mcb", price=1, source="web"), None) is None
+
+
+def test_families_share_one_search_and_cost_is_never_guessed():
+    from app.config import settings
+    from app.pricelib import batch, families, search_cost
+    mk = lambda i, h, spec, unit="nr": {"item_id": i, "search_hint": h, "spec": spec, "unit": unit}  # noqa: E731
+    lines = [mk("A", "10A SP MCB", {"amp": ["10"]}), mk("B", "20A SP MCB", {"amp": ["20"]}), mk("C", "32A SP MCB", {"amp": ["32"]}),
+             mk("D", "32A SP MCB", {"amp": ["32"]}),                       # identical to C: same group
+             mk("E", "2 core 6mm2 PVC/SWA cable", {"core": ["2"], "csa": ["6"]}, "m"),
+             mk("F", "4 core 16mm2 PVC/SWA cable", {"core": ["4"], "csa": ["16"]}, "m"),
+             mk("G", "Surveillance cameras", {})]
+    g = batch(lines)
+    assert g["C"] == ["C", "D"] and len(g) == 6
+    f = families(lines, g)
+    assert f == {"A": ["B", "C"], "E": ["F"], "G": []}  # 7 lines -> 3 web searches
+    assert search_cost({"input": 1_000_000, "output": 100_000, "web_searches": 10})["usd"] is None  # no prices set: no guess
+    old = (settings.market_price_in, settings.market_price_out, settings.market_price_search, settings.usd_to_kes)
+    try:
+        for k, v in (("market_price_in", 2.0), ("market_price_out", 8.0), ("market_price_search", 0.01), ("usd_to_kes", 130.0)):
+            object.__setattr__(settings, k, v)
+        c = search_cost({"input": 1_000_000, "output": 100_000, "web_searches": 10})
+        assert c["usd"] == pytest.approx(2.0 + 0.8 + 0.1) and c["kes"] == pytest.approx(2.9 * 130)
+    finally:
+        for k, v in zip(("market_price_in", "market_price_out", "market_price_search", "usd_to_kes"), old):
+            object.__setattr__(settings, k, v)

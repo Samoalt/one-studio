@@ -210,3 +210,34 @@ def test_market_to_qs_build_up(env, monkeypatch):
     it = next(i for i in c.get(f"/v1/boq/{accepted['id']}").json()['items'] if i['id'] == iid)
     assert it['components'][0]['market_evidence']['supplier'] == 'Shop A'
     assert c.post(f'/v1/boq/{job}/market/accept', json={'item_id': iid, 'candidate': 0}).status_code == 422
+
+
+def test_family_search_prices_each_variant_in_one_request(env, monkeypatch):
+    """ONE STUDIO family search: a lead line and its sibling sizes are searched in ONE request; each candidate is
+    tagged with its variant and every variant gets its own grounded, normalised prices."""
+    c, job, line, jobs = env
+    from app.market.agent import MarketRunner
+    measured = [i["id"] for i in c.get(f"/v1/boq/{job}").json()["items"] if i["kind"] == "measured"]
+    lead = line["id"]
+    sib = next(i for i in measured if i != lead)
+    calls = []
+
+    def post(url, body, headers, tries=5):
+        calls.append(body)
+        r = fake_response()
+        cands = json.loads(r["output"][1]["content"][0]["text"])["candidates"]
+        cands[0]["variant"], cands[1]["variant"] = lead, sib
+        cands[2]["variant"], cands[3]["variant"] = lead, sib
+        r["output"][1]["content"][0]["text"] = json.dumps({"candidates": cands, "search_notes": "family"})
+        return r
+    r = MarketRunner(str(jobs / job), item_ids=[lead], families={lead: [sib]})
+    r.post = post
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    st = r.run()
+    assert st["state"] == "finished" and len(calls) == 1
+    assert st["tokens"]["requests"] == 1 and st["tokens"]["web_searches"] == 1
+    assert '"variants"' in calls[0]["input"][0]["content"] and sib in calls[0]["input"][0]["content"]
+    lines = {x["item_id"]: x for x in c.get(f"/v1/boq/{job}/market").json()["lines"]}
+    assert {c_["supplier"] for c_ in lines[lead]["candidates"]} == {"Shop A", "Abroad"}
+    assert {c_["supplier"] for c_ in lines[sib]["candidates"]} == {"Shop B"}  # "Invented" was not in the search: dropped
+    assert lines[sib]["family_lead"] == lead

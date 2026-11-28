@@ -35,6 +35,12 @@ class Settings:
     # ONE STUDIO build 2: the QS engine (services/qs-boq), reached only from the server.
     boq_service_url: str = os.getenv("BOQ_SERVICE_URL", "http://qs-boq:8091")
     boq_api_key: str = os.getenv("BOQ_API_KEY", "")
+    # Market Agent cost (build 2b): USD per 1M tokens and per web-search call for MARKET_AGENT_MODEL — take them from
+    # OpenAI's current pricing page. Unset: ONE STUDIO shows tokens only, never a guessed cost.
+    market_price_in: float = _f("MARKET_PRICE_INPUT_PER_M", 0.0)
+    market_price_out: float = _f("MARKET_PRICE_OUTPUT_PER_M", 0.0)
+    market_price_search: float = _f("MARKET_PRICE_PER_WEB_SEARCH", 0.0)
+    usd_to_kes: float = _f("USD_TO_KES", 0.0)
 
 
 settings = Settings()

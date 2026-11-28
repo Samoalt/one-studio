@@ -530,7 +530,7 @@ async def market_run(job: str, body: dict = Body(default={}, examples=[{"item_id
     _auth(x_api_key)
     from .market.agent import start
     st = start(_dir(job), model=body.get("model"), item_ids=body.get("item_ids"), include_statuses=body.get("statuses"),
-               max_lines=int(body.get("max_lines", 20)))
+               max_lines=int(body.get("max_lines", 20)), families=body.get("families"))
     if st.get("state") == "error":
         raise HTTPException(422, st["error"])
     return st

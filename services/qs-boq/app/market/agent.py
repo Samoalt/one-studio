@@ -43,6 +43,8 @@ Return ONLY a JSON object with this shape:
   "spec_match": "exact"|"close"|"different", "differences": str (what differs from the specification, or "")}],
  "search_notes": str}
 
+If the request lists several variants (the same product in different sizes or ratings), find prices for EACH variant
+and set "variant" on every candidate to that variant's item_id; with a single line, set "variant" to its item_id.
 Rules: every price and URL must come from a page you found in this search; never estimate, average or invent a
 price; the url must be the product or price-list page itself. Up to 5 candidates, best matches first. If you find
 nothing usable, return an empty candidates list and say why in search_notes."""
@@ -50,9 +52,9 @@ nothing usable, return an empty candidates list and say why in search_notes."""
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["candidates", "search_notes"], "properties": {
     "search_notes": {"type": "string"},
     "candidates": {"type": "array", "items": {"type": "object", "additionalProperties": False,
-        "required": ["supplier", "product", "url", "price", "currency", "vat", "price_basis", "pack_qty", "sold_as",
+        "required": ["variant", "supplier", "product", "url", "price", "currency", "vat", "price_basis", "pack_qty", "sold_as",
                      "as_of", "spec_match", "differences"],
-        "properties": {"supplier": {"type": "string"}, "product": {"type": "string"}, "url": {"type": "string"},
+        "properties": {"variant": {"type": "string"}, "supplier": {"type": "string"}, "product": {"type": "string"}, "url": {"type": "string"},
                        "price": {"type": "number"}, "currency": {"type": "string"},
                        "vat": {"type": "string", "enum": ["incl", "excl", "unknown"]},
                        "price_basis": {"type": "string", "enum": ["supply", "supply_and_fix", "unknown"]},
@@ -203,7 +205,7 @@ def suggest(kept):
 
 # ------------------------------------------------------------------------------------------------ runner
 class MarketRunner:
-    def __init__(self, job_dir, model=None, item_ids=None, include_statuses=None, max_lines=20):
+    def __init__(self, job_dir, model=None, item_ids=None, include_statuses=None, max_lines=20, families=None):
         self.job = Job(job_dir)
         self.model = model or os.environ.get("MARKET_AGENT_MODEL") or os.environ.get("AGENT_MODEL") or "gpt-5.4"
         self.effort = os.environ.get("MARKET_REASONING_EFFORT") or os.environ.get("AGENT_REASONING_EFFORT")
@@ -213,7 +215,8 @@ class MarketRunner:
         self.country = os.environ.get("MARKET_COUNTRY", "KE")
         self.city = os.environ.get("MARKET_CITY", "Nairobi")
         self.item_ids, self.include, self.max_lines = item_ids, include_statuses, max_lines
-        self.tokens = {"input": 0, "output": 0}
+        self.tokens = {"input": 0, "output": 0, "web_searches": 0, "requests": 0}
+        self.families = families or {}  # lead item_id -> [sibling item_ids]: one search prices the whole family
         self.post = Runner._post
 
     def status(self, **kw):
@@ -223,7 +226,17 @@ class MarketRunner:
         return st
 
     def lines(self):
-        return sourcing_lines(self.job.report, self.job.load("routed.json", {}), self.item_ids, self.include)[: self.max_lines]
+        """Lines to search: each family lead once (its siblings ride along in the same search)."""
+        sib = {x for v in self.families.values() for x in v}
+        out = [ln for ln in sourcing_lines(self.job.report, self.job.load("routed.json", {}),
+                                           (self.item_ids or []) + sorted(sib) if self.item_ids else None, self.include)]
+        return [ln for ln in out if ln["item_id"] not in sib][: self.max_lines]
+
+    def _siblings(self, ln):
+        want = set(self.families.get(ln["item_id"]) or [])
+        if not want:
+            return []
+        return [x for x in sourcing_lines(self.job.report, None, sorted(want), None) if x["item_id"] in want]
 
     def run(self):
         lines = self.lines()
@@ -233,7 +246,7 @@ class MarketRunner:
             if self.tokens["input"] + self.tokens["output"] >= self.budget:
                 return self.status(state="stopped", error=f"Token budget reached ({self.budget:,})", tokens=self.tokens)
             try:
-                res = self.search(ln)
+                res = self.search(ln, self._siblings(ln))
                 outcome = f"{len(res['candidates'])} prices" + (f", rate {res['suggested']['rate']:,.2f}" if res["suggested"] else "")
             except Exception as e:  # noqa: BLE001
                 traceback.print_exc()
@@ -248,13 +261,19 @@ class MarketRunner:
                         tokens=self.tokens)
         return self.status(state="error" if failed and failed == len(lines) else "partial" if failed else "finished", error="Market search failures; see run log" if failed else None, tokens=self.tokens)
 
-    def _ask(self, ln, structured=True):
+    def _ask(self, ln, structured=True, siblings=()):
         prompt = {"item_id": ln["item_id"], "bill": ln.get("bill"), "description": ln.get("description"),
                   "search_hint": ln.get("search_hint"), "unit": ln["unit"], "quantity": ln["qty"],
                   "specification_attributes": ln.get("spec"), "why_routed": ln.get("routed_reason"),
                   "qs_note": ln.get("qs_note")}
+        if siblings:
+            prompt = {"variants": [prompt] + [{"item_id": x["item_id"], "description": x.get("description"),
+                                               "search_hint": x.get("search_hint"), "unit": x["unit"], "quantity": x["qty"],
+                                               "specification_attributes": x.get("spec")} for x in siblings],
+                      "note": "Same product family in different sizes or ratings: search once, price each variant."}
         body = {"model": self.model, "instructions": SYSTEM, "store": False,
-                "input": [{"role": "user", "content": "Find current market prices for this bill line:\n" + json.dumps(prompt)}],
+                "input": [{"role": "user", "content": ("Find current market prices for each of these bill lines (variants):\n"
+                                                       if siblings else "Find current market prices for this bill line:\n") + json.dumps(prompt)}],
                 "tools": [{"type": "web_search", "user_location": {"type": "approximate", "country": self.country, "city": self.city}}],
                 "include": ["web_search_call.action.sources"]}
         if structured:
@@ -263,37 +282,46 @@ class MarketRunner:
             body["reasoning"] = {"effort": self.effort}
         return self.post(f"{self.base}/responses", body, {"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"})
 
-    def search(self, ln):
+    def search(self, ln, siblings=()):
         try:
-            resp = self._ask(ln)
+            resp = self._ask(ln, siblings=siblings)
         except RuntimeError as e:          # some models reject json_schema together with web_search: ask for plain JSON
             if "400" not in str(e):
                 raise
-            resp = self._ask(ln, structured=False)
+            resp = self._ask(ln, structured=False, siblings=siblings)
         u = resp.get("usage") or {}
         self.tokens["input"] += u.get("input_tokens") or 0
         self.tokens["output"] += u.get("output_tokens") or 0
+        self.tokens["requests"] += 1
+        self.tokens["web_searches"] += sum(1 for o in resp.get("output") or [] if o.get("type") == "web_search_call")
         out = _parse(_text(resp))
         srcs = _sources(resp)
-        kept, dropped = assess(out.get("candidates"), srcs, self.job.report.get("policy") or {})
-        if self.verify:
-            for c in kept:
-                c["page_check"] = verify_page(c["url"], c["price"])
-                if c["page_check"] is False:
-                    c["warnings"].append("price not found in the page text; check the link")
         queries = [((o.get("action") or {}).get("query") or ", ".join((o.get("action") or {}).get("queries") or []))
                    for o in resp.get("output") or [] if o.get("type") == "web_search_call"]
-        res = {"item_id": ln["item_id"], "state": "found" if kept else "nothing_found", "unit": ln["unit"], "qty": ln["qty"],
-               "candidates": kept, "dropped": dropped, "suggested": suggest(kept), "queries": [q for q in queries if q],
-               "notes": out.get("search_notes"), "sources_seen": len(srcs), "model": self.model,
-               "searched_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        members = [ln] + list(siblings)
+        ids = {m["item_id"] for m in members}
         m = self.job.load("market.json", {})
-        prev = m.get(ln["item_id"]) or {}
-        if prev.get("chosen") is not None:
-            res["chosen_before"] = prev.get("chosen")
-        m[ln["item_id"]] = res
+        first = None
+        for mem in members:
+            cands = [c for c in out.get("candidates") or []
+                     if (c.get("variant") or ln["item_id"]) == mem["item_id"] or (c.get("variant") not in ids and mem is ln)]
+            kept, dropped = assess(cands, srcs, self.job.report.get("policy") or {})
+            if self.verify:
+                for c in kept:
+                    c["page_check"] = verify_page(c["url"], c["price"])
+                    if c["page_check"] is False:
+                        c["warnings"].append("price not found in the page text; check the link")
+            res = {"item_id": mem["item_id"], "state": "found" if kept else "nothing_found", "unit": mem["unit"], "qty": mem["qty"],
+                   "candidates": kept, "dropped": dropped, "suggested": suggest(kept), "queries": [q for q in queries if q],
+                   "notes": out.get("search_notes"), "sources_seen": len(srcs), "model": self.model,
+                   "family_lead": ln["item_id"] if siblings else None, "searched_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            prev = m.get(mem["item_id"]) or {}
+            if prev.get("chosen") is not None:
+                res["chosen_before"] = prev.get("chosen")
+            m[mem["item_id"]] = res
+            first = first or res
         self.job.save("market.json", m)
-        return res
+        return first
 
 
 def start(job_dir, **kw):

@@ -730,6 +730,7 @@ def qs_market_page(request: Request, jid: int, msg: str = "", err: str = ""):
     with session_scope() as s:
         job = s.get(Job, jid)
         return page(request, "qs_market.html", job=job, company=company, tender=tender, data=data, poll=poll, msg=msg, err=err,
+                    cost=pricelib.workspace_cost(jid),
                     engine_error=engine_error, uplift=uplift, busy=bool(poll and poll.get("state") == "running"),
                     refresh=bool(poll and poll.get("state") == "running"), max_research=pricelib.MAX_RESEARCH)
 

@@ -17,17 +17,23 @@ Prices found once are reused on every matching line and every future tender. Onl
 <p><b>{{ known|length }}</b> of {{ lines|length }} open lines have a library price. Of the rest, <b>{{ prod|length }}</b> are products
 (fittings, equipment, cable, sanitary ware…) that the market can price, and <b>{{ unknown|length - prod|length }}</b> are workmanship
 (screeds, plaster, formwork, concrete…): those need a QS rate or a build-up — a shop price for the material is not the cost of the finished work.</p>
+<p class="small"><b>Market search so far:</b> {{cost.searches}} search{{'es' if cost.searches != 1}} · {{ '{:,}'.format(cost.tokens) }} tokens · {{cost.web_searches}} web look-ups
+{% if cost.kes is not none %}· <b>≈ KES {{ '{:,.0f}'.format(cost.kes) }}</b>{% elif cost.usd is not none %}· <b>≈ USD {{ '%.2f'|format(cost.usd) }}</b>{% else %}<span class="muted">· cost not shown: set MARKET_PRICE_* and USD_TO_KES in .env from OpenAI's pricing</span>{% endif %}
+{% if cost.forms_usd %} · forms preparation AI: USD {{ '%.2f'|format(cost.forms_usd) }}{% endif %}</p>
 {% if busy %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Market Agent searching the web: {{poll.done or 0}} of {{poll.total or '…'}} lines. This page refreshes itself.</div>
 {% elif prod %}
 <form method="post" action="/jobs/{{job.id}}/qs/market/research" class="row"><button>Search the market for product lines without a price</button>
-<span class="small muted">Up to {{max_research}} searches, highest money at stake first; identical lines (same wording, unit and spec) are searched once. Uses the Market Agent (OpenAI web search).</span></form>{% endif %}
+<span class="small muted">Up to {{max_research}} searches, highest money at stake first. Identical lines are searched once, and sizes of the same product (e.g. 10A, 20A, 32A MCB) share one search. Uses the Market Agent (OpenAI web search).</span></form>{% endif %}
 </div>
 
 {% if lines %}
 <form method="post" action="/jobs/{{job.id}}/qs/market/accept"><div class="card">
 <table><tr><th title="Tick lines to search the market for them specifically">Search</th><th>Item</th><th>Line</th><th>Unit</th><th style="text-align:right">Qty</th><th style="text-align:right">At stake</th><th>Library prices (best first)</th><th>Put on the bill</th></tr>
 {% for p in lines %}{% set ln = p.line %}<tr>
-<td><input type="checkbox" name="item_ids" value="{{ln.item_id}}" form="pick" {% if busy %}disabled{% endif %}></td>
+<td><input type="checkbox" name="item_ids" value="{{ln.item_id}}" form="pick" <p class="small"><b>Market search so far:</b> {{cost.searches}} search{{'es' if cost.searches != 1}} · {{ '{:,}'.format(cost.tokens) }} tokens · {{cost.web_searches}} web look-ups
+{% if cost.kes is not none %}· <b>≈ KES {{ '{:,.0f}'.format(cost.kes) }}</b>{% elif cost.usd is not none %}· <b>≈ USD {{ '%.2f'|format(cost.usd) }}</b>{% else %}<span class="muted">· cost not shown: set MARKET_PRICE_* and USD_TO_KES in .env from OpenAI's pricing</span>{% endif %}
+{% if cost.forms_usd %} · forms preparation AI: USD {{ '%.2f'|format(cost.forms_usd) }}{% endif %}</p>
+{% if busy %}disabled{% endif %}></td>
 <td class="tag">{{ln.item_id}}{% if p.kind == 'work' %}<div><span class="q-muted" title="Mostly labour and method: needs a QS rate or a build-up">work</span></div>{% endif %}</td>
 <td style="max-width:340px">{{ ln.search_hint }}<div class="small muted">{{ ln.bill }}{% if ln.spec %} · {% for k, v in ln.spec.items() %}{{k}} {{v|join('/')}} {% endfor %}{% endif %}</div></td>
 <td>{{ln.unit}}</td><td style="text-align:right">{{ln.qty}}</td><td style="text-align:right" class="small">{{ '{:,.0f}'.format(p.stake) if p.stake else '—' }}</td>
@@ -40,11 +46,15 @@ Prices found once are reused on every matching line and every future tender. Onl
   {% for m in p.matches %}<option value="obs:{{m.id}}">KES {{ '{:,.2f}'.format(m.price) }} · {{ m.supplier or ('your rate' if m.scope=='private' else 'web') }}</option>{% endfor %}</select>{% endif %}</td>
 </tr>{% endfor %}</table>
 <div class="row" style="margin-top:10px"><button>Put the chosen prices on the bill</button>
-<button class="secondary" form="pick" {% if busy %}disabled{% endif %}>Search the market for the ticked lines</button><span class="small muted">Creates a new pricing run with these lines as <i>market</i>; the QS still approves the run before it becomes the tender price.</span></div>
+<button class="secondary" form="pick" <p class="small"><b>Market search so far:</b> {{cost.searches}} search{{'es' if cost.searches != 1}} · {{ '{:,}'.format(cost.tokens) }} tokens · {{cost.web_searches}} web look-ups
+{% if cost.kes is not none %}· <b>≈ KES {{ '{:,.0f}'.format(cost.kes) }}</b>{% elif cost.usd is not none %}· <b>≈ USD {{ '%.2f'|format(cost.usd) }}</b>{% else %}<span class="muted">· cost not shown: set MARKET_PRICE_* and USD_TO_KES in .env from OpenAI's pricing</span>{% endif %}
+{% if cost.forms_usd %} · forms preparation AI: USD {{ '%.2f'|format(cost.forms_usd) }}{% endif %}</p>
+{% if busy %}disabled{% endif %}>Search the market for the ticked lines</button><span class="small muted">Creates a new pricing run with these lines as <i>market</i>; the QS still approves the run before it becomes the tender price.</span></div>
 </div></form>
 <form id="pick" method="post" action="/jobs/{{job.id}}/qs/market/research"></form>{% endif %}
 
-{% if data.searches %}<div class="card"><h2 style="margin-top:0">Searches</h2><table><tr><th>#</th><th>When</th><th>By</th><th>Searched</th><th>Lines covered</th><th>Prices kept</th><th>Tokens</th><th>Status</th></tr>
+{% if data.searches %}<div class="card"><h2 style="margin-top:0">Searches</h2><table><tr><th>#</th><th>When</th><th>By</th><th>Searched</th><th>Lines covered</th><th>Prices kept</th><th>Tokens</th><th>Web look-ups</th><th>Cost</th><th>Status</th></tr>
 {% for m in data.searches %}<tr><td>{{m.id}}</td><td class="small">{{ m.created_at|local('%d %b %H:%M') }}</td><td class="small">{{m.created_by}}</td><td>{{m.lines}}</td><td>{{m.covers}}</td><td>{{m.ingested}}</td>
-<td class="small">{{ '{:,}'.format((m.tokens.input or 0) + (m.tokens.output or 0)) if m.tokens else '—' }}</td><td><span class="status s-{{ 'completed' if m.state=='done' else m.state }}">{{m.state}}</span>{% if m.error %} <span class="small">{{m.error}}</span>{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}
+<td class="small">{{ '{:,}'.format(m.cost.tokens) if m.cost.tokens else '—' }}</td><td class="small">{{ m.cost.web_searches or '—' }}</td>
+<td class="small">{% if m.cost.kes is not none %}KES {{ '{:,.0f}'.format(m.cost.kes) }}{% elif m.cost.usd is not none %}USD {{ '%.2f'|format(m.cost.usd) }}{% else %}—{% endif %}</td><td><span class="status s-{{ 'completed' if m.state=='done' else m.state }}">{{m.state}}</span>{% if m.error %} <span class="small">{{m.error}}</span>{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}
 {% endblock %}
