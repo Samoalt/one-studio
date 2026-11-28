@@ -75,8 +75,20 @@ def regions_of(path: str) -> list[str]:
         head = next(wb["Regional Rates"].iter_rows(max_row=1, values_only=True))
     except Exception:
         return []
-    skip = re.compile(r"^(code|item|ref|trade|section|sub|description|unit|handbook page|page|notes?)$", re.I)
-    return [str(h).strip() for h in head[4:] if h and not skip.match(str(h).strip())]
+    names = [str(h).strip() if h is not None else "" for h in head]
+    low = [n.lower() for n in names]
+    start = low.index("unit") + 1 if "unit" in low else 5  # region columns follow the Unit column (both layouts)
+    skip = re.compile(r"^(handbook page|page|notes?|cpu rate|rate|source pdf|table id)$", re.I)
+    return [n for n in names[start:] if n and not skip.match(n)]
+
+
+def refresh_regions(books) -> None:
+    """Rate books uploaded before 1.1.2 kept a region list read by position; re-read it by heading."""
+    for b in books:
+        if b.path and os.path.exists(b.path):
+            r = regions_of(b.path)
+            if r != (b.regions or []):
+                b.regions = r
 
 
 def store_rate_book(org_id: int, name: str, filename: str, data: bytes) -> int:

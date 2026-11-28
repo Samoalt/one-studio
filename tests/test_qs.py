@@ -96,6 +96,7 @@ def test_price_review_approve(engine_url):
 
     page = client.get(f"/jobs/{jid}/qs?status=none").text
     assert "77,429,010.00" in page and "I0027" in page and "still have no rate" in page
+    assert "built-in method" not in page
 
     # approval is refused while lines have no rate
     r = client.post(f"/jobs/{jid}/qs/approve", data={"run_id": first_id}, follow_redirects=False)

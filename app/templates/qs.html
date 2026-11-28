@@ -48,7 +48,7 @@ rb.addEventListener('change',fill);fill()})();</script>
   {% for f in files %}<a class="small" href="/jobs/{{job.id}}/qs/runs/{{latest.id}}/files/{{f}}">⬇ {{f}}</a>{% endfor %}</div>
   <p class="small">{% for st, n in (latest.summary.by_status or {}).items() %}<span class="status q-{{groups.get(st,'muted')}}">{{st.replace('_',' ')}} {{n}}</span> {% endfor %}</p>
   <table><tr><th>Bill</th><th>Lines</th><th>Needing QS</th><th style="text-align:right">Amount (KES)</th></tr>
-  {% for g in latest.summary.groups or [] %}<tr><td>{{g.name}}</td><td>{{g.items}}</td><td>{{g.flagged}}</td><td style="text-align:right">{{ '{:,.2f}'.format(g.amount) }}</td></tr>{% endfor %}
+  {% for g in latest.summary.groups or [] %}<tr><td>{{g['name']}}</td><td>{{g['items']}}</td><td>{{g['flagged']}}</td><td style="text-align:right">{{ '{:,.2f}'.format(g['amount']) }}</td></tr>{% endfor %}
   <tr><th>Total</th><th></th><th></th><th style="text-align:right">{{ '{:,.2f}'.format(latest.total or 0) }}</th></tr></table>
   {% set unpriced = (latest.summary.by_status or {}).get('none', 0) %}
   <form method="post" action="/jobs/{{job.id}}/qs/approve" class="row" style="margin-top:12px"><input type="hidden" name="run_id" value="{{latest.id}}">

@@ -564,6 +564,7 @@ def api_inspect(jid: int, aid: int):
 def rate_books_page(request: Request):
     with session_scope() as s:
         books = s.query(RateBook).filter_by(org_id=request.state.org_id).order_by(RateBook.id.desc()).all()
+        qs.refresh_regions(books)
         return page(request, "rate_books.html", books=books)
 
 
@@ -588,6 +589,7 @@ def qs_page(request: Request, jid: int, status: str = qs.REVIEW_STATUSES, msg: s
             raise HTTPException(404)
         company, tender = s.get(Company, job.company_id), s.get(Tender, job.tender_id)
         books = s.query(RateBook).filter_by(org_id=request.state.org_id).order_by(RateBook.id.desc()).all()
+        qs.refresh_regions(books)
         runs = s.query(QsRun).filter_by(job_id=jid).order_by(QsRun.id.desc()).all()
         latest = qs.latest_run(s, jid, completed=True)
         current = runs[0] if runs else None
