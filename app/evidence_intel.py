@@ -1143,6 +1143,7 @@ def sync_requests(job_id: int, org_id: int, assessed: dict | None = None) -> lis
     want, good = {}, set()
     for r in a["rows"]:
         comps = r.get("components") or []
+        good.add(digest(job_id, r["key"], "shortfall"))  # resolved when no shortfall is asked for below
         if r["status"] in ("accepted", "not_applicable", "verified", "routed"):
             good.update(digest(job_id, r["key"], i, c.get("entity")) for i, c in enumerate(comps))
             good.add(digest(job_id, r["key"], "whole"))
@@ -1154,7 +1155,15 @@ def sync_requests(job_id: int, org_id: int, assessed: dict | None = None) -> lis
             elif c["status"] in GOOD or c["status"] == "not_applicable":
                 good.add(k)
         if not comps and r["status"] in ("decision_needed", "not_in_master", "missing"):
-            want[digest(job_id, r["key"], "whole")] = (r, dict(types=["company_profile"], status=r["status"]), r["note"])
+            doc = r["note"]
+            if r.get("category") == "equipment":
+                need = (r.get("rule") or {}).get("quantity") or (re.search(r"(\d+)\s*(?:No\b)?\s*$", r["text"]) or [None, 1])[1]
+                doc = f"Logbooks or hire agreements — {r.get('subject')} ({need} No)"
+            want[digest(job_id, r["key"], "whole")] = (r, dict(types=["company_profile"], status=r["status"]), doc)
+        if r.get("shortfall") and comps:  # some found, not enough: ask for the rest
+            label = f"Logbooks or hire agreements — {r.get('subject')}" if r.get("category") == "equipment" else f"More projects — {r.get('subject')}"
+            want[digest(job_id, r["key"], "shortfall")] = (r, dict(types=["company_profile"], status="partial", note=r["shortfall"]),
+                                                          f"{label}: {r['shortfall']}")
     now = datetime.now(timezone.utc)
     with session_scope() as s:
         have = {q.request_key: q for q in s.query(EvidenceObligationRequest).filter_by(job_id=job_id).all()}

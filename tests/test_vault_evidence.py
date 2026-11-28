@@ -296,6 +296,9 @@ def test_confirm_decide_requests_and_manifest():
     reqs = ei.sync_requests(jid, org, ei.assess(jid, org, today=TODAY))
     docs = {q.document for q in reqs if q.status != "resolved"}
     assert any("Power of attorney" in d for d in docs) and any("Peter Otieno" in d for d in docs)
+    assert "Logbooks or hire agreements — Hoists (1 No)" in docs
+    assert any(d.startswith("Logbooks or hire agreements — Excavator: 1 of 3") for d in docs)
+    assert any(d.startswith("More projects") and "1 of 3" in d for d in docs)
     assert not any("Tax Compliance" in d for d in docs)
     poa = next(q for q in reqs if "Power of attorney" in q.document)
     assert client.post(f"/jobs/{jid}/evidence/requests/{poa.id}", data={"status": "resolved"}).status_code in (303, 200)
