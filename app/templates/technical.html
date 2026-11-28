@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Technical execution{% endblock %}
+{% block body %}
+<p><a href="/jobs/{{job_id}}">← Tender preparation</a> · <a href="/jobs/{{job_id}}/qs">QS pricing</a></p>
+<h1>Technical execution workspace</h1>
+<p class="muted">Draft planning · Finish-to-start dependencies · No automatic approval</p>
+{% if data.stale %}<div class="warn">Source data has changed. Recalculate and review this revision.</div>{% endif %}
+<div class="card"><h2>Source register</h2>
+<p>{{data.context.boq|length}} BoQ lines · {{data.context.requirements|length}} technical facts · QS {{'approved' if data.context.approved_qs else 'not approved'}}</p>
+<details><summary>Tender requirements</summary><pre style="white-space:pre-wrap">{{data.context.requirements|tojson(indent=2)}}</pre></details>
+<details><summary>BoQ source lines</summary><pre style="white-space:pre-wrap">{{data.context.boq|tojson(indent=2)}}</pre></details>
+<details><summary>Company resource facts (not confirmed capacities)</summary><pre style="white-space:pre-wrap">{{data.context.resources|tojson(indent=2)}}</pre></details>
+</div>
+{% if data.result %}
+<div class="card"><h2>Calculated programme · {{data.result.working_days}} working days</h2>
+<table><thead><tr><th>Activity</th><th>Start</th><th>Finish</th><th>Days</th><th>Float</th><th>Programme</th></tr></thead><tbody>
+{% for a in data.result.schedule %}
+<tr><td>{{a.title}}</td><td>{{a.start}}</td><td>{{a.finish}}</td><td>{{a.duration}}</td><td>{{a.float}}</td><td style="min-width:160px"><div style="background:#eee;height:16px"><div style="height:16px;background:{{'#a34a38' if a.critical else '#397e91'}};margin-left:{{100*a.early_start/data.result.working_days}}%;width:{{100*a.duration/data.result.working_days}}%"></div></div></td></tr>
+{% endfor %}</tbody></table>
+<h3>Examination findings</h3>
+{% for f in data.result.findings %}<p><b>{{f.severity}}</b> · {{f.message}}</p>{% else %}<p>No deterministic findings; specialist review is still required.</p>{% endfor %}
+<a href="/api/jobs/{{job_id}}/technical/export">Download draft JSON</a></div>
+{% endif %}
+<div class="card"><h2>Edit execution model</h2><p>Initial durations are placeholders, not estimates. Add scope-linked methodology, predecessors, allocations and confirmed assumptions. Use source IDs from the register. Dates use YYYY-MM-DD; weekdays 0–6 (Monday–Sunday).</p>
+{% if me.role != 'viewer' %}<form method="post"><input type="hidden" name="revision" value="{{data.revision or ''}}"><textarea name="model_json" rows="25" style="width:100%;font-family:monospace">{{model_json}}</textarea><button>Calculate and save draft</button></form>{% endif %}
+</div>
+{% endblock %}
