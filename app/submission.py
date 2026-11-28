@@ -536,6 +536,29 @@ def _notice_pdf(title,lines):
         return d.tobytes()
 
 
+_FIELD=re.compile(r"(.+?): (.+): ([a-z_ ]+|authorised signature/seal required|outstanding proposed commitment)$")
+WHERE={'forms':('Prepare','?tab=prepare'),'execution':('Prepare','?tab=prepare'),'evidence':('Evidence','/evidence'),
+       'qualification':('Evidence','/evidence'),'attachment':('Evidence','/evidence'),'financial':('Prepare','?tab=prepare'),
+       'pricing':('Pricing (QS)','/qs'),'technical':('Technical proposal','/technical'),'requirements':('Evidence','/evidence')}
+
+
+def grouped(findings):
+    """Findings as work to do: form fields grouped per form and reason, each with where it is resolved."""
+    out=[]; idx={}
+    for f in findings:
+        m=_FIELD.match(f['message']) if f['domain'] in ('forms','execution') else None
+        if m:
+            k=(f['severity'],f['domain'],m.group(1),m.group(3))
+            if k in idx: out[idx[k]]['fields'].append(m.group(2)); continue
+            idx[k]=len(out); out.append(dict(severity=f['severity'],domain=f['domain'],title=f"{m.group(1)} — {m.group(3).replace('_',' ')}",fields=[m.group(2)]))
+        else:
+            out.append(dict(severity=f['severity'],domain=f['domain'],title=f['message'],fields=[]))
+    order={'blocking':0,'exception':1,'action':2}
+    for g in out:
+        g['fields']=list(dict.fromkeys(g['fields'])); g['where']=WHERE.get(g['domain'])
+    return sorted(out,key=lambda g:order.get(g['severity'],9))
+
+
 def examiner_pdf(data):
     """The examiner's report as a readable internal PDF: what is ready, what is outstanding and why, by area."""
     order={'blocking':0,'exception':1,'action':2}

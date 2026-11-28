@@ -45,7 +45,7 @@ def studio(request:Request,jid:int,rid:int|None=None,live:bool=False):
                     stale=bool(exam and now['fingerprint']!=exam.get('fingerprint'))
                     exam=now
                 except Exception as e: err=str(e)
-            return page(request,'submission.html',job=job,company=company,tender=tender,revision=rev,revisions=revisions,exam=exam,manifest=manifest,events=ev,approved=any(e.kind=='execution_approved' for e in ev),released=any(e.kind=='final_released' for e in ev),stale=stale,err=err,busy=busy,tasks=tasks,theme_options=sub.THEMES,section_names=sub.TITLES,opt=rev.options if rev else sub.default_options(exam),refresh=busy)
+            return page(request,'submission.html',job=job,company=company,tender=tender,revision=rev,revisions=revisions,exam=exam,manifest=manifest,events=ev,approved=any(e.kind=='execution_approved' for e in ev),released=any(e.kind=='final_released' for e in ev),stale=stale,err=err,busy=busy,tasks=tasks,theme_options=sub.THEMES,section_names=sub.TITLES,groups=sub.grouped(exam['findings']) if exam else [],opt=rev.options if rev else sub.default_options(exam),refresh=busy)
     except (LookupError,ValueError) as e: raise failure(e)
 
 
