@@ -151,6 +151,23 @@ def test_price_library_end_to_end(qs_engine):
     assert "Shop One" in theirs or "Shop Two" in theirs
 
 
+def test_products_are_searched_workmanship_is_not():
+    from app.pricelib import line_kind
+    product = ["LIGHT FITTINGS 1200mm 2x18W bare batten fitting as Osram or approved equal",
+               "ii) 32A SP MCB", "6 ways 100A SPN Consumer Unit as Schneider Electric Acti 9",
+               "Type ML-20m Highmast c/w 200W floodlight", "Surveillance Cameras", "100mm Sweep Tee"]
+    work = ["Floor Finishes Cement sand 1:3 screeds backings beds etc 25 x 335 mm wide treads",
+            "Modular steel frame with steel plates covering formwork to sides of columns",
+            "15mm thick waterproofed cement and sand (1:3) backings", "130mm thick roof slab",
+            "Approved hessian based damp proof course to 200mm thick walling in cement/sand mortar"]
+    assert all(line_kind({"description": t, "unit": "nr"}) == "product" for t in product)
+    assert all(line_kind({"description": t, "unit": "m2"}) == "work" for t in work)
+    from app.pricelib import suggestion
+    a, b = PriceObservation(id=1, price=180.0, price_basis="supply"), PriceObservation(id=2, price=3000.0, price_basis="supply")
+    s = suggestion([(1.0, a), (1.0, b)])
+    assert s["spread"] == 16.7 and not s["agree"]
+
+
 def test_freshness_and_spec_rules():
     from datetime import date, timedelta
     old = (date.today() - timedelta(days=45)).isoformat()

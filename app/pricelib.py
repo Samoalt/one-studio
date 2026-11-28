@@ -38,6 +38,35 @@ _STOP = {"the", "a", "an", "of", "and", "or", "to", "in", "on", "for", "with", "
          "complete", "similar", "including", "all", "necessary", "type", "no", "nr"}
 
 
+PRODUCT = re.compile(
+    r"\b(fittings?|luminaires?|lamps?|led|bulbs?|batten|socket|switch(es)?|mcbs?|rccbs?|isolators?|consumer unit|"
+    r"distribution board|cables?|conduits?|trunking|poles?|flood ?lights?|highmast|solar|photovoltaic|pv|inverters?|batter(y|ies)|"
+    r"cameras?|cctv|surveillance|pumps?|tanks?|valves?|taps?|basins?|water closets?|wc|urinals?|sinks?|showers?|doors?|locks?|"
+    r"hinges?|ironmongery|transformers?|meters?|earth(ing)? rods?|fans?|extractors?|air ?condition\w*|cookers?|refrigerat\w*|"
+    r"cold room|freezers?|fire extinguishers?|hose reels?|alarms?|detectors?|contactors?|photocell|breakers?|sockets?|"
+    r"gate valve|union|elbow|tee|reducer|bib ?cock|cistern|mirror|towel rail|signage|bollard)\b"
+    r"|or approved equal|or equivalent", re.I)
+BRAND = re.compile(r"\b(?:as|by)\s+(?:[A-Z][A-Za-z]+|[A-Z]{2,})\b")  # "as Schneider", "as MK Logic", "by THORN" (case matters)
+WORK = re.compile(
+    r"\b(screeds?|plaster\w*|render\w*|backings?|formwork|shuttering|concrete|excavat\w*|fillings?|hardcore|blinding|"
+    r"masonry|walling|brick\w*|block ?work|paint\w*|emulsion|skim\w*|terrazzo|granolithic|tiling|laid|pointing|"
+    r"damp.?proof|reinforcement|cart away|ramm\w*|compact\w*|backfill\w*|demoli\w*|grout\w*|waterproof\w*|"
+    r"treads|risers|soffits?|beds?|surface bed)\b", re.I)
+PRODUCT_UNITS = {"nr", "no", "item", "set", "pair", "each"}
+
+
+def line_kind(ln: dict) -> str:
+    """'product' — a shop or supplier price means something (fittings, equipment, cable, sanitary ware, named brands);
+    'work' — the rate is mostly labour and method (screeds, plaster, formwork, concrete…): a web price for the
+    material is not the cost of the finished work, so it needs a QS rate or a build-up, not a market search."""
+    t = " ".join([ln.get("description") or "", ln.get("search_hint") or ""])
+    if PRODUCT.search(t) or BRAND.search(t):
+        return "product"
+    if WORK.search(t):
+        return "work"
+    return "product" if (ln.get("unit") or "").lower() in PRODUCT_UNITS else "work"
+
+
 def norm_key(text: str) -> str:
     t = re.sub(r"^\s*(?:[ivx]+|[a-z])\s*[).]\s*", "", (text or "").lower())
     t = re.sub(r"[^a-z0-9.]+", " ", t)
@@ -148,7 +177,9 @@ def suggestion(matches: list) -> dict | None:
     top = matches[0][0]
     group = [o for sc, o in matches if sc >= top - 0.1]
     prices = [o.price for o in group]
+    spread = max(prices) / min(prices) if min(prices) > 0 else None
     return {"price": round(statistics.median(prices), 2), "n": len(prices), "low": min(prices), "high": max(prices),
+            "spread": round(spread, 1) if spread else None, "agree": bool(spread and spread <= 2.0),
             "ids": [o.id for o in group], "basis": "complete rate" if all(o.price_basis == "rate" for o in group) else
             ("supply and fix" if all(o.price_basis in ("supply_and_fix", "rate") for o in group) else "supply")}
 
@@ -168,7 +199,7 @@ def proposals(job_id: int, org_id: int) -> dict:
         for ln in lines:
             it = items.get(ln["item_id"], {})
             m = found.get(ln["item_id"], [])
-            out.append(dict(line=ln, stake=qs.at_stake(it) if it else 0, matches=[
+            out.append(dict(line=ln, kind=line_kind(ln), stake=qs.at_stake(it) if it else 0, matches=[
                 dict(id=o.id, score=sc, price=o.price, unit=o.unit, supplier=o.supplier, source=o.source, scope=o.scope,
                      observed_on=o.observed_on, description=o.description[:140], basis=o.price_basis, approval=o.approval,
                      url=(s.get(EvidenceRef, o.evidence_id).url if o.evidence_id and s.get(EvidenceRef, o.evidence_id) else None))
@@ -204,12 +235,15 @@ def research(job_id: int, org_id: int, user: str | None, item_ids: list[str] | N
         lines, _ = open_lines(run.service_id)
         found = find_for_lines(s, org_id, lines, run.region)
         stake = {i["id"]: qs.at_stake(i) for i in qs.items(run.service_id, "none,closest")}
-        todo = [ln for ln in lines if (ln["item_id"] in item_ids if item_ids else ln["item_id"] not in found)]
+        # by default only product lines the library cannot answer; the QS can tick any line to search it anyway
+        todo = [ln for ln in lines if (ln["item_id"] in item_ids if item_ids else
+                                      ln["item_id"] not in found and line_kind(ln) == "product")]
         todo.sort(key=lambda ln: -stake.get(ln["item_id"], 0))
         groups = batch(todo)
         reps = list(groups)[:max_lines]
         if not reps:
-            raise ValueError("Nothing to search: every open line already has a library price")
+            raise ValueError("Nothing to search: every open product line already has a library price. Workmanship lines "
+                             "(screeds, plaster, formwork …) need a QS rate or build-up; tick a line to search it anyway.")
         run_id, sid = run.id, run.service_id
     qs._call("POST", f"/v1/boq/{sid}/market/run", json={"item_ids": reps, "max_lines": len(reps)}, timeout=60)
     with session_scope() as s:
