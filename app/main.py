@@ -1,6 +1,7 @@
 """ONE STUDIO web application (FastAPI + server-rendered pages) on the Forms Lab knowledge core."""
 import json
 import os
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form as F, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response as Raw
@@ -8,14 +9,14 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func
 
-from . import auth, exports, inspector, preparation
+from . import auth, exports, inspector, preparation, qs
 from .version import CORE_VERSION, NAME as BUILD_NAME, VERSION
 from .config import settings
 from .db import init_db, session_scope
 from .documents import store_upload
 from .models import (
-    MANDATES, Answer, Company, CompanyFact, Criterion, Document, Field, Form, Job, Membership, Organisation, Question, Response,
-    Task, Tender, TenderFact, Usage, User,
+    MANDATES, Answer, Company, CompanyFact, Criterion, Document, Field, Form, Job, Membership, Organisation, QsRun, Question,
+    RateBook, Response, Task, Tender, TenderFact, Usage, User,
 )
 from .preparation import condition_met, latest_responses, readiness
 
@@ -555,6 +556,120 @@ def api_inspect(jid: int, aid: int):
                                    "binding": f.attribute_hint, "decision": f.decision_key, "cell": f.cell},
                          "status": a.status, "value": a.value, "diagnosis": d["diagnosis"], "steps": d["steps"],
                          "evidence": d["evidence"], "financial_candidates": d["fin"], "conflicts": d["conflicts"]})
+
+
+# ---------------------------------------------------------------- build 2: rate books and QS pricing
+
+@app.get("/rate-books", response_class=HTMLResponse)
+def rate_books_page(request: Request):
+    with session_scope() as s:
+        books = s.query(RateBook).filter_by(org_id=request.state.org_id).order_by(RateBook.id.desc()).all()
+        return page(request, "rate_books.html", books=books)
+
+
+@app.post("/rate-books")
+async def upload_rate_book(request: Request, name: str = F(""), file: UploadFile = File(...)):
+    data = await file.read()
+    if not data or not (file.filename or "").lower().endswith((".xlsx", ".csv", ".json")):
+        raise HTTPException(400, "Upload the rate book as .xlsx (Costs Handbook workbook or a rate library), .csv or .json")
+    qs.store_rate_book(request.state.org_id, name, file.filename, data)
+    return back("/rate-books")
+
+
+def _user(request) -> str:
+    return getattr(request.state, "user_email", None) or "unknown"
+
+
+@app.get("/jobs/{jid}/qs", response_class=HTMLResponse)
+def qs_page(request: Request, jid: int, status: str = qs.REVIEW_STATUSES, msg: str = "", err: str = ""):
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        if not job:
+            raise HTTPException(404)
+        company, tender = s.get(Company, job.company_id), s.get(Tender, job.tender_id)
+        books = s.query(RateBook).filter_by(org_id=request.state.org_id).order_by(RateBook.id.desc()).all()
+        runs = s.query(QsRun).filter_by(job_id=jid).order_by(QsRun.id.desc()).all()
+        latest = qs.latest_run(s, jid, completed=True)
+        current = runs[0] if runs else None
+        approved = qs.approved_run(s, jid)
+        price = latest_responses(s, jid).get("tender_price")
+        stale = qs.stale_approval(s, jid)
+        book_names = {b.id: b.name for b in books}
+        docs = qs.tender_pdfs(s, job)
+        lines, engine_error = [], None
+        if latest:
+            try:
+                lines = qs.items(latest.service_id, status or None)
+            except Exception as e:  # noqa: BLE001
+                engine_error = str(e)
+        busy = bool(current and current.status in ("pending", "running"))
+        return page(request, "qs.html", job=job, company=company, tender=tender, books=books, runs=runs, latest=latest,
+                    current=current, approved=approved, price=price, stale=stale, book_names=book_names, docs=docs,
+                    lines=lines, status=status, engine_error=engine_error, engine_ok=qs.available(), busy=busy,
+                    refresh=busy, groups=qs.STATUS_GROUP, review=qs.REVIEW_STATUSES, msg=msg, err=err, files=qs.FILES)
+
+
+@app.post("/jobs/{jid}/qs/price")
+def qs_price(request: Request, jid: int, rate_book_id: int = F(...), region: str = F(""), document_id: int = F(...)):
+    with session_scope() as s:
+        rb, doc, job = s.get(RateBook, rate_book_id), s.get(Document, document_id), s.get(Job, jid)
+        if not rb or rb.org_id != request.state.org_id:
+            raise HTTPException(404, "Rate book not found")
+        if not doc or doc.owner_type != "tender" or doc.owner_id != job.tender_id:
+            raise HTTPException(404, "Tender document not found")
+        if rb.regions and region not in rb.regions:
+            raise HTTPException(400, "Choose one of the rate book's regions")
+        if qs.latest_run(s, jid) and qs.latest_run(s, jid).status in ("pending", "running"):
+            return back(f"/jobs/{jid}/qs")
+    qs.start_pricing(jid, rate_book_id, region, document_id, _user(request))
+    return back(f"/jobs/{jid}/qs")
+
+
+@app.post("/jobs/{jid}/qs/reprice")
+async def qs_reprice(request: Request, jid: int):
+    """One Save = one reprice carrying every QS decision on the page: a typed rate, or a chosen rate-book alternative."""
+    form = await request.form()
+    overrides = {}
+    for k, v in form.items():
+        if k.startswith("rate_") and str(v).strip():
+            try:
+                overrides[k[5:]] = float(str(v).replace(",", "").strip())
+            except ValueError:
+                return back(f"/jobs/{jid}/qs?err=" + quote(f"'{v}' is not a rate for {k[5:]}"))
+        elif k.startswith("alt_") and v and not str(form.get("rate_" + k[4:], "")).strip():
+            overrides[k[4:]] = {"code": str(v), "factor": 1}
+    if not overrides:
+        return back(f"/jobs/{jid}/qs?msg=" + quote("Nothing to save: type a rate or choose an alternative first"))
+    try:
+        qs.reprice(jid, overrides, _user(request))
+    except (ValueError, qs.QsUnavailable) as e:
+        return back(f"/jobs/{jid}/qs?err=" + quote(str(e)))
+    return back(f"/jobs/{jid}/qs?msg=" + quote(f"Saved {len(overrides)} QS decision(s); the BoQ was re-priced"))
+
+
+@app.post("/jobs/{jid}/qs/approve")
+def qs_approve(request: Request, jid: int, run_id: int = F(...)):
+    if request.state.role not in ("owner", "admin", "member"):
+        raise HTTPException(403)
+    try:
+        value = qs.approve(jid, run_id, _user(request))
+    except ValueError as e:
+        return back(f"/jobs/{jid}/qs?err=" + quote(str(e)))
+    return back(f"/jobs/{jid}/qs?msg=" + quote(f"Approved: the tender price is now {value}. The Form of Tender is being updated."))
+
+
+@app.get("/jobs/{jid}/qs/runs/{rid}/files/{name}")
+def qs_file(jid: int, rid: int, name: str):
+    with session_scope() as s:
+        run = s.get(QsRun, rid)
+        if not run or run.job_id != jid or not run.service_id:
+            raise HTTPException(404)
+        sid = run.service_id
+    try:
+        content, ctype = qs.file_stream(sid, name)
+    except (ValueError, qs.QsUnavailable) as e:
+        raise HTTPException(404, str(e)) from e
+    return Raw(content, media_type=ctype, headers={"Content-Disposition": f'attachment; filename="job-{jid}-qs-run-{rid}-{name}"'})
 
 
 @app.get("/api/version")

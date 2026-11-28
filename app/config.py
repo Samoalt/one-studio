@@ -32,6 +32,9 @@ class Settings:
     worker_poll_seconds: float = _f("WORKER_POLL_SECONDS", 1.5)
     # Form-level review per form (Level 3). Turn off with FORM_REASONER=off to save cost.
     form_reasoner: bool = os.getenv("FORM_REASONER", "on").lower() not in ("off", "0", "false")
+    # ONE STUDIO build 2: the QS engine (services/qs-boq), reached only from the server.
+    boq_service_url: str = os.getenv("BOQ_SERVICE_URL", "http://qs-boq:8091")
+    boq_api_key: str = os.getenv("BOQ_API_KEY", "")
 
 
 settings = Settings()

@@ -24,6 +24,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://studio:studio@db:5432/studio
       STORAGE_DIR: /data/storage
+      BOQ_SERVICE_URL: http://qs-boq:8091
     volumes:
       - studio_files:/data
     ports:
@@ -40,6 +41,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://studio:studio@db:5432/studio
       STORAGE_DIR: /data/storage
+      BOQ_SERVICE_URL: http://qs-boq:8091
     volumes:
       - studio_files:/data
     depends_on:
@@ -47,6 +49,23 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Build 2: the QS engine. Internal only — no port on your computer, so it never clashes with the QS Workbook on 8091.
+  # ONE STUDIO talks to it; the browser never does.
+  qs-boq:
+    build: ./services/qs-boq
+    restart: unless-stopped
+    environment:
+      JOBS_DIR: /data/boq-jobs
+      RATE_LIBRARY_DIR: /data/rate-library
+      KNOWLEDGE_DIR: /data/qs-knowledge        # learned QS decisions: kept between runs and restarts
+      BOQ_API_KEY: ${BOQ_API_KEY:-}
+      AGENT_PROVIDER: none                     # QS agent and Market Agent come later, behind a switch
+    volumes:
+      - qs_jobs:/data/boq-jobs
+      - qs_knowledge:/data/qs-knowledge
+
 volumes:
   studio_db:
   studio_files:
+  qs_jobs:
+  qs_knowledge:

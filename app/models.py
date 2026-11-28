@@ -358,3 +358,44 @@ class Acceptance(Base):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     reviewer: Mapped[str] = mapped_column(String(80), default="engineering")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class RateBook(Base):
+    """ONE STUDIO build 2: a rate book uploaded once per organisation (e.g. Costs Handbook 2025/26) and used to price
+    any tender. The file itself is sent to the QS engine with each pricing run."""
+
+    __tablename__ = "rate_books"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    name: Mapped[str] = mapped_column(String(300))
+    filename: Mapped[str] = mapped_column(String(300))
+    path: Mapped[str] = mapped_column(String(800))
+    sha256: Mapped[str] = mapped_column(String(64))
+    regions: Mapped[list] = mapped_column(JSON, default=list)  # region columns (Costs Handbook layout); [] = single rate
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class QsRun(Base):
+    """ONE STUDIO build 2: one pricing run of a workspace's BoQ in the QS engine. Runs are immutable there; every
+    reprice is a new run here too, linked by previous_id. The approved run's total is the workspace's tender price."""
+
+    __tablename__ = "qs_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    previous_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    service_id: Mapped[str | None] = mapped_column(String(64), nullable=True)  # the QS engine's job id
+    rate_book_id: Mapped[int] = mapped_column(Integer)
+    region: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    document_id: Mapped[int] = mapped_column(Integer)  # tender document holding the BoQ
+    status: Mapped[str] = mapped_column(String(30), default="pending")  # pending | running | completed | failed
+    action: Mapped[str] = mapped_column(String(40), default="price")  # price | reprice
+    overrides: Mapped[dict] = mapped_column(JSON, default=dict)  # QS decisions sent with this run
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    total: Mapped[float | None] = mapped_column(Float, nullable=True)
+    needs_qs: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approved_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+

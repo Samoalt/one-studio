@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block title %}Rate books{% endblock %}
+{% block body %}
+<h1>Rate books</h1>
+<p class="muted">Upload a rate book once and use it to price any tender in this organisation. For the Costs Handbook,
+upload the handbook workbook (.xlsx with the <i>Regional Rates</i> and <i>CPU Rates</i> sheets); you choose the region per tender.</p>
+<div class="card"><h2 style="margin-top:0">Add a rate book</h2>
+<form method="post" action="/rate-books" enctype="multipart/form-data" class="grid">
+<label>Name<input type="text" name="name" placeholder="e.g. Costs Handbook 2025/26"></label>
+<label>File (.xlsx, .csv or .json)<input type="file" name="file" accept=".xlsx,.csv,.json" required></label>
+<div style="align-self:end"><button>Upload</button></div></form></div>
+<div class="card"><table><tr><th>Rate book</th><th>File</th><th>Regions</th><th>Added</th></tr>
+{% for b in books %}<tr><td>{{ b.name }}</td><td class="small muted">{{ b.filename }}</td>
+<td class="small">{% if b.regions %}{{ b.regions|join(' · ') }}{% else %}<span class="muted">single rate</span>{% endif %}</td>
+<td class="small muted">{{ b.created_at.strftime('%d %b %Y') }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">No rate books yet.</td></tr>{% endfor %}</table></div>
+{% endblock %}

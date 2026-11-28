@@ -56,3 +56,9 @@ button.link{background:none;color:var(--studio-teal-text);padding:0;font-weight:
 .err{background:var(--fail-bg);border:1px solid var(--fail-mark);color:var(--fail-fg);padding:10px 12px;border-radius:var(--r-sm);white-space:pre-wrap;font-size:12px}
 details summary{cursor:pointer}.tag{font-family:var(--font-mono);font-size:11px;color:var(--ink-muted)}
 .hidden{display:none}
+/* QS status colours (INTEGRATION.md) */
+.q-ok{background:var(--pass-bg);color:var(--pass-fg)}.q-derived{background:var(--autobonds-bg);color:var(--autobonds-fg)}
+.q-market{background:#EFE6FA;color:#5B2E91}.q-review{background:var(--review-bg);color:var(--review-fg)}
+.q-muted{background:var(--surface-muted);color:var(--ink-muted)}.q-missing{background:var(--fail-bg);color:var(--fail-fg)}
+.q-ok,.q-derived,.q-market,.q-review,.q-muted,.q-missing{font-size:11px;font-weight:600;padding:2px 7px;border-radius:99px;white-space:nowrap}
+button[disabled]{opacity:.45;cursor:not-allowed;filter:none}

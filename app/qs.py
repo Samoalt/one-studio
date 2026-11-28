@@ -1,0 +1,230 @@
+"""ONE STUDIO build 2: the QS engine (services/qs-boq) inside the preparation workspace.
+
+ONE STUDIO owns rate books, workspaces, people and files; the QS engine prices. The browser never calls the engine:
+every call goes through here, with the shared BOQ_API_KEY.
+
+- Pricing runs on the worker (a large tender takes minutes); a reprice of changed lines is fast and runs inline.
+- Runs are immutable in the engine; every reprice is a new QsRun linked by previous_id, so history is kept.
+- Approving a run makes its total the workspace's tender price: one value, stored once as the Tender Response
+  Master's "tender_price" answer (respondent "qs"), which the Form of Tender's figures and words fields read.
+"""
+import hashlib
+import os
+import re
+from datetime import datetime, timezone
+
+import httpx
+
+from .config import settings
+from .db import session_scope
+from .models import Document, Job, QsRun, Question, RateBook
+
+REVIEW_STATUSES = "market,closest,none,policy"
+STATUS_GROUP = {  # INTEGRATION.md colours
+    "matched": "ok", "learned": "ok", "converted": "ok", "user": "ok", "fixed": "ok",
+    "built_up": "derived", "scaled": "derived", "derived": "derived", "market": "market",
+    "closest": "review", "policy": "review", "included": "muted", "none": "missing",
+}
+FILES = ("priced_boq.xlsx", "tender_priced.pdf", "boq_pages.pdf", "boq_review.pdf")
+
+
+class QsUnavailable(RuntimeError):
+    pass
+
+
+def _url(path: str) -> str:
+    return settings.boq_service_url.rstrip("/") + path
+
+
+def _key() -> dict:
+    return {"x_api_key": settings.boq_api_key} if settings.boq_api_key else {}
+
+
+def _call(method: str, path: str, timeout: float = 30, **kw):
+    try:
+        r = httpx.request(method, _url(path), timeout=timeout, headers={"X-API-Key": settings.boq_api_key or ""}, **kw)
+    except httpx.HTTPError as e:
+        raise QsUnavailable(f"The QS engine is not reachable at {settings.boq_service_url} ({e.__class__.__name__})") from e
+    if r.status_code >= 400:
+        try:
+            detail = r.json().get("detail")
+        except Exception:
+            detail = r.text[:300]
+        raise ValueError(f"QS engine: {detail}")
+    return r
+
+
+def available() -> bool:
+    try:
+        return _call("GET", "/health", timeout=3).json().get("ok", False)
+    except Exception:
+        return False
+
+
+# ------------------------------------------------------------------ rate books
+
+def regions_of(path: str) -> list[str]:
+    """Region columns of a Costs Handbook workbook ('Regional Rates' sheet); [] for a single-rate library."""
+    if not path.lower().endswith(".xlsx"):
+        return []
+    import openpyxl
+    try:
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        if "Regional Rates" not in wb.sheetnames:
+            return []
+        head = next(wb["Regional Rates"].iter_rows(max_row=1, values_only=True))
+    except Exception:
+        return []
+    skip = re.compile(r"^(code|item|ref|trade|section|sub|description|unit|handbook page|page|notes?)$", re.I)
+    return [str(h).strip() for h in head[4:] if h and not skip.match(str(h).strip())]
+
+
+def store_rate_book(org_id: int, name: str, filename: str, data: bytes) -> int:
+    digest = hashlib.sha256(data).hexdigest()
+    folder = os.path.join(settings.storage_dir, "rate-books", str(org_id))
+    os.makedirs(folder, exist_ok=True)
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.basename(filename))[:150] or "rate-book.xlsx"
+    path = os.path.join(folder, f"{digest[:12]}_{safe}")
+    with open(path, "wb") as f:
+        f.write(data)
+    with session_scope() as s:
+        rb = RateBook(org_id=org_id, name=name.strip() or filename, filename=filename, path=path, sha256=digest,
+                      regions=regions_of(path))
+        s.add(rb)
+        s.flush()
+        return rb.id
+
+
+# ------------------------------------------------------------------ runs
+
+def latest_run(s, job_id: int, completed: bool = False) -> QsRun | None:
+    q = s.query(QsRun).filter_by(job_id=job_id)
+    if completed:
+        q = q.filter_by(status="completed")
+    return q.order_by(QsRun.id.desc()).first()
+
+
+def approved_run(s, job_id: int) -> QsRun | None:
+    return s.query(QsRun).filter(QsRun.job_id == job_id, QsRun.approved_at.isnot(None)).order_by(QsRun.approved_at.desc()).first()
+
+
+def start_pricing(job_id: int, rate_book_id: int, region: str | None, document_id: int, user: str | None) -> int:
+    from .preparation import enqueue
+    with session_scope() as s:
+        run = QsRun(job_id=job_id, rate_book_id=rate_book_id, region=region or None, document_id=document_id,
+                    created_by=user, action="price")
+        s.add(run)
+        s.flush()
+        enqueue(s, "qs_price", job_id, {"run_id": run.id})
+        return run.id
+
+
+def _apply(run: QsRun, answer: dict) -> None:
+    summ = answer.get("summary") or {}
+    run.service_id, run.summary, run.total = answer["id"], summ, summ.get("total")
+    run.needs_qs, run.status, run.error = answer.get("needs_qs", 0), "completed", None
+
+
+def price_task(task, progress=None) -> dict:
+    """Worker: send the tender document and the rate book to the QS engine."""
+    run_id = task.payload["run_id"]
+    with session_scope() as s:
+        run = s.get(QsRun, run_id)
+        doc, rb = s.get(Document, run.document_id), s.get(RateBook, run.rate_book_id)
+        run.status = "running"
+        doc_path, doc_name, rb_path, rb_name, region = doc.path, doc.filename, rb.path, rb.filename, run.region
+    if progress:
+        progress("Pricing the bills of quantities")
+    data = {"region": region} if region else {}
+    try:
+        with open(doc_path, "rb") as d, open(rb_path, "rb") as r:
+            ans = _call("POST", "/v1/boq/price", timeout=1800, data={**data, **_key()},
+                        files={"tender_pdf": (doc_name, d, "application/pdf"), "rate_library": (rb_name, r)}).json()
+    except ValueError as e:  # the engine refused (not a PDF, no BoQ, bad rate book): no point retrying
+        with session_scope() as s:
+            run = s.get(QsRun, run_id)
+            run.status, run.error = "failed", str(e)
+        return {"failed": str(e)}
+    except QsUnavailable as e:
+        with session_scope() as s:
+            s.get(QsRun, run_id).error = str(e)
+        raise  # the worker retries
+    with session_scope() as s:
+        _apply(s.get(QsRun, run_id), ans)
+    return {"total": ans["summary"].get("total")}
+
+
+def reprice(job_id: int, overrides: dict, user: str | None) -> int:
+    """QS decisions on the latest completed run: a new run (fast: only changed lines are re-priced)."""
+    with session_scope() as s:
+        prev = latest_run(s, job_id, completed=True)
+        if not prev:
+            raise ValueError("Price the BoQ first")
+        base = dict(prev_id=prev.id, service_id=prev.service_id, rb=prev.rate_book_id, region=prev.region, doc=prev.document_id)
+    import json
+    ans = _call("POST", f"/v1/boq/{base['service_id']}/reprice", timeout=600,
+                data={"rate_overrides": json.dumps(overrides), "remember": "true", **_key()}).json()
+    with session_scope() as s:
+        run = QsRun(job_id=job_id, previous_id=base["prev_id"], rate_book_id=base["rb"], region=base["region"],
+                    document_id=base["doc"], action="reprice", overrides=overrides, created_by=user)
+        _apply(run, ans)
+        s.add(run)
+        s.flush()
+        return run.id
+
+
+def items(service_id: str, status: str | None = None) -> list[dict]:
+    params = {"status": status} if status else {}
+    return _call("GET", f"/v1/boq/{service_id}/items", params=params, timeout=60).json()["items"]
+
+
+def file_stream(service_id: str, name: str):
+    if name not in FILES:
+        raise ValueError("Unknown file")
+    r = _call("GET", f"/v1/boq/{service_id}/files/{name}", timeout=600)
+    return r.content, r.headers.get("content-type", "application/octet-stream")
+
+
+# ------------------------------------------------------------------ approval → tender price
+
+def format_kes(total: float) -> str:
+    return f"KES {total:,.2f}"
+
+
+def approve(job_id: int, run_id: int, user: str | None) -> str:
+    """Make this run's total the workspace's tender price. Only the latest completed run, and only with every line
+    priced (no 'none' lines). Returns the price as recorded."""
+    from .catalogue import DECISIONS
+    from .preparation import _add_question, submit_responses
+    with session_scope() as s:
+        run = s.get(QsRun, run_id)
+        latest = latest_run(s, job_id, completed=True)
+        if not run or run.job_id != job_id or run.status != "completed":
+            raise ValueError("Only a completed pricing run can be approved")
+        if latest.id != run.id:
+            raise ValueError("A newer pricing run exists — approve the latest run")
+        unpriced = (run.summary.get("by_status") or {}).get("none", 0)
+        if unpriced:
+            raise ValueError(f"{unpriced} BoQ line(s) have no rate yet. Give each a rate before approving the total.")
+        if run.total is None:
+            raise ValueError("This run has no total")
+        value = format_kes(run.total)
+        q = s.query(Question).filter_by(job_id=job_id, question_key="tender_price").first()
+        if q is None:
+            q = _add_question(s, job_id, "tender_price", DECISIONS["tender_price"]["stage"], DECISIONS["tender_price"])
+        qid = q.id
+        run.approved_at, run.approved_by = datetime.now(timezone.utc), user
+    submit_responses(job_id, {qid: value}, respondent="qs")
+    return value
+
+
+def stale_approval(s, job_id: int) -> bool:
+    """True when the approved price is not the latest pricing run's total (the QS repriced since approving)."""
+    a, latest = approved_run(s, job_id), latest_run(s, job_id, completed=True)
+    return bool(a and latest and latest.id != a.id and latest.total != a.total)
+
+
+def tender_pdfs(s, job: Job) -> list[Document]:
+    docs = s.query(Document).filter_by(owner_type="tender", owner_id=job.tender_id).all()
+    pdfs = [d for d in docs if d.filename.lower().endswith(".pdf")]
+    return sorted(pdfs, key=lambda d: -(d.page_count or 0))  # the full tender (largest) first

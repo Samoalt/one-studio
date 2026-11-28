@@ -23,7 +23,7 @@ STALE_MINUTES = 30
 
 
 def _handlers():
-    from . import extraction, preparation
+    from . import extraction, preparation, qs
 
     return {
         "ingest_company": lambda t, p: extraction.ingest_company(t.payload["company_id"], t.id, p),
@@ -32,6 +32,7 @@ def _handlers():
         "prepare_rerun": lambda t, p: preparation.prepare_rerun(t.job_id, t.id, p),
         "recompile": lambda t, p: preparation.recompile(t.job_id, t.id, p),
         "prepare_followup": lambda t, p: preparation.prepare_followup(t.job_id, t.id, p, (t.payload or {}).get("keys")),
+        "qs_price": lambda t, p: qs.price_task(t, p),
     }
 
 

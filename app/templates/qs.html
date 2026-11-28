@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}Pricing · Job #{{job.id}}{% endblock %}
+{% block body %}
+<p class="small"><a href="/jobs/{{job.id}}">← Workspace #{{job.id}}</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a> · <a href="/companies/{{company.id}}">{{company.name}}</a></p>
+<h1>Pricing (QS) · {{company.name}}</h1>
+<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}?tab=register">Field coverage register</a><a href="/jobs/{{job.id}}/qs" class="on">Pricing (QS)</a></div>
+
+{% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
+{% if err %}<div class="err">{{err}}</div>{% endif %}
+{% if not engine_ok %}<div class="err">The QS engine is not running, so pricing is unavailable. (It starts with ONE STUDIO: <span class="tag">docker compose up -d</span>.)</div>{% endif %}
+
+<div class="grid" style="grid-template-columns:repeat(3,1fr)">
+  <div class="card kpi"><div class="lab">Tender price (Form of Tender)</div>
+    <div class="big">{{ price.value if price else '—' }}</div>
+    <div class="small muted">{% if approved %}approved from pricing run {{approved.id}} by {{approved.approved_by}}, {{approved.approved_at.strftime('%d %b %Y %H:%M')}}{% elif price %}entered as a customer answer{% else %}not approved yet{% endif %}</div></div>
+  <div class="card kpi"><div class="lab">Latest BoQ total</div>
+    <div class="big">{{ ('KES {:,.0f}'.format(latest.total)) if latest and latest.total is not none else '—' }}</div>
+    <div class="small muted">{% if latest %}run {{latest.id}} · {{book_names.get(latest.rate_book_id,'?')}}{% if latest.region %} · {{latest.region}}{% endif %}{% endif %}</div></div>
+  <div class="card kpi"><div class="lab">Lines needing the QS</div>
+    <div class="big">{{ latest.needs_qs if latest else '—' }}</div>
+    <div class="small muted">{% if latest %}firm value {{latest.summary.firm_value_pct}}% · lines priced {{latest.summary.lines_priced_pct}}%{% endif %}</div></div>
+</div>
+{% if stale %}<div class="warn"><b>The approved tender price is out of date.</b> The BoQ has been re-priced since it was approved. Approve the latest run to update the Form of Tender.</div>{% endif %}
+
+{% if current and current.status in ('pending','running') %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Pricing the BoQ… a large tender takes a few minutes. This page refreshes itself.</div>{% endif %}
+{% if current and current.status == 'failed' %}<div class="err"><b>Pricing run {{current.id}} failed.</b> {{current.error}}</div>{% endif %}
+
+<div class="card"><h2 style="margin-top:0">{{ 'Price again' if latest else 'Price the BoQ' }}</h2>
+{% if not books %}<p>No rate book yet. <a href="/rate-books">Upload the Costs Handbook</a> first.</p>
+{% elif not docs %}<p>This tender has no PDF document. Upload the tender PDF on the <a href="/tenders/{{tender.id}}">tender page</a>.</p>
+{% else %}
+<form method="post" action="/jobs/{{job.id}}/qs/price" class="grid">
+  <label>Rate book<select name="rate_book_id" id="rb">{% for b in books %}<option value="{{b.id}}" data-regions="{{ b.regions|join('|') }}" {% if latest and latest.rate_book_id==b.id %}selected{% endif %}>{{b.name}}</option>{% endfor %}</select></label>
+  <label>Region<select name="region" id="region"></select></label>
+  <label>Tender document (with the BoQ)<select name="document_id">{% for d in docs %}<option value="{{d.id}}" {% if latest and latest.document_id==d.id %}selected{% endif %}>{{d.filename}}{% if d.page_count %} · {{d.page_count}} pages{% endif %}</option>{% endfor %}</select></label>
+  <div style="align-self:end"><button {% if busy or not engine_ok %}disabled{% endif %}>Price BoQ</button></div>
+</form>
+<script>(function(){var rb=document.getElementById('rb'),rg=document.getElementById('region'),want={{ (latest.region if latest else 'S. Rift')|tojson }};
+function fill(){var r=(rb.selectedOptions[0].dataset.regions||'').split('|').filter(Boolean);rg.innerHTML='';
+ if(!r.length){rg.innerHTML='<option value="">(single rate)</option>';return}
+ r.forEach(function(x){var o=document.createElement('option');o.value=o.textContent=x;if(x===want)o.selected=true;rg.appendChild(o)})}
+rb.addEventListener('change',fill);fill()})();</script>
+<p class="small muted">Pricing a new tender document or rate book starts a fresh run. Your QS decisions are remembered by the engine and reused for the same wording.</p>
+{% endif %}</div>
+
+{% if latest %}
+<div class="card"><div class="row"><h2 style="margin:0">Run {{latest.id}}</h2><span class="small muted">{{latest.created_at.strftime('%d %b %Y %H:%M')}} · {{latest.created_by}}</span><span style="flex:1"></span>
+  {% for f in files %}<a class="small" href="/jobs/{{job.id}}/qs/runs/{{latest.id}}/files/{{f}}">⬇ {{f}}</a>{% endfor %}</div>
+  <p class="small">{% for st, n in (latest.summary.by_status or {}).items() %}<span class="status q-{{groups.get(st,'muted')}}">{{st.replace('_',' ')}} {{n}}</span> {% endfor %}</p>
+  <table><tr><th>Bill</th><th>Lines</th><th>Needing QS</th><th style="text-align:right">Amount (KES)</th></tr>
+  {% for g in latest.summary.groups or [] %}<tr><td>{{g.name}}</td><td>{{g.items}}</td><td>{{g.flagged}}</td><td style="text-align:right">{{ '{:,.2f}'.format(g.amount) }}</td></tr>{% endfor %}
+  <tr><th>Total</th><th></th><th></th><th style="text-align:right">{{ '{:,.2f}'.format(latest.total or 0) }}</th></tr></table>
+  {% set unpriced = (latest.summary.by_status or {}).get('none', 0) %}
+  <form method="post" action="/jobs/{{job.id}}/qs/approve" class="row" style="margin-top:12px"><input type="hidden" name="run_id" value="{{latest.id}}">
+    <button {% if unpriced or (approved and approved.id == latest.id) %}disabled{% endif %}>Approve KES {{ '{:,.2f}'.format(latest.total or 0) }} as the tender price</button>
+    <span class="small muted">{% if approved and approved.id == latest.id %}This run is the approved price.{% elif unpriced %}{{unpriced}} line(s) still have no rate — give each a rate below first.{% else %}Writes the total into the Form of Tender (figures and words).{% endif %}</span></form>
+</div>
+
+<div class="card"><div class="row"><h2 style="margin:0">QS review</h2><span style="flex:1"></span>
+  <span class="small">Show: <a href="?status={{review}}" class="{{'on' if status==review}}">needs review</a> · <a href="?status=none">no rate</a> · <a href="?status=closest">closest</a> · <a href="?status=">all lines</a></span></div>
+{% if engine_error %}<div class="err">{{engine_error}}</div>{% endif %}
+<form method="post" action="/jobs/{{job.id}}/qs/reprice">
+<table style="margin-top:8px"><tr><th>Item</th><th>Description</th><th>Unit</th><th style="text-align:right">Qty</th><th>Status</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th><th>Your decision</th></tr>
+{% for it in lines %}<tr>
+  <td class="tag">{{it.id}}</td>
+  <td style="max-width:420px"><div>{{ it.resolved or it.text }}</div><div class="small muted">{{ (it.headings or [])|join(' › ') }}</div>
+    {% if it.why %}<details class="small"><summary class="muted">why</summary>{% for w in it.why %}<div>{{w}}</div>{% endfor %}{% for c in it.components or [] %}<div class="tag">{{c.code}} {{c.description}} · {{c.qty}} {{c.unit}} × {{c.rate}}</div>{% endfor %}</details>{% endif %}</td>
+  <td>{{it.unit}}</td><td style="text-align:right">{{ it.qty if it.qty is not none else '' }}</td>
+  <td><span class="status q-{{groups.get(it.status,'muted')}}">{{it.status.replace('_',' ')}}</span></td>
+  <td style="text-align:right">{{ it.display_rate or ('{:,.2f}'.format(it.rate) if it.rate is not none else '—') }}</td>
+  <td style="text-align:right">{{ '{:,.2f}'.format(it.amount) if it.amount is not none else '—' }}</td>
+  <td style="min-width:220px">{% if it.kind not in ('fixed','percent') %}
+    <input type="text" name="rate_{{it.id}}" placeholder="Rate (KES)" style="margin-bottom:4px">
+    {% if it.alternatives %}<select name="alt_{{it.id}}"><option value="">— or a rate-book line —</option>{% for a in it.alternatives[:3] %}<option value="{{a.code}}">{{a.code}} · {{a.description[:50]}} · {{a.rate}}/{{a.unit}}</option>{% endfor %}</select>{% endif %}
+  {% else %}<span class="small muted">{{ 'printed in the tender' if it.kind=='fixed' else 'percentage policy' }}</span>{% endif %}</td>
+</tr>{% else %}<tr><td colspan="8" class="muted">No lines in this view.</td></tr>{% endfor %}</table>
+{% if lines %}<div class="row" style="margin-top:10px"><button>Save QS decisions and re-price</button><span class="small muted">One save re-prices every line you changed; the run history below keeps every version.</span></div>{% endif %}
+</form></div>
+{% endif %}
+
+{% if runs %}<div class="card"><h2 style="margin-top:0">Run history</h2><table><tr><th>Run</th><th>When</th><th>By</th><th>Action</th><th>Status</th><th style="text-align:right">Total</th><th></th></tr>
+{% for r in runs %}<tr><td>{{r.id}}</td><td class="small">{{r.created_at.strftime('%d %b %H:%M')}}</td><td class="small">{{r.created_by}}</td>
+<td class="small">{{ r.action }}{% if r.overrides %} · {{r.overrides|length}} decision(s){% endif %}</td><td><span class="status s-{{r.status}}">{{r.status}}</span></td>
+<td style="text-align:right">{{ '{:,.2f}'.format(r.total) if r.total is not none else '—' }}</td>
+<td class="small">{% if r.approved_at %}<span class="status s-approved">approved</span>{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}
+{% endblock %}

@@ -1562,6 +1562,8 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
                 tr.append({"step": "regression_guard", "status": u["status"], "note": "Previous answer replaced",
                            "previous": {"status": a.status, "value": _short(a.value), "refs": list(a.source_refs or [])[:12],
                                         "derivation": a.derivation}})
+            if a.verdict and u["value"] != a.value:
+                a.verdict = None  # the reviewer's verdict was on the old value; the new one is unreviewed
             a.status, a.value, a.source_refs = u["status"], u["value"], u["refs"]
             a.derivation, a.reason, a.stale = u["derivation"], u["reason"], False
             a.revision = (a.revision or 0) + 1
@@ -1699,7 +1701,12 @@ def _regression_guard(a: Answer, u: dict, f: Field, fact_ids: set, response_ids:
     if a.status not in ("populated", "approved") or a.value in (None, ""):
         return None
     if a.verdict == "correct" and (u["status"] not in PREPARED or u["value"] != a.value):
-        return "Kept the reviewer-verified answer (verdict: correct); the new resolution was set aside"
+        # ONE STUDIO 1.0.2: a verified answer resists re-resolution from the same knowledge, but not a NEW decision
+        # (a changed customer answer, or the QS's approved price): that is the customer changing the offer.
+        new_decisions = {r for r in u.get("refs") or [] if str(r).startswith("response:")} - set(map(str, a.source_refs or []))
+        if not (u["status"] in PREPARED and new_decisions):
+            return "Kept the reviewer-verified answer (verdict: correct); the new resolution was set aside"
+        return None
     if u["status"] not in ("missing_evidence", "failed_validation") or f is None:
         return None
     refs = [str(r) for r in a.source_refs or []]

@@ -11,7 +11,7 @@ the most tested part of what we have. It runs alongside the existing application
 | Original Studio (`alternative-studio`) | 3100 | no (its design tokens were copied, read-only) |
 | Integrated Studio (4.0.1) | 3110 | no |
 | Forms Lab | 8096 (db 5433) | no. Read once by the importer |
-| QS Workbook + Market Agent | 8091 | no. Its code is in `services/qs-boq/` for build 2 |
+| QS Workbook + Market Agent | 8091 | no. ONE STUDIO runs its own copy of the QS engine internally (no port) |
 | **ONE STUDIO** | **3200** (db 5434) | this repo |
 
 When ONE STUDIO has passed acceptance with real tenders, the other four can be retired. Until then, nothing is turned off.
@@ -78,7 +78,7 @@ and the copy proves itself by recompiling every job and comparing the results.
 | # | Build | What it delivers | Acceptance |
 |---|---|---|---|
 | **1** | **Studio shell on the core** (this release) | Organisations, users, roles, sign-in; Companies, My Tenders, preparation workspace; Forms Lab 2.6.3 core; one-time Forms Lab import | Kajiado (job 2) opens with the same answers as in Forms Lab 2.6.3; ⟳ Recompile changes nothing |
-| 2 | **QS service** | `services/qs-boq` in compose; *Price BoQ* in the tender workspace; review table; approved total → Form of Tender price (one value, referenced); Market Agent behind a flag | Kajiado BoQ priced; reprice keeps history; tender price on the form = approved QS total |
+| 2 | **QS service** (1.1.0, this release) | `services/qs-boq` in compose; *Price BoQ* in the tender workspace; review table; approved total → Form of Tender price (one value, referenced); Market Agent behind a flag | Kajiado BoQ priced; reprice keeps history; tender price on the form = approved QS total |
 | 3 | **Evidence Manager** | Document types, expiry, "what this proves"; per-tender attachment list from the requirements; gaps → evidence requests | Each mandatory requirement shows the attachment that satisfies it, or the gap |
 | 4 | **Submission Studio** | The Document Design and Composition Engine (themes, covers, dividers, TOC, bookmarks) rendering forms + priced BoQ + attachments; submission gate from the Examiner | One designed PDF package for Kajiado, in order, with page numbers and bookmarks |
 | 5 | **AutoBonds** | Tender security request from the spine (amount, validity, beneficiary, approved price); status back into the workspace | Sandbox request and response round-trip. *Needs: AutoBonds API docs and sandbox credentials* |
@@ -134,7 +134,28 @@ cd services/qs-boq && pytest -q                                         # QS eng
 
 ---
 
-## 4. What build 1 contains
+## 4. What build 2 contains (1.1.0)
+
+- **Rate books** (sidebar): upload a rate book once per organisation. For the Costs Handbook, upload the handbook
+  workbook (`.xlsx` with *Regional Rates* and *CPU Rates*); its regions are read from the file.
+- **Pricing (QS) tab** in every workspace:
+  - choose a rate book, region (Kajiado → S. Rift) and the tender PDF, then **Price BoQ** (runs on the worker);
+  - summary by bill, status counts, and downloads (`priced_boq.xlsx`, `tender_priced.pdf`, BoQ pages, review copy),
+    all streamed through ONE STUDIO;
+  - **QS review**: lines needing a decision (no rate, closest, market, policy), each with its "why" and build-up.
+    Type a rate or pick a rate-book alternative; one save re-prices every changed line as a new run, and the engine
+    learns the decision for the same wording next time;
+  - **Approve as the tender price**: only the latest run, and only once every line has a rate. The total becomes the
+    workspace's `tender_price` answer (respondent `qs`). The Form of Tender's figures and words fill from that one
+    value. Re-pricing after approval shows "approved price is out of date".
+- **The QS engine** (`services/qs-boq`) runs as the internal `qs-boq` service: no port on your computer, learned QS
+  decisions kept in its own volume. Its QS agent and Market Agent stay switched off until they are wired in.
+- **Core fix:** a reviewer-verified answer resisted every change, including a new decision. It now gives way to a
+  new customer or QS decision (the old verdict is cleared, since the new value is unreviewed) but still resists
+  re-resolution from the same knowledge.
+- **Register export** rows are in a fixed order, so two registers can be compared directly.
+
+## 5. What build 1 contains
 
 - **Sign-in** (`app/auth.py`): scrypt password hashes; an HMAC-signed session cookie (`STUDIO_SECRET_KEY`, or a
   secret generated once in the storage volume); a one-time setup page, or an owner bootstrapped from `.env`.

@@ -426,7 +426,7 @@ def register_xlsx(job_id: int) -> bytes:
     rd = readiness(job_id)
     with session_scope() as s:
         rows = (s.query(Answer, Field, Form).join(Field, Answer.field_id == Field.id).join(Form, Field.form_id == Form.id)
-                .filter(Answer.job_id == job_id).order_by(Form.page_start, Field.order).all())
+                .filter(Answer.job_id == job_id).order_by(Form.page_start, Form.id, Field.order, Field.id).all())
         wb = Workbook()
         ws = wb.active
         ws.title = "Field coverage register"
