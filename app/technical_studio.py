@@ -181,7 +181,10 @@ def context(s, job_id: int, org_id: int) -> dict:
         warnings.append("No priced bill yet: price the BoQ in the Pricing tab")
     period, period_src = (tf["max_completion_period"].value, f"Tender Master (p{tf['max_completion_period'].page})") \
         if "max_completion_period" in tf else read_completion_period(s, tender.id)
+    equipment_rows = [dict(subject=r.get("subject"), quantities=r.get("quantities"), label=r["label"]) for r in a["rows"]
+                      if r.get("category") == "equipment" and r.get("quantities")]
     return dict(job_id=job_id, company=company.name, tender=tender.title, tender_id=tender.id, boq=boq, qs=qsinfo,
+                equipment_rows=equipment_rows,
                 approved_qs=qsinfo["approved"], completion_period=period, completion_source=period_src,
                 closing=str(a["closing"]) if a["closing"] else None, resources=resources, requirements=uniq,
                 required_documents=sorted(docs | {"methodology", "programme"}), source_warnings=warnings)
@@ -490,14 +493,19 @@ def propose_task(task, progress=None) -> dict:
         for q in ask(todo[i:i + 12]).get("packages", []):
             if q.get("id") in by and not by[q["id"]].get("edited") and not by[q["id"]].get("spans"):
                 apply(q, by[q["id"]])
-    missing = [a for a in todo if not a.get("methodology") or a.get("duration_days") is None and not a.get("productivity")]
-    for i in range(0, len(missing), 12):  # pass 2: what the first pass left without a method or duration
-        if progress:
-            progress(f"Technical Agent: completing {len(missing)} work packages")
-        for q in ask(missing[i:i + 12], note="These packages still need a method statement and a duration in working days. "
-                                             "Give both for every package listed.").get("packages", []):
-            if q.get("id") in by and not by[q["id"]].get("edited"):
-                apply(q, by[q["id"]])
+    def incomplete():
+        return [a for a in todo if not a.get("methodology") or (a.get("duration_days") is None and not a.get("productivity"))]
+    # recovery: a successful model call is not a complete answer — compare what was asked with what came back, and ask
+    # again for the rest in smaller batches (2 more rounds), within the workspace budget
+    for size in (6, 2):
+        missing = incomplete()
+        for i in range(0, len(missing), size):
+            if progress:
+                progress(f"Technical Agent: completing {len(missing)} work packages")
+            for q in ask(missing[i:i + size], note="These packages still need a method statement and a duration in working days. "
+                                                   "Give both for every package listed, with the basis.").get("packages", []):
+                if q.get("id") in by and not by[q["id"]].get("edited"):
+                    apply(q, by[q["id"]])
     # pass 3: the overall sequence (buildings, structure before services, services before finishes, testing last)
     if progress:
         progress("Technical Agent: overall sequence")
@@ -540,9 +548,24 @@ def propose_task(task, progress=None) -> dict:
                        task_id=task.id)
         model["documents"][kind] = out["text"].strip()
         model.setdefault("document_requirements", {})[kind] = [x for x in out.get("requirement_ids", []) if x in reqids]
+    # resources the tender requires beyond what the contractor's evidence shows: propose hire, to authorise (no invented
+    # ownership — the Evidence Manager's required / evidenced numbers decide the shortfall)
+    have = {r["id"] for r in model.get("proposed_resources") or []}
+    for row in ctx.get("equipment_rows") or []:
+        q = row.get("quantities") or {}
+        short = (q.get("required") or 0) - (q.get("evidenced") or 0)
+        rid = "proposed:hire-" + re.sub(r"[^a-z0-9]+", "-", (row.get("subject") or "item").lower()).strip("-")[:40]
+        if short > 0 and rid not in have:
+            model.setdefault("proposed_resources", []).append(dict(
+                id=rid, name=f"{row.get('subject')} (hire)", quantity=short, kind="equipment",
+                basis=f"tender requires {q.get('required')}, {q.get('evidenced')} evidenced — hire {short} or provide ownership evidence"))
+    left = incomplete()
+    coverage.update(packages_needing_method=len(todo), packages_complete=len(todo) - len(left),
+                    incomplete=[a["id"] for a in left])
     model["agent_coverage"] = coverage
     rev = save(jid, p["org_id"], model, "Technical Agent", base, origin="agent", ctx=None)
-    return {"revision": rev, "packages": len(model["activities"]), "documents": len(model["documents"]), "coverage": coverage}
+    return {"revision": rev, "packages": len(model["activities"]), "documents": len(model["documents"]), "coverage": coverage,
+            "complete": not left}
 
 
 def _schema_sequence() -> dict:

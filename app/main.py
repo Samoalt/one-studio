@@ -1048,6 +1048,11 @@ def technical_export(request: Request, jid: int):
                headers={"Content-Disposition": f'attachment; filename="technical-proposal-{jid}-r{st["revision"] or 0}-{st["approval"]}.zip"'})
 
 
+from .submission_routes import router as submission_router  # noqa: E402
+
+app.include_router(submission_router)
+
+
 @app.get("/api/version")
 def api_version():
     return {"version": VERSION, "core": CORE_VERSION, "name": BUILD_NAME}

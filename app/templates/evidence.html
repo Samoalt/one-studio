@@ -2,7 +2,7 @@
 {% block body %}
 <p class="small"><a href="/jobs/{{job.id}}">← Workspace #{{job.id}}</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a> · <a href="/companies/{{company.id}}">{{company.name}} Company Master</a> · <a href="/companies/{{company.id}}/vault">evidence library</a></p>
 <h1>Evidence · {{company.name}}</h1>
-<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/evidence" class="on">Evidence</a><a href="/jobs/{{job.id}}/qs">Pricing (QS)</a><a href="/jobs/{{job.id}}/technical">Technical proposal</a><a href="/jobs/{{job.id}}/qs/market">Market prices</a></div>
+<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/evidence" class="on">Evidence</a><a href="/jobs/{{job.id}}/qs">Pricing (QS)</a><a href="/jobs/{{job.id}}/technical">Technical proposal</a><a href="/jobs/{{job.id}}/submission">Submission Studio</a><a href="/jobs/{{job.id}}/qs/market">Market prices</a></div>
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
 {% set L = a.levels %}

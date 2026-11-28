@@ -1,0 +1,863 @@
+"""ONE STUDIO build 5 — Independent Examiner and Submission Studio.
+
+From GPT's build 5 package (reviewed against 1.5.1 and integrated): a read-only examiner over every specialist engine,
+strict source integrity (exact bytes, hash, page bounds), the existing form renderer, the approved QS run, the technical
+proposal, a PDF compositor (four themes, covers, dividers, contents, bookmarks, page map) and an append-only release
+workflow (draft -> one consolidated execution approval -> executed volumes uploaded and released).
+
+Integration changes: the examiner consumes the engines' own conclusions instead of second-guessing them (requirements
+the Evidence Manager established automatically pass; a failed or unknown substantive check is an exception; an accepted
+failed requirement is a recorded risk, not compliance); the technical proposal comes from technical_studio.state; the
+tender's own submission instructions (serialisation, binding, copies, envelopes) set the defaults; the response can be
+arranged in the order of the tender's own requirement register.
+
+No model calls, no changes to Company/Tender/Response masters. Never signs or submits.
+"""
+from collections import Counter
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+import hashlib, io, json, re, subprocess, tempfile, zipfile, shutil
+import pymupdf as fitz
+from . import evidence_intel as ei, exports, preparation as prep, qs
+from . import technical_studio as ts
+from .db import session_scope
+from .models import (Answer, Company, Document, EvidenceUnit, EvidenceAssessment, Form,
+                     Job, Tender, TenderFact, Task, Response, SubmissionRevision, SubmissionEvent, Criterion, CompanyFact, Question, Entity, FactEntity, Field)
+
+THEMES={'forest':('#153D32','#75AB83'),'laterite':('#783D32','#D69B68'),'cobalt':('#203E69','#75A9D9'),'graphite':('#303840','#B4B9BD')}
+KINDS=('mandatory','qualification','forms','evidence','technical','pricing','security')
+DEFAULT_ORDER=['mandatory','qualification','forms','evidence','technical','pricing','security']
+
+def digest(x):
+    return hashlib.sha256(json.dumps(x,sort_keys=True,default=str,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+def sha(b): return hashlib.sha256(b).hexdigest()
+def iso(x): return x.isoformat() if hasattr(x,'isoformat') else x
+
+def owned(s,jid,org):
+    j=s.get(Job,jid)
+    c=s.get(Company,j.company_id) if j else None
+    t=s.get(Tender,j.tender_id) if j else None
+    if not c or not t or c.org_id!=org or t.org_id!=org: raise LookupError('Workspace not found')
+    return j,c,t
+
+def strict_pdf(s,j,doc_id,first,last,expected=None,owner='company',cache=None):
+    """Read exact bytes once; verify scope, hash, actual page bounds. No fail-open."""
+    d=s.get(Document,doc_id)
+    oid=j.company_id if owner=='company' else j.tender_id
+    if not d or d.owner_type!=owner or d.owner_id!=oid: raise ValueError('Document outside this workspace or not an original file')
+    if not d.sha256 or len(d.sha256)!=64 or (expected and expected!=d.sha256): raise ValueError('Source hash is missing or changed')
+    if cache is not None and d.id in cache: raw=cache[d.id]
+    else:
+        try: raw=Path(d.path).read_bytes()
+        except OSError as e: raise ValueError('Source file unavailable') from e
+        if sha(raw)!=d.sha256: raise ValueError('Source file hash changed')
+        if cache is not None: cache[d.id]=raw
+    try:
+        with fitz.open(stream=raw,filetype='pdf') as pdf:
+            if pdf.needs_pass: raise ValueError('Source PDF is encrypted')
+            if not isinstance(first,int) or not isinstance(last,int) or not 1<=first<=last<=len(pdf): raise ValueError('Source page range invalid')
+            if d.page_count and d.page_count!=len(pdf): raise ValueError('Stored page count differs from source PDF')
+    except (RuntimeError,fitz.FileDataError) as e: raise ValueError('Source is not a readable PDF') from e
+    return d,raw
+
+def extract_pages(raw, pages):
+    with fitz.open(stream=raw,filetype='pdf') as src, fitz.open() as out:
+        for p in pages: out.insert_pdf(src,from_page=p-1,to_page=p-1)
+        return out.tobytes(garbage=3,deflate=True)
+
+def money(x):
+    try:
+        v=Decimal(str(x).replace(',','').replace('KES','').replace('KSh','').strip())
+        return v.quantize(Decimal('.01')) if v.is_finite() else None
+    except (InvalidOperation,ValueError,TypeError): return None
+
+def normalize_order(order):
+    order=order or list(DEFAULT_ORDER)
+    if not isinstance(order,list) or len(order)!=len(KINDS) or set(order)!=set(KINDS): raise ValueError('Section order must contain every section exactly once')
+    return order
+
+def source_state(s,j,c,t):
+    """Broad fingerprint catches changes even where 3b's decision fingerprint is incomplete."""
+    def rows(cls,**kw):
+        return [{col.name:getattr(r,col.name) for col in cls.__table__.columns if col.name not in ('path',)}
+                for r in s.query(cls).filter_by(**kw).order_by(cls.id).all()]
+    docs=rows(Document,owner_type='company',owner_id=c.id)+rows(Document,owner_type='tender',owner_id=t.id)
+    # Avoid huge full text in serialised state; digest it separately in the same stable fingerprint.
+    for d in docs: d['pages']=digest(d.get('pages'))
+    return digest(dict(job=[j.id,j.company_master_version,j.tender_version,j.mandate],company=[c.id,c.name,c.master_version],
+                       tender=[t.id,t.title,t.reference,t.version,t.sections],facts=rows(CompanyFact,company_id=c.id),
+                       tender_facts=rows(TenderFact,tender_id=t.id),criteria=rows(Criterion,tender_id=t.id),
+                       forms=[dict(id=f.id,code=f.code,title=f.title,blocks=f.blocks,status=f.status,applicability=f.applicability,
+                                   source=[f.document_id,f.page_start,f.page_end],fields=[{col.name:getattr(x,col.name) for col in Field.__table__.columns} for x in f.fields])
+                              for f in prep.job_forms(s,j,status=None).order_by(Form.id)],answers=rows(Answer,job_id=j.id),
+                       responses=rows(Response,job_id=j.id),questions=rows(Question,job_id=j.id),entities=rows(Entity,company_id=c.id),units=rows(EvidenceUnit,company_id=c.id),
+                       decisions=rows(EvidenceAssessment,job_id=j.id),docs=docs,
+                       qs_runs=rows(qs.QsRun,job_id=j.id)))
+
+def evidence_checks(s,j,org,assessment,issue,cache):
+    """The Evidence Manager's conclusions, consumed — not re-decided. Established / verified requirements pass without a
+    click; their exact original pages are captured through the strict byte check. Failed or unknown substantive checks
+    and evidence gaps are exceptions (blocking when the requirement is mandatory)."""
+    items=[]; register=[]
+    for r in assessment.get('rows',[]):
+        key=r['key']; label=r['label']; status=r['status']; comps=r.get('components',[]); mandatory=r.get('stage')=='mandatory'
+        register.append(dict(key=key,label=label,status=status,text=r.get('text',''),page=r.get('page'),workflow=r.get('workflow'),
+                             stage=r.get('stage'),category=r.get('category'),compliance=r.get('compliance'),level=r.get('level'),
+                             checks=r.get('checks',[]),note=r.get('note',''),technical_complete=r.get('technical_complete')))
+        if status in ('routed','not_applicable'): continue
+        if r.get('stale'): issue('evidence','blocking' if mandatory else 'exception',key,f'{label}: {r["stale"]}')
+        if r.get('compliance')=='not_met':
+            issue('qualification','exception',key,f'{label}: accepted by a person although the checks show it is not met — a recorded risk')
+        elif status not in ei.SATISFIED:
+            issue('evidence' if status not in ('not_met','not_established') else 'qualification',
+                  'blocking' if mandatory else 'exception',key,f'{label}: {status.replace("_"," ")} — {(r.get("note") or "")[:300]}')
+        for c in comps:
+            if c.get('status') not in ei.SATISFIED: continue
+            u=c.get('best') or {}
+            if u.get('holding')!='original' or not u.get('document_id'): continue
+            try:
+                if u.get('historical') or u.get('duplicate_of'): raise ValueError('historical or duplicate evidence selected')
+                if u.get('stale_confirmation'): raise ValueError(u['stale_confirmation'])
+                d,raw=strict_pdf(s,j,u['document_id'],u.get('page_from'),u.get('page_to'),u.get('source_sha256'),cache=cache)
+                items.append(dict(requirement=label,requirement_key=key,stage=r.get('stage'),document_id=d.id,filename=d.filename,sha256=d.sha256,
+                                  pages=[u['page_from'],u['page_to']],unit_key=u.get('unit_key'),unit_revision=u.get('revision'),
+                                  status=c['status'],holding='original',entity=u.get('entity_name'),
+                                  method='confirmed by a person' if u.get('confirmed') else 'established automatically'))
+            except ValueError as e: issue('attachment','blocking',key,f'{label}: {e}')
+    return items,register
+
+
+def instructions(s,t):
+    """The tender's own submission instructions, read from its text (deterministic): serial page numbering, binding,
+    copies, envelopes and separate technical/financial submissions. They set the composition defaults."""
+    text=' '.join(re.sub(r'\s+',' ',p or '') for d in s.query(Document).filter_by(owner_type='tender',owner_id=t.id) for p in (d.pages or [])[:60])
+    def find(rx):
+        m=re.search(rx,text,re.I); return m.group(0)[:240] if m else None
+    two=find(r'(separate(ly)?\s+sealed\s+envelopes?[^.]{0,120}(technical|financial))|(technical\s+(proposal|bid)[^.]{0,60}financial\s+(proposal|bid)[^.]{0,60}separate)')
+    return dict(serialise=find(r'(serial(i[sz]e|ly)[^.]{0,120}pages)|(pages?[^.]{0,60}serially\s+numbered)|(paginat[^.]{0,80})'),
+                binding=find(r'(tape|permanently|spiral|ring)\s*[- ]?bound[^.]{0,160}'),
+                soft_copy=find(r'soft\s+copy[^.]{0,160}'),
+                envelopes=find(r'single\s+sealed\s+envelope[^.]{0,160}') or two,
+                two_envelope=bool(two))
+
+
+def examine(jid,org,*,include_bytes=False):
+    findings=[]; seen=set(); cache={}; forms=[]; blobs={}; technical=None; pricing=None
+    def issue(domain,severity,key,message):
+        k=(domain,severity,str(key),str(message))
+        if k not in seen:
+            seen.add(k); findings.append(dict(domain=domain,severity=severity,key=str(key),message=str(message)))
+    with session_scope() as s:
+        j,c,t=owned(s,jid,org); before=source_state(s,j,c,t); res=prep.latest_responses(s,jid); tf=prep.tender_facts(s,t.id)
+        if j.company_master_version!=c.master_version or j.tender_version!=t.version: issue('masters','blocking','snapshot','Preparation snapshot differs from current master; refresh before release')
+        if j.mandate not in (None,'complete'): issue('scope','exception','mandate',f'Workspace mandate is "{j.mandate}", not complete tender preparation')
+        if any(x.kind!='submission_compile' and x.status in ('pending','running') for x in s.query(Task).filter_by(job_id=jid).all()): issue('workspace','blocking','tasks','Preparation jobs are still running')
+        ans={}; duplicates=Counter()
+        for a in s.query(Answer).filter_by(job_id=jid).order_by(Answer.id): ans[a.field_id]=a; duplicates[a.field_id]+=1
+        for f in prep.job_forms(s,j).order_by(Form.document_id,Form.page_start,Form.id):
+            applicable=prep.form_applicable(f,res)
+            if applicable is False: continue
+            if applicable is None: issue('forms','exception',f.id,f'{f.code}: applicability undecided')
+            forms.append(dict(id=f.id,code=f.code,title=f.title,document_id=f.document_id,pages=[f.page_start,f.page_end],representation='existing form renderer'))
+            if not f.fields: issue('forms','blocking',f.id,f'{f.code}: no field register')
+            if not f.blocks: issue('forms','exception',f.id,f'{f.code}: no prescribed form transcription; review source layout before release')
+            try: strict_pdf(s,j,f.document_id,f.page_start,f.page_end,owner='tender',cache=cache)
+            except ValueError as e: issue('forms','blocking',f.id,f'{f.code}: original source unavailable: {e}')
+            for fld in f.fields:
+                a=ans.get(fld.id); name=f'{f.code}: {fld.label}'
+                if duplicates[fld.id]>1: issue('forms','blocking',fld.id,f'{name}: duplicate answers')
+                if not a:
+                    if fld.required: issue('forms','blocking',fld.id,f'{name}: missing answer record')
+                    continue
+                if a.stale or a.verdict=='incorrect': issue('forms','blocking',fld.id,f'{name}: stale or rejected answer')
+                if a.status=='reserved_for_signature': issue('execution','action',fld.id,f'{name}: authorised signature/seal required'); continue
+                if a.status=='not_applicable':
+                    if not a.reason and not fld.na_reason: issue('forms','exception',fld.id,f'{name}: N/A lacks a reason')
+                    continue
+                if a.status=='proposed': issue('forms','exception',fld.id,f'{name}: outstanding proposed commitment')
+                elif fld.required and (a.status not in ('approved','populated') or a.value in (None,'',[],{})): issue('forms','blocking',fld.id,f'{name}: {a.status}')
+                if a.status in ('approved','populated') and fld.source_class=='authorisation' and not any(str(x).startswith('response:') for x in a.source_refs or []): issue('execution','exception',fld.id,f'{name}: authorisation source not established')
+                if a.status in ('approved','populated') and not a.source_refs and not a.customer_edited and not (fld.source_class=='derived' and a.derivation): issue('forms','exception',fld.id,f'{name}: no traceable source')
+                for ref in a.source_refs or []:
+                    m=re.fullmatch(r'(fact|tender_fact|response):(\d+)',str(ref))
+                    if m:
+                        kind,rid=m.group(1),int(m.group(2)); obj=s.get({'fact':CompanyFact,'tender_fact':TenderFact,'response':Response}[kind],rid)
+                        valid=bool(obj and ((kind=='fact' and obj.company_id==j.company_id and obj.review_status not in ('quarantined','conflicting')) or (kind=='tender_fact' and obj.tender_id==j.tender_id) or (kind=='response' and obj.job_id==j.id)))
+                        if not valid: issue('forms','blocking',fld.id,f'{name}: source reference invalid or outside workspace')
+                        elif kind=='response' and res.get(obj.question_key) and res[obj.question_key].id!=obj.id: issue('forms','blocking',fld.id,f'{name}: source response has been revised')
+                    elif re.fullmatch(r'doc:\d+:p\d+',str(ref)):
+                        _,did,pnum=str(ref).split(':'); d=s.get(Document,int(did))
+                        try:
+                            if not d or d.owner_type not in ('tender','company'): raise ValueError('Invalid referenced source')
+                            strict_pdf(s,j,int(did),int(pnum[1:]),int(pnum[1:]),owner=d.owner_type,cache=cache)
+                        except ValueError as e: issue('forms','blocking',fld.id,f'{name}: {e}')
+                for trace in a.trace or []:
+                    if trace.get('step')=='financial_examiner' and (trace.get('note') or trace.get('reason')): issue('financial','exception',fld.id,str(trace.get('note') or trace.get('reason')))
+        if not forms: issue('forms','exception','empty','No bidder forms prepared for this tender yet')
+        try: assessment=ei.assess(jid,org)
+        except Exception as e:
+            assessment={'rows':[],'check':{},'closing':None}; issue('evidence','blocking','assessment','Evidence assessment unavailable: '+type(e).__name__)
+        check=assessment.get('check',{})
+        if not assessment.get('rows') or check.get('numbering_gaps') or check.get('summary_items_not_in_checklist'): issue('requirements','exception','register','Requirement register empty or incomplete; reconcile tender instructions')
+        items,register=evidence_checks(s,j,org,assessment,issue,cache)
+        # Read routed obligations; routing is not satisfaction.
+        routed={r.get('workflow') for r in register if r['status']=='routed'}
+        run=qs.latest_run(s,jid,completed=True); approved=qs.approved_run(s,jid)
+        boq_required=bool(run or 'pricing' in routed or any(x.get('section_type')=='boq' for x in (t.sections or [])) or any(f.routed_to=='qs' for f in prep.job_forms(s,j,status=None)))
+        if boq_required:
+            if not run or not approved or run.id!=approved.id: issue('pricing','blocking','approval','Latest completed BoQ has not been approved')
+            if run and run.service_id:
+                try:
+                    d=s.get(Document,run.document_id)
+                    strict_pdf(s,j,run.document_id,1,1,owner='tender',cache=cache)
+                    lines=qs.items(run.service_id); pdf,_=qs.file_stream(run.service_id,'boq_pages.pdf'); xlsx,_=qs.file_stream(run.service_id,'priced_boq.xlsx')
+                    with fitz.open(stream=pdf,filetype='pdf') as qpdf:
+                        if qpdf.needs_pass or not len(qpdf): raise ValueError('Invalid QS PDF')
+                    if not zipfile.is_zipfile(io.BytesIO(xlsx)): raise ValueError('Invalid QS workbook')
+                    pricing=dict(run_id=run.id,total=str(run.total),approved=bool(approved and approved.id==run.id),pdf_sha=sha(pdf),xlsx_sha=sha(xlsx),lines_digest=digest(lines),document_id=d.id,source_sha=d.sha256)
+                    blobs['pricing_pdf']=pdf; blobs['pricing_xlsx']=xlsx
+                    if not lines or any(x.get('status')=='none' for x in lines): issue('pricing','blocking','lines','BoQ has missing rates or no lines')
+                    price=res.get('tender_price')
+                    if not price or money(price.value)!=money(run.total) or money(run.total) is None: issue('pricing','blocking','total','Tender Response Master price differs from the approved QS total')
+                    # Reconcile every numeric tender price field that is bound to the same decision.
+                    for f in prep.job_forms(s,j):
+                        for fld in f.fields:
+                            if fld.decision_key=='tender_price':
+                                a=ans.get(fld.id)
+                                if a and a.status in ('approved','populated'):
+                                    if re.search(r'\bwords\b',fld.label,re.I):
+                                        expected=prep.amount_in_words(qs.format_kes(run.total)) if run.total is not None else None
+                                        if not expected or re.sub(r'\W','',str(a.value).lower())!=re.sub(r'\W','',expected.lower()): issue('pricing','blocking',fld.id,'Form of Tender amount in words differs from QS')
+                                    elif money(a.value)!=money(run.total): issue('pricing','blocking',fld.id,'Form of Tender numeric amount differs from QS')
+                except Exception as e: issue('pricing','blocking','artifact','QS source/export unavailable or invalid: '+type(e).__name__)
+        tech_rows=[r for r in register if r.get('workflow')=='technical']
+        has_tech=s.query(ts.TechnicalRevision).filter_by(job_id=jid).first() is not None
+        if tech_rows or 'technical' in routed or has_tech:
+            try:
+                st=ts.state(jid,org)
+                technical=dict(revision=st['revision'],approval=st['approval'],model=st['model'],result=st['result'],context=st['context'])
+                if not st['revision']: issue('technical','blocking','missing','Technical proposal not drafted yet (Technical proposal tab)')
+                else:
+                    blocking=[f for f in st['result']['findings'] if f['severity']=='blocking']
+                    gaps=[f for f in st['result']['findings'] if f['code'] in ('requirement_gap','document_gap')]
+                    if blocking: issue('technical','blocking','programme',f'Technical proposal: {len(blocking)} blocking finding(s), e.g. {blocking[0]["message"]}')
+                    if gaps: issue('technical','exception','completeness',f'Technical proposal: {len(gaps)} tender technical requirement(s) not addressed')
+                    if st['approval']!='approved': issue('technical','action','approval','Approve the technical proposal (one approval authorises its assumptions and commitments)')
+            except Exception as e: issue('technical','blocking','adapter','Technical proposal unavailable: '+str(e)[:200])
+        instr=instructions(s,t)
+        security_required='security' in routed or str(tf.get('tender_security_required').value if tf.get('tender_security_required') else '').strip().lower() in ('yes','true','required')
+        route=res.get('tender_security_route'); security=None
+        if security_required:
+            if route and route.value=='declaration' and any('securing_declaration' in (f.family or '') or f.applicability=='if_security_declaration' for f in prep.job_forms(s,j)):
+                # Forms examiner handles signature; entitlement still needs tender-specific route validation.
+                issue('security','exception','declaration','Confirm the tender permits the declaration route')
+            else:
+                amount=tf['tender_security_amount'].value if 'tender_security_amount' in tf else None
+                security=dict(required=True,amount=amount,validity=tf['tender_security_validity_days'].value if 'tender_security_validity_days' in tf else None,
+                              source='AutoBonds (build 6)',document=None)
+                issue('security','blocking','guarantee','Tender security: the issued guarantee is attached from AutoBonds (build 6); a reference alone is not a guarantee')
+        if 'submission' in routed: issue('submission','action','physical','Follow tender-specific binding, packaging and delivery instructions')
+        for r in register:
+            if r['status']=='routed' and r.get('workflow') not in ('forms','pricing','technical','security','submission'): issue('requirements','exception',r['key'],f'{r["label"]}: routed requirement not handled')
+        if not tf.get('submission_method'): issue('submission','action','instructions','Confirm delivery, volume order, signing and packaging against original tender in consolidated review')
+        # Source integrity check for selected pages even if no human review was needed.
+        for item in items:
+            if include_bytes: blobs[f'doc:{item["document_id"]}']=cache[item['document_id']]
+        # Re-read with a fresh session; SQLAlchemy's identity map must not hide concurrent edits.
+        with session_scope() as fresh:
+            j2,c2,t2=owned(fresh,jid,org); after=source_state(fresh,j2,c2,t2)
+        if before!=after: issue('workspace','blocking','changed','Source data changed during examination; retry')
+        data=dict(job_id=jid,company=c.name,tender=t.title,reference=t.reference,closing=iso(assessment.get('closing')),source_state=after,
+                  forms=forms,evidence=items,requirements=register,register_check=check,pricing=pricing,technical=technical,security=security,
+                  submission_method=tf['submission_method'].value if 'submission_method' in tf else None,instructions=instr,findings=findings)
+        data['fingerprint']=digest(data)
+        data['can_prepare_execution']=not any(f['severity'] in ('blocking','exception') for f in findings)
+        return data,blobs
+
+# ----- Render only from examiner's captured sources --------------------------------
+from docx import Document as Docx
+from docx.shared import Pt, Cm
+from .config import settings
+
+
+def default_options(data=None):
+    """Defaults from the tender's own instructions: serial numbering on every page (visible) when the tender asks for it;
+    a separate volume for the financial proposal when it asks for separate envelopes."""
+    ins=(data or {}).get('instructions') or {}
+    return options('forest',None,['pricing'] if ins.get('two_envelope') else [],True,True,'margin' if ins.get('serialise') else 'labels','register')
+
+
+def options(theme='forest',order=None,breaks=None,cover=True,dividers=True,numbering='labels',arrangement='register'):
+    order=normalize_order(order)
+    if arrangement not in ('register','by_kind'): raise ValueError('Unknown arrangement')
+    if theme not in THEMES: raise ValueError('Unknown document theme')
+    if not isinstance(breaks or [],list) or any(x not in KINDS or x==order[0] for x in breaks or []): raise ValueError('Invalid volume split')
+    if numbering not in ('labels','margin'): raise ValueError('Unknown numbering mode')
+    return dict(theme=theme,order=order,breaks=list(dict.fromkeys(breaks or [])),cover=bool(cover),dividers=bool(dividers),numbering=numbering,
+                arrangement=arrangement)
+
+
+def render_inputs(jid,org,data):
+    """Reuse the accepted compiler/renderer; no new field mapping or facts."""
+    inputs=[]
+    with session_scope() as s:
+        j,c,t=owned(s,jid,org)
+        if source_state(s,j,c,t)!=data['source_state']: raise ValueError('Source changed before rendering')
+        answers={a.field_id:a for a in s.query(Answer).filter_by(job_id=jid).order_by(Answer.id)}
+        lh=exports._letterhead(s,j)
+        for row in data['forms']:
+            form=s.get(Form,row['id']); fields=list(form.fields)
+            renderer=exports.Renderer('clean')
+            if form.blocks: renderer.render_form(form,{f.field_key:f for f in fields},answers,lh)
+            elif fields: renderer.render_field_list(form,fields,answers)
+            else:
+                renderer.doc.add_heading(form.title,level=1)
+                renderer.doc.add_paragraph('Form field register unavailable. Review original tender.')
+            inputs.append(dict(kind='forms',title=f"{form.code} — {form.title}",key=f'form-{form.id}',docx=renderer.bytes(),source=row))
+    return inputs
+
+
+def technical_inputs(technical):
+    """The technical proposal as editable Word documents (rendered to PDF with the rest): method statements by work
+    package, the programme with how each duration was set, resources, and each written section."""
+    if not technical or not technical.get('revision'): return []
+    model=technical['model']; result=technical['result']; ctx=technical['context']
+    from .technical import DOCUMENTS
+    def doc(title):
+        d=Docx(); d.styles['Normal'].font.name='Arial'; d.styles['Normal'].font.size=Pt(10)
+        d.add_heading(title,0); return d
+    def save(d,k,title):
+        b=io.BytesIO(); d.save(b); return dict(kind='technical',title=title,key=f'technical-{k}',docx=b.getvalue(),source={'technical_revision':technical.get('revision'),'approval':technical.get('approval')})
+    out=[]
+    for k in ('methodology','mobilisation','organisation'):
+        if (model.get('documents') or {}).get(k):
+            d=doc(DOCUMENTS[k])
+            for para in model['documents'][k].split('\n'):
+                if para.strip(): d.add_paragraph(para.strip())
+            out.append(save(d,k,DOCUMENTS[k]))
+    d=doc('Method statements by work package')
+    for a in model.get('activities') or []:
+        d.add_heading(f"{a['id']} {a.get('title','')}",1)
+        if a.get('qty'): d.add_paragraph(f"Quantity: {a['qty']:,.0f} {a.get('unit') or ''} · {len(a.get('boq_ids') or [])} bill items",style=None)
+        for para in str(a.get('methodology') or '').split('\n'):
+            if para.strip(): d.add_paragraph(para.strip())
+    out.append(save(d,'method-statements','Method statements by work package'))
+    if result.get('schedule'):
+        d=doc('Work programme')
+        c=result.get('contract') or {}
+        d.add_paragraph(f"Programme: {result.get('working_days')} working days. Time for completion: {c.get('period') or 'not stated'} ({c.get('basis') or ''}).")
+        table=d.add_table(rows=1,cols=7); table.style='Light Grid Accent 1'
+        for cell,label in zip(table.rows[0].cells,['No.','Work package','Start','Finish','Days','Float','How the duration was set']): cell.text=label
+        for x in result['schedule']:
+            vals=[x['id'],x['title'],x.get('start') or f"day {x['early_start']+1}",x.get('finish') or f"day {x['early_finish']}",x['duration'],
+                  x['float'],x.get('duration_basis','')+(' · CRITICAL' if x.get('critical') else '')]
+            for cell,v in zip(table.add_row().cells,vals): cell.text=str(v)
+        out.append(save(d,'programme','Work programme'))
+    names={r['id']:r['name'] for r in ctx.get('resources',[])}|{p['id']:p['name'] for p in model.get('proposed_resources') or []}
+    alloc=[(a,x) for a in model.get('activities') or [] for x in a.get('allocations') or []]
+    people=[r for r in ctx.get('resources',[]) if r['kind']=='person' and r.get('selected')]
+    if alloc or people or model.get('proposed_resources'):
+        d=doc('Resources')
+        if people:
+            d.add_heading('Key personnel',1)
+            for r in people: d.add_paragraph(f"{r['name']} — {r['selected']}")
+        if alloc:
+            d.add_heading('Equipment by work package',1)
+            table=d.add_table(rows=1,cols=3); table.style='Light Grid Accent 1'
+            for cell,label in zip(table.rows[0].cells,['Work package','Equipment','Quantity']): cell.text=label
+            for a,x in alloc:
+                for cell,v in zip(table.add_row().cells,[a.get('title',''),names.get(x['resource_id'],x['resource_id']),x.get('quantity','')]): cell.text=str(v)
+        if model.get('proposed_resources'):
+            d.add_heading('Additional equipment to be hired',1)
+            for p in model['proposed_resources']: d.add_paragraph(f"{p['name']}: {p.get('quantity','')} — {p.get('basis','')}")
+        out.append(save(d,'resources','Resources'))
+    for k,title in DOCUMENTS.items():
+        if k in ('methodology','mobilisation','organisation','programme','resources'): continue
+        v=(model.get('documents') or {}).get(k)
+        if v and str(v).strip():
+            d=doc(title)
+            for para in str(v).split('\n'):
+                if para.strip(): d.add_paragraph(para.strip())
+            out.append(save(d,k,title))
+    return out
+
+
+def convert_docx(inputs):
+    """Batch convert actual renderer output, with isolated LO profile. No shell or arbitrary file names."""
+    if not inputs: return
+    executable=shutil.which('libreoffice') or shutil.which('soffice')
+    if not executable: raise RuntimeError('LibreOffice Writer is required for form PDF rendering; install the Docker build dependency')
+    with tempfile.TemporaryDirectory(prefix='studio-compose-') as folder:
+        root=Path(folder); out=root/'pdf'; out.mkdir(); paths=[]
+        for i,item in enumerate(inputs):
+            p=root/f'item-{i:04d}.docx'; p.write_bytes(item['docx']); paths.append(p)
+        for start in range(0,len(paths),30):
+            proc=subprocess.run([executable,f'-env:UserInstallation={(root/"profile").as_uri()}','--headless','--convert-to','pdf','--outdir',str(out),*[str(p) for p in paths[start:start+30]]],capture_output=True,timeout=360,check=False)
+            if proc.returncode: raise RuntimeError('Document conversion failed: '+proc.stderr.decode(errors='replace')[-400:])
+        for item,p in zip(inputs,paths):
+            target=out/(p.stem+'.pdf')
+            if not target.is_file(): raise RuntimeError(f'Renderer did not generate {item["title"]}')
+            item['pdf']=target.read_bytes()
+            with fitz.open(stream=item['pdf'],filetype='pdf') as pdf:
+                if not len(pdf): raise RuntimeError('Empty rendered document')
+
+
+def _runs(pages):
+    runs=[]
+    for p in sorted(pages):
+        if not runs or runs[-1][-1]+1!=p: runs.append([])
+        runs[-1].append(p)
+    return runs
+
+
+def _words(t): return set(re.findall(r'[a-z]{4,}',(t or '').lower()))-{'form','tender','with','from','that','this','shall','provide','duly','signed','stamped','format'}
+
+
+def section_inputs(data,blobs,forms=(),opt=None):
+    """The response, arranged. 'register' (default): in the order of the tender's own requirement register — each
+    mandatory requirement followed by its prepared form and its exact evidence pages, then the qualification criteria
+    with theirs; a page already placed is not repeated (the page map records every requirement it supports).
+    'by_kind': forms, then all evidence, as GPT's package composed it. Then the technical proposal, the priced bill and
+    the tender security in both. Never copies a company profile in full."""
+    arrangement=(opt or {}).get('arrangement','register')
+    sections={k:[] for k in KINDS}
+    placed_forms=set(); placed={}  # (document_id, page) -> requirement key that placed it
+    def evidence_part(kind,items,title_prefix=''):
+        by_doc={}
+        for it in items:
+            d=by_doc.setdefault(it['document_id'],dict(filename=it['filename'],sha256=it['sha256'],pages={}))
+            for p in range(it['pages'][0],it['pages'][1]+1): d['pages'].setdefault(p,[]).append(it['requirement_key'])
+        for doc_id,d in by_doc.items():
+            raw=blobs[f'doc:{doc_id}']
+            if sha(raw)!=d['sha256']: raise ValueError('Captured source hash changed')
+            new=[p for p in d['pages'] if (doc_id,p) not in placed]
+            for p in d['pages']:
+                placed.setdefault((doc_id,p),d['pages'][p][0])
+            for pp in _runs(new):
+                reqs=sorted({k for p in pp for k in d['pages'][p]})
+                sections[kind].append(dict(kind=kind,key=f'evidence-{doc_id}-{pp[0]}',title=f'{title_prefix}{d["filename"]} · source pages {pp[0]}–{pp[-1]}',
+                                           pdf=extract_pages(raw,pp),source={'document_id':doc_id,'sha256':d['sha256'],'pages':pp,'requirement_keys':reqs,
+                                                                             'page_requirements':{str(p):d['pages'][p] for p in pp}}))
+    if arrangement=='register':
+        reg=data.get('requirements') or []
+        for r in reg:
+            kind='mandatory' if r.get('stage')=='mandatory' else 'qualification'
+            if r.get('workflow')=='forms':
+                want=_words(r.get('text'))
+                for f in forms:
+                    if f['source']['id'] not in placed_forms and len(_words(f['title'])&want)>=2:
+                        placed_forms.add(f['source']['id']); sections[kind].append(dict(f,kind=kind,title=f"{r['label']}: {f['title']}"))
+            items=[e for e in data['evidence'] if e['requirement_key']==r['key']]
+            if items: evidence_part(kind,items,f"{r['label']}: ")
+        for f in forms:
+            if f['source']['id'] not in placed_forms: sections['forms'].append(f)
+    else:
+        sections['forms']=list(forms)
+        evidence_part('evidence',data['evidence'])
+    if 'pricing_pdf' in blobs:
+        sections['pricing'].append(dict(kind='pricing',title='Priced bill of quantities',key='priced-boq',pdf=blobs['pricing_pdf'],source=data['pricing']))
+    sec=data.get('security') or {}
+    if sec.get('required') and not sec.get('document'):
+        sections['security'].append(dict(kind='security',title='Tender security (to be inserted)',key='security-placeholder',
+                                         pdf=_notice_pdf('Tender security',[f"Amount: {sec.get('amount') or 'as stated in the tender data sheet'}",
+                                                                         f"Validity: {sec.get('validity') or 'as stated in the tender data sheet'}",
+                                                                         'The issued guarantee is inserted here from AutoBonds (build 6).',
+                                                                         'This page is a placeholder in the draft and is never part of an execution copy.']),
+                                         source={'placeholder':True}))
+    return sections
+
+
+def _notice_pdf(title,lines):
+    with fitz.open() as d:
+        p=d.new_page(width=W,height=H); text(p,(56,110),title,20,(.1,.2,.25),True); y=150
+        for l in lines:
+            for w in wrap(l,W-112,11): text(p,(56,y),w,11); y+=17
+            y+=6
+        return d.tobytes()
+
+
+def examiner_pdf(data):
+    """The examiner's report as a readable internal PDF: what is ready, what is outstanding and why, by area."""
+    order={'blocking':0,'exception':1,'action':2}
+    rows=sorted(data['findings'],key=lambda f:(order.get(f['severity'],9),f['domain']))
+    with fitz.open() as d:
+        p=d.new_page(width=W,height=H); y=70
+        def line(t,size=10,bold=False,color=(.12,.16,.15)):
+            nonlocal p,y
+            for w in wrap(t,W-100,size,bold):
+                if y>H-60: p=d.new_page(width=W,height=H); y=60
+                text(p,(50,y),w,size,color,bold); y+=size*1.45
+        line('EXAMINER REPORT — INTERNAL, NOT FOR SUBMISSION',9,True,(.6,.2,.2)); y+=6
+        line(str(data['tender']),15,True); line(str(data['company']),11); y+=8
+        ok=not any(f['severity'] in ('blocking','exception') for f in rows)
+        line('Execution copy can be prepared.' if ok else f"{sum(f['severity']=='blocking' for f in rows)} blocking, "
+             f"{sum(f['severity']=='exception' for f in rows)} exception(s), {sum(f['severity']=='action' for f in rows)} action(s) before execution.",11,True)
+        ins=data.get('instructions') or {}
+        for k,lbl in (('serialise','Serial numbering'),('binding','Binding'),('soft_copy','Soft copy'),('envelopes','Envelopes')):
+            if ins.get(k): line(f'{lbl}: {ins[k]}',9)
+        y+=8; line(f"Evidence pages captured: {len(data['evidence'])} references · forms: {len(data['forms'])}",9)
+        cur=None
+        for f in rows:
+            if f['severity']!=cur:
+                cur=f['severity']; y+=8; line({'blocking':'Blocking — must be resolved','exception':'Exceptions — Studio needs your help',
+                                               'action':'Actions — authorise, sign or deliver'}.get(cur,cur),12,True)
+            line(f"[{f['domain']}] {f['message']}",9)
+        return d.tobytes()
+
+
+# PDF design: page geometry and hierarchy are independent of content. The four themes
+# are an implementation of the previously agreed direction; original design archive not in baseline.
+W,H=595.28,841.89
+TITLES={'mandatory':'Mandatory requirements','qualification':'Qualification and technical criteria','forms':'Tender forms',
+        'evidence':'Supporting evidence','technical':'Technical proposal','pricing':'Priced bill of quantities','security':'Tender security'}
+
+def rgb(hexval): return tuple(int(hexval.lstrip('#')[i:i+2],16)/255 for i in (0,2,4))
+def text(page,xy,value,size=11,color=(.12,.16,.15),bold=False):
+    # Use a local font if installed, preserving non-Latin names in generated front matter.
+    name='DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf'
+    fp=Path('/usr/share/fonts/truetype/dejavu')/name
+    try:
+        str(value).encode('latin-1'); latin=True
+    except UnicodeEncodeError: latin=False
+    # built-in Helvetica keeps the text searchable (the soft copy is a replica of the original); an embedded font only
+    # where a name needs characters outside Latin-1
+    kwargs={'fontname':'hebo' if bold else 'helv'} if latin or not fp.exists() else {'fontname':'studioBold' if bold else 'studioRegular','fontfile':str(fp)}
+    page.insert_text(xy,str(value),fontsize=size,color=color,**kwargs)
+def wrap(value,width,size,bold=False):
+    name='DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf'
+    fp=Path('/usr/share/fonts/truetype/dejavu')/name
+    font=fitz.Font('hebo' if bold else 'helv')
+    out=[]
+    for paragraph in str(value or '').splitlines() or ['']:
+        line=''
+        for word in paragraph.split():
+            # Break unusually long strings without clipping.
+            if font.text_length(word,fontsize=size)>width:
+                if line: out.append(line); line=''
+                part=''
+                for char in word:
+                    if part and font.text_length(part+char,fontsize=size)>width: out.append(part); part=char
+                    else: part+=char
+                line=part
+            elif line and font.text_length(line+' '+word,fontsize=size)>width: out.append(line); line=word
+            else: line=(line+' '+word).strip()
+        out.append(line)
+    return out
+
+def cover_page(pdf,data,opt,vol,n,stage):
+    p=pdf.new_page(width=W,height=H); dark,accent=map(rgb,THEMES[opt['theme']]); white=(1,1,1)
+    p.draw_rect(p.rect,color=dark,fill=dark); p.draw_rect(fitz.Rect(0,0,13,H),color=accent,fill=accent)
+    p.draw_rect(fitz.Rect(43,74,100,79),color=accent,fill=accent)
+    text(p,(43,53),'TENDER RESPONSE',13,white,True)
+    y=151; title=str(data['tender']); size=29
+    lines=wrap(title,W-86,size,True)
+    while len(lines)>9 and size>16: size-=1; lines=wrap(title,W-86,size,True)
+    if len(lines)>14: raise ValueError('Tender title too long for cover; use a shorter display title in Tender Master')
+    for line in lines: text(p,(43,y),line,size,white,True); y+=size*1.22
+    y=max(y+35,470)
+    for line in wrap(data['company'],W-86,17,True): text(p,(43,y),line,17,white,True); y+=23
+    for v in (f'Reference: {data.get("reference") or "Not recorded"}',f'Volume {vol} of {n}'):
+        for line in wrap(v,W-86,11): text(p,(43,y+15),line,11,white); y+=16
+    status='DRAFT — NOT FOR SUBMISSION' if stage=='draft' else 'TENDER SUBMISSION'
+    text(p,(43,H-77),status,14,white,True)
+    if stage=='draft': text(p,(43,H-50),'Review and execute where required before submission.',10,white)
+
+def divider_page(pdf,title,n,opt):
+    p=pdf.new_page(width=W,height=H); dark,accent=map(rgb,THEMES[opt['theme']]); p.draw_rect(fitz.Rect(0,0,W,280),color=dark,fill=dark)
+    text(p,(43,75),f'SECTION {n:02d}',13,(1,1,1),True); y=146
+    for l in wrap(title,W-86,30,True): text(p,(43,y),l,30,(1,1,1),True); y+=38
+    p.draw_rect(fitz.Rect(43,310,160,316),color=accent,fill=accent)
+
+def toc_chunks(entries):
+    chunks=[]; chunk=[]; y=118
+    for e in entries:
+        lines=wrap(e['title'],W-145,10,e['level']==1); height=max(22,14*len(lines)+8)
+        if y+height>H-65 and chunk: chunks.append(chunk); chunk=[]; y=118
+        chunk.append((e,lines,height)); y+=height
+    if chunk or not chunks: chunks.append(chunk)
+    return chunks
+
+def toc_page(pdf,chunk,opt,vol):
+    p=pdf.new_page(width=W,height=H); dark,accent=map(rgb,THEMES[opt['theme']]);
+    text(p,(43,53),f'CONTENTS  /  VOLUME {vol}',12,dark,True); p.draw_line((43,66),(W-43,66),color=accent,width=2)
+    y=118
+    for e,lines,height in chunk:
+        x=43 if e['level']==1 else 57
+        for i,l in enumerate(lines): text(p,(x,y+i*14),l,10,dark,e['level']==1)
+        text(p,(W-72,y),str(e['page']),10,dark,True)
+        y+=height
+
+
+def page_count(raw):
+    with fitz.open(stream=raw,filetype='pdf') as src:
+        if src.needs_pass or not len(src): raise ValueError('Invalid composition input PDF')
+        return len(src)
+
+
+def compose(data,sections,opt,stage='draft'):
+    """Compose volumes with accurate physical TOC, bookmarks and page-source map.
+    Default keeps original page content/geometry. Optional serial margin wraps a visual copy,
+    not the original signed container; original digital signatures are not preserved by composition.
+    """
+    if stage not in ('draft','execution'): raise ValueError('Invalid stage')
+    if stage=='execution' and not data['can_prepare_execution']: raise ValueError('Examiner has unresolved release findings')
+    volumes=[]; current=[]
+    for kind in opt['order']:
+        if kind in opt['breaks'] and current: volumes.append(current); current=[]
+        if sections.get(kind): current.append((kind,sections[kind]))
+    if current: volumes.append(current)
+    if not volumes: volumes=[[]]
+    out=[]; mapping=[]; global_offset=0
+    for vn,group in enumerate(volumes,1):
+        entries=[]; offset=0
+        for kind,parts in group:
+            entries.append(dict(level=1,title=TITLES[kind],rel=offset))
+            if opt['dividers']: offset+=1
+            for part in parts:
+                entries.append(dict(level=2,title=part['title'],rel=offset,key=part['key']))
+                offset+=page_count(part['pdf'])
+        toc_n=len(toc_chunks(entries)); front=int(opt['cover'])+toc_n
+        for e in entries: e['page']=global_offset+front+e['rel']+1
+        with fitz.open() as pdf:
+            if opt['cover']: cover_page(pdf,data,opt,vn,len(volumes),stage)
+            for chunk in toc_chunks(entries): toc_page(pdf,chunk,opt,vn)
+            if not opt['cover']:
+                # Even a no-cover draft is explicitly labelled; generated contents never imply release.
+                text(pdf[0],(43,92),'DRAFT — NOT FOR SUBMISSION' if stage=='draft' else 'TENDER SUBMISSION',10,rgb('#783D32'),True)
+            for ix,(kind,parts) in enumerate(group,1):
+                if opt['dividers']: divider_page(pdf,TITLES[kind],ix,opt)
+                for part in parts:
+                    first=len(pdf)+1; src=part['pdf']
+                    with fitz.open(stream=src,filetype='pdf') as original:
+                        pdf.insert_pdf(original,links=False,annots=True,widgets=True)
+                    last=len(pdf); mapping.append(dict(volume=vn,section=kind,key=part['key'],title=part['title'],page_from=first,page_to=last,global_from=global_offset+first,global_to=global_offset+last,sha256=sha(src),source=part.get('source',{})))
+            toc=[[e['level'],e['title'],e['page']-global_offset] for e in entries]
+            if toc: pdf.set_toc(toc)
+            pdf.set_page_labels([{'startpage':0,'prefix':'','style':'D','firstpagenum':global_offset+1}])
+            pdf.set_metadata({'title':str(data['tender'])[:500],'author':str(data['company'])[:200],'subject':stage,'creator':'ONE STUDIO Build 5'})
+            if opt['numbering']=='margin':
+                # Create visual pages with a new 22pt bottom margin; never draw over source content.
+                # This explicitly changes the page representation and does not preserve PDF widgets/signatures.
+                with fitz.open() as numbered:
+                    for i,old in enumerate(pdf):
+                        p=numbered.new_page(width=old.rect.width,height=old.rect.height+22)
+                        p.show_pdf_page(fitz.Rect(0,0,old.rect.width,old.rect.height),pdf,i)
+                        text(p,(max(8,old.rect.width-75),old.rect.height+15),str(global_offset+i+1),9)
+                    if toc: numbered.set_toc(toc)
+                    numbered.set_page_labels([{'startpage':0,'prefix':'','style':'D','firstpagenum':global_offset+1}]); numbered.set_metadata(pdf.metadata)
+                    raw=numbered.tobytes(garbage=3,deflate=True)
+            else: raw=pdf.tobytes(garbage=3,deflate=True)
+            out.append(dict(name=f'volume-{vn:02d}.pdf',pdf=raw,pages=len(pdf),global_from=global_offset+1,sha256=sha(raw)))
+            global_offset+=len(pdf)
+    return out,mapping
+
+
+def make_zip(files):
+    stream=io.BytesIO()
+    with zipfile.ZipFile(stream,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,raw in files.items(): z.writestr(name,raw)
+    return stream.getvalue()
+
+
+def compile_package(jid,org,opt,progress=None):
+    if progress: progress('Examining current tender response')
+    data,blobs=examine(jid,org,include_bytes=True)
+    if any(f['key']=='changed' and f['domain']=='workspace' for f in data['findings']): raise ValueError('Source changed during examination; retry')
+    if progress: progress('Rendering prepared forms and technical documents')
+    inputs=render_inputs(jid,org,data)+technical_inputs(data['technical']); convert_docx(inputs)
+    sections=section_inputs(data,blobs,[x for x in inputs if x['kind']=='forms'],opt)
+    for item in inputs:
+        if item['kind']=='technical': sections['technical'].append(item)
+    if progress: progress('Composing volumes, contents and bookmarks')
+    draft,mapping=compose(data,sections,opt,'draft')
+    exec_sections={k:[x for x in v if not (x.get('source') or {}).get('placeholder')] for k,v in sections.items()}
+    execution,execution_map=compose(data,exec_sections,opt,'execution') if data['can_prepare_execution'] else ([],[])
+    # Immutable manifest references actual byte hashes; internal review files never enter the submission volume.
+    manifest={'schema':'studio.submission.v1','examiner_fingerprint':data['fingerprint'],'options':opt,'draft_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in draft],
+              'draft_pages':mapping,'execution_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in execution],'execution_pages':execution_map,
+              'evidence':data['evidence'],'pricing':data['pricing'],'forms':data['forms']}
+    files={f'draft/{x["name"]}':x['pdf'] for x in draft}
+    files.update({f'editable/{x["key"]}.docx':x['docx'] for x in inputs})
+    if 'pricing_xlsx' in blobs: files['editable/priced-boq.xlsx']=blobs['pricing_xlsx']
+    files['review/manifest.json']=json.dumps(manifest,indent=2,ensure_ascii=False,default=str).encode()
+    files['review/examiner.json']=json.dumps(data,indent=2,ensure_ascii=False,default=str).encode()
+    files['review/examiner-report.pdf']=examiner_pdf(data)
+    files['README.txt']=b'INTERNAL DRAFT PACK. Review files and editable sources are not submission attachments. The draft volume(s) are not for submission.'
+    artifacts={'draft.zip':make_zip(files),'draft-examiner-report.pdf':files['review/examiner-report.pdf']}
+    artifacts.update({f'draft-{x["name"]}':x['pdf'] for x in draft})
+    artifacts.update({f'execution-{x["name"]}':x['pdf'] for x in execution})
+    if execution: artifacts['execution.zip']=make_zip({x['name']:x['pdf'] for x in execution})
+    # Recompute from a fresh read including actual file bytes and QS exports.
+    if progress: progress('Checking source snapshot has not changed')
+    current,_=examine(jid,org)
+    if current['fingerprint']!=data['fingerprint']: raise ValueError('Sources changed while composing; generate a new revision')
+    return data,manifest,artifacts
+
+# ----- Durable composition and release workflow -----------------------------------
+import os
+import secrets
+
+
+def serializable(x):
+    return json.loads(json.dumps(x,default=str,ensure_ascii=False))
+
+
+def record(s,jid,org,rid,lock=False):
+    owned(s,jid,org)
+    q=s.query(SubmissionRevision).filter_by(id=rid,job_id=jid,org_id=org)
+    r=(q.with_for_update() if lock else q).first()
+    if not r: raise LookupError('Submission revision not found')
+    return r
+
+
+def events(s,r):
+    return s.query(SubmissionEvent).filter_by(revision_id=r.id,org_id=r.org_id).order_by(SubmissionEvent.id).all()
+
+
+def storage_root(r):
+    return Path(settings.storage_dir)/'submission'/str(r.org_id)/str(r.job_id)/str(r.id)
+
+
+def persist_blob(r,name,raw):
+    if not re.fullmatch(r'[a-zA-Z0-9._-]+',name) or '..' in name: raise ValueError('Invalid artefact name')
+    root=storage_root(r); root.mkdir(parents=True,exist_ok=True)
+    digest_=sha(raw); target=root/f'{digest_}-{name}'
+    if target.exists():
+        if sha(target.read_bytes())!=digest_: raise ValueError('Existing artefact is corrupted')
+    else:
+        fd,tmp=tempfile.mkstemp(dir=root,prefix='.write-')
+        try:
+            with os.fdopen(fd,'wb') as handle: handle.write(raw); handle.flush(); os.fsync(handle.fileno())
+            os.replace(tmp,target)
+        finally:
+            if os.path.exists(tmp): os.unlink(tmp)
+    return dict(sha256=digest_,bytes=len(raw),name=name)
+
+
+def read_blob(r,meta):
+    name=meta.get('name',''); h=meta.get('sha256','')
+    if not re.fullmatch(r'[a-zA-Z0-9._-]+',name) or '..' in name or not re.fullmatch(r'[0-9a-f]{64}',h): raise ValueError('Invalid stored artefact reference')
+    try: raw=(storage_root(r)/f'{h}-{name}').read_bytes()
+    except OSError as e: raise ValueError('Stored artefact unavailable') from e
+    if sha(raw)!=h or len(raw)!=meta.get('bytes'): raise ValueError('Stored artefact hash or length changed')
+    return raw
+
+
+def queue(jid,org,actor,opt):
+    if not actor: raise ValueError('Authenticated actor required')
+    with session_scope() as s:
+        j,c,t=owned(s,jid,org)
+        s.query(Job).filter_by(id=jid).with_for_update().one()
+        running=s.query(Task).filter(Task.job_id==jid,Task.kind=='submission_compile',Task.status.in_(['pending','running'])).first()
+        if running: return int(running.payload['revision_id'])
+        r=SubmissionRevision(org_id=org,job_id=jid,created_by=actor[:300],status='queued',options=opt)
+        s.add(r); s.flush()
+        s.add(Task(job_id=jid,kind='submission_compile',payload={'revision_id':r.id,'org_id':org},max_attempts=2))
+        return r.id
+
+
+def compile_task(task,progress=None):
+    rid,org=int(task.payload['revision_id']),int(task.payload['org_id'])
+    with session_scope() as s:
+        r=record(s,task.job_id,org,rid,lock=True)
+        if r.status=='compiled': return {'revision':rid,'already_compiled':True}
+        r.status='rendering'; r.error=None; opt=r.options
+    try:
+        data,manifest,artifacts=compile_package(task.job_id,org,opt,progress)
+        with session_scope() as s:
+            r=record(s,task.job_id,org,rid,lock=True)
+            if r.status=='compiled': return {'revision':rid,'already_compiled':True}
+            r.artifacts={name:persist_blob(r,name,raw) for name,raw in artifacts.items()}
+            r.snapshot=serializable({'examiner':data,'manifest':manifest}); r.status='compiled'; r.completed_at=datetime.now(timezone.utc); r.error=None
+        return {'revision':rid,'findings':len(data['findings']),'execution_candidate':data['can_prepare_execution']}
+    except Exception as e:
+        with session_scope() as s:
+            r=record(s,task.job_id,org,rid,lock=True)
+            if r.status!='compiled': r.status='failed' if task.attempts>=task.max_attempts else 'queued'; r.error=str(e)[:1000]
+        raise
+
+
+def current_for(r):
+    if r.status!='compiled': raise ValueError('Composition is not complete')
+    current,_=examine(r.job_id,r.org_id)
+    if current['fingerprint']!=r.snapshot['examiner']['fingerprint']: raise ValueError('Source data changed; generate a new revision')
+    if not current['can_prepare_execution']: raise ValueError('Examiner has unresolved material findings')
+    return current
+
+
+def approval(s,r):
+    return next((e for e in reversed(events(s,r)) if e.kind=='execution_approved'),None)
+
+
+def approve_execution(jid,org,rid,actor,note):
+    if not actor or not note.strip(): raise ValueError('Authenticated reviewer and consolidated review acknowledgement required')
+    with session_scope() as s:
+        r=record(s,jid,org,rid,lock=True)
+        current_for(r)
+        if 'execution.zip' not in r.artifacts: raise ValueError('No execution candidate exists')
+        read_blob(r,r.artifacts['execution.zip'])
+        for name,meta in r.artifacts.items():
+            if name.startswith('execution-'): read_blob(r,meta)
+        existing=approval(s,r)
+        if existing: return existing.id
+        e=SubmissionEvent(revision_id=r.id,org_id=org,actor=actor[:300],kind='execution_approved',
+                          basis={'fingerprint':r.snapshot['examiner']['fingerprint'],'archive_sha256':r.artifacts['execution.zip']['sha256']},note=note.strip()[:2000])
+        s.add(e); s.flush(); return e.id
+
+
+def verify_execution_copy(expected,uploaded):
+    """Detect obvious replacement/reordering on text PDFs. Wet-signature scans may not be machine-verifiable.
+    This is not a cryptographic or identity/signature check. Signed PDF bytes are retained untouched.
+    """
+    with fitz.open(stream=expected,filetype='pdf') as src, fitz.open(stream=uploaded,filetype='pdf') as signed:
+        if signed.needs_pass or len(src)!=len(signed): raise ValueError('Executed volume page count differs from execution copy or is encrypted')
+        # Text preservation is a guard against changed prices and missing pages. Image-only signatures/scans need attestation.
+        from difflib import SequenceMatcher
+        scans=[]
+        for i,(a,b) in enumerate(zip(src,signed),1):
+            at=' '.join(a.get_text().split()); bt=' '.join(b.get_text().split())
+            if at and not bt: scans.append(i); continue
+            if at and bt:
+                # Extra signature text is acceptable; changing or removing original text is not.
+                ratio=SequenceMatcher(None,at,bt,autojunk=False).ratio() if len(at)<10000 and len(bt)<12000 else (1 if at in bt else 0)
+                if at not in bt and ratio<.97: raise ValueError(f'Executed volume page {i} differs materially from execution copy')
+                # Check existing numbers (including dates and prices) weren't replaced.
+                old=Counter(re.findall(r'\d[\d,.]*',at)); new=Counter(re.findall(r'\d[\d,.]*',bt))
+                if any(new[k]<v for k,v in old.items()): raise ValueError(f'Executed volume page {i} has changed numeric content')
+        return {'pages':len(signed),'scan_pages':scans,'method':'text/numeric comparison where readable; user attestation for execution and scanned pages'}
+
+
+def finalise(jid,org,rid,actor,files,note):
+    if not actor or not note.strip(): raise ValueError('Authenticated final reviewer and execution attestation required')
+    with session_scope() as s:
+        r=record(s,jid,org,rid,lock=True); current_for(r)
+        ap=approval(s,r)
+        if not ap: raise ValueError('Approve execution copy first')
+        if any(e.kind=='final_released' for e in events(s,r)): raise ValueError('Final release already recorded; generate a new revision to replace it')
+        volumes=r.snapshot['manifest']['execution_volumes']; expected={v['name']:v for v in volumes}
+        if set(files)!=set(expected): raise ValueError('Upload exactly the approved volumes using their volume names')
+        checks={}; metas={}
+        for name,raw in files.items():
+            if not raw or len(raw)>150*1024*1024: raise ValueError('Executed volume is empty or exceeds 150 MB')
+            original=read_blob(r,r.artifacts['execution-'+name]); checks[name]=verify_execution_copy(original,raw)
+            metas[name]=persist_blob(r,'final-'+name,raw)
+        archive=persist_blob(r,'final.zip',make_zip(files))
+        e=SubmissionEvent(revision_id=rid,org_id=org,actor=actor[:300],kind='final_released',basis={'execution_approval_id':ap.id,'fingerprint':ap.basis['fingerprint'],'volumes':metas,'archive':archive,'checks':checks},note=note.strip()[:2000]); s.add(e); s.flush(); return e.id
+
+
+def download(jid,org,rid,name):
+    with session_scope() as s:
+        r=record(s,jid,org,rid)
+        if r.status!='compiled': raise ValueError('Composition is not complete')
+        if name.startswith('draft') and name in r.artifacts: return read_blob(r,r.artifacts[name])
+        if name.startswith('execution') and name in r.artifacts:
+            current_for(r)
+            if not approval(s,r): raise ValueError('Execution copy has not been approved')
+            return read_blob(r,r.artifacts[name])
+        final=next((e for e in reversed(events(s,r)) if e.kind=='final_released'),None)
+        if final and (name=='final.zip' or name.startswith('final-volume-')):
+            current_for(r)
+            meta=final.basis['archive'] if name=='final.zip' else final.basis['volumes'].get(name[len('final-'):])
+            if meta: return read_blob(r,meta)
+        raise LookupError('Artefact not found')

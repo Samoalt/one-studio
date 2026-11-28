@@ -714,3 +714,33 @@ class TechnicalRevision(Base):
     actor: Mapped[str] = mapped_column(String(300))
     origin: Mapped[str] = mapped_column(String(20), default="person")  # person | agent | approval
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class SubmissionRevision(Base):
+    """Build 5: one composition of the tender response — options, the examiner's snapshot (with its source fingerprint)
+    and the stored artefacts (draft / execution volumes, editable pack). Immutable once compiled."""
+    __tablename__ = "submission_revisions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"), index=True)
+    created_by: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(30), default="queued")
+    options: Mapped[dict] = mapped_column(JSON, default=dict)
+    snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    artifacts: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SubmissionEvent(Base):
+    """Build 5: an explicit authorised act on a submission revision — execution approval, final release. Append-only."""
+    __tablename__ = "submission_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    revision_id: Mapped[int] = mapped_column(ForeignKey("submission_revisions.id"), index=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    actor: Mapped[str] = mapped_column(String(300))
+    kind: Mapped[str] = mapped_column(String(30))
+    basis: Mapped[dict] = mapped_column(JSON, default=dict)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

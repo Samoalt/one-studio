@@ -42,6 +42,7 @@ def basis(ctx: dict) -> dict:
     """What an approved proposal rests on: the priced bill, the resources and their availability and selection, the
     requirements' wording and the contract period. Evidence statuses elsewhere in the workspace do not touch it."""
     return dict(boq=[(b["id"], b.get("qty"), b.get("unit"), b.get("amount"), b.get("kind"), b.get("description")) for b in ctx.get("boq") or []],
+                equipment=[(r.get("label"), json.dumps(r.get("quantities"), sort_keys=True)) for r in ctx.get("equipment_rows") or []],
                 resources=[(r["id"], r.get("capacity"), r.get("claimed"), r.get("evidenced"), r.get("owned"), r.get("hired"),
                             r.get("selected"), r.get("role"), r.get("evidence")) for r in ctx.get("resources") or []],
                 requirements=[(r["id"], r.get("text")) for r in ctx.get("requirements") or []],
@@ -96,6 +97,27 @@ def is_prelim(b: dict) -> bool:
     return b.get("kind") == "prelim" or bool(PRELIM.search(f"{b.get('element') or ''} {b.get('bill') or ''}"))
 
 
+# How each preliminaries item is executed (the classification a planner makes before drawing a programme)
+NATURES = [
+    ("commercial", r"value\s+added\s+tax|\bv\.?a\.?t\b|levy|insurance|definitions|abbreviations|measurements|claims|payments|"
+                   r"damages|contingenc|dayworks|particular\s+preliminaries|contract\s+particulars|general\s+conditions|fluctuations"),
+    ("milestone", r"performance\s+bond|performance\s+security|possession|commencement|contract\s+agreement|advance\s+payment"),
+    ("mobilisation", r"setting\s+out|site\s+levels|samples|labour\s+camps|site\s+preparation|mobili[sz]ation"),
+    ("continuous", r"."),
+]
+NATURE_TITLE = {"commercial": "Contract and commercial provisions (cost, not a programme activity)",
+                "milestone": "Contract milestones (performance security, possession, commencement)",
+                "mobilisation": "Mobilisation and setting out",
+                "continuous": "Preliminaries: continuous obligations (throughout the contract)"}
+
+
+def nature_of(b: dict) -> str:
+    if not is_prelim(b):
+        return "works"
+    text = f"{b.get('element') or ''} {b.get('description') or ''}"
+    return next(n for n, rx in NATURES if re.search(rx, text, re.I))
+
+
 def contract_workdays(period: str | None, start: str | None, weekdays: list, holidays: list) -> tuple[int | None, str]:
     """The contractual time for completion in working days on the programme's calendar. With a commencement date it is
     counted exactly (18 months from 11 Jan 2027 ends 11 Jul 2028, and the working days between are counted); without
@@ -133,12 +155,13 @@ def packages(boq: list[dict]) -> list[dict]:
     for b in boq:
         if b.get("kind") == "percent":
             continue  # a percentage line (contingency, VAT) is not work
-        key = ("__prelim__", "") if is_prelim(b) else (b.get("bill") or "General", b.get("element") or "")
+        nat = nature_of(b)
+        key = (f"__{nat}__", "") if nat != "works" else (b.get("bill") or "General", b.get("element") or "")
         if key not in by:
-            title = "Preliminaries and general items (throughout the contract)" if key[0] == "__prelim__" else \
-                (" — ".join(x for x in (b.get("element") or "", b.get("bill") or "") if x) or "General works")
-            by[key] = dict(id=f"WP{len(out) + 1:03d}", title=title[:200], bill="Preliminaries" if key[0] == "__prelim__" else key[0],
-                           element=key[1], boq_ids=[], units=set(), qty=0.0, spans=key[0] == "__prelim__")
+            title = NATURE_TITLE[nat] if nat != "works" else (" — ".join(x for x in (b.get("element") or "", b.get("bill") or "") if x) or "General works")
+            by[key] = dict(id=f"WP{len(out) + 1:03d}", title=title[:200], bill="Preliminaries" if nat != "works" else key[0],
+                           element=key[1], boq_ids=[], units=set(), qty=0.0, nature=nat,
+                           spans=nat in ("continuous", "commercial", "milestone"))
             out.append(by[key])
         p = by[key]
         p["boq_ids"].append(str(b["id"]))
@@ -157,11 +180,16 @@ def packages(boq: list[dict]) -> list[dict]:
 def _activity(p: dict) -> dict:
     a = dict(id=p["id"], title=p["title"], bill=p["bill"], element=p["element"], boq_ids=p["boq_ids"], unit=p["unit"], qty=p["qty"],
              duration_days=None, productivity=None, utilisation=1, predecessors=[], allocations=[], methodology="", requirement_ids=[],
-             basis="", source="seed", edited=False, spans=p.get("spans", False))
-    if a["spans"]:
-        a.update(methodology="Preliminaries and general items: site establishment, supervision, insurances, statutory levies, "
-                             "temporary works and attendance, maintained from mobilisation to handover (see Mobilisation and site "
-                             "establishment).", basis="time-related: spans the works", source="calculated")
+             basis="", source="seed", edited=False, spans=p.get("spans", False), nature=p.get("nature", "works"))
+    text = {"continuous": ("Maintained from mobilisation to handover: supervision and superintendence, site office, protection of "
+                           "existing property and the works, transport, clearing away and attendance (see Mobilisation and site "
+                           "establishment).", "time-related: spans the works"),
+            "commercial": ("Priced contract provisions — taxes, statutory levies, insurances and contract conditions. They are "
+                           "costs of the contract, not construction activities, and carry no duration.", "commercial: cost only"),
+            "milestone": ("Contract milestones before work starts on site: the performance security, the contract agreement, "
+                          "possession of the site and commencement.", "milestone at commencement")}
+    if a["nature"] in text:
+        a.update(methodology=text[a["nature"]][0], basis=text[a["nature"]][1], source="calculated")
     return a
 
 
@@ -178,8 +206,8 @@ def reconcile(model: dict, ctx: dict) -> tuple[dict, dict]:
             a["boq_ids"] = [x for x in a["boq_ids"] if x not in removed]
             a["bill_changed"] = True
     for p in packages(added):
-        home = next((a for a in m["activities"] if a.get("spans") == p.get("spans") and
-                     (p.get("spans") or (a.get("bill") == p["bill"] and a.get("element") == p["element"]))), None)
+        home = next((a for a in m["activities"] if a.get("nature", "works") == p.get("nature", "works") and
+                     (p.get("nature", "works") != "works" or (a.get("bill") == p["bill"] and a.get("element") == p["element"]))), None)
         if home:
             home["boq_ids"] += p["boq_ids"]
             home["bill_changed"] = True
@@ -217,8 +245,8 @@ def examine(model: dict, ctx: dict) -> dict:
         rid = str(p["id"])
         if not rid.startswith("proposed:") or rid in resources:
             raise ValueError("A proposed resource id must start with 'proposed:' and be new")
-        resources[rid] = {"id": rid, "name": p.get("name", rid), "capacity": None, "kind": "proposed",
-                          "basis": p.get("basis", "")}
+        resources[rid] = {"id": rid, "name": p.get("name", rid), "capacity": p.get("quantity"), "kind": "proposed",
+                          "basis": p.get("basis", ""), "selected": f"to hire: {p.get('basis', '')}"}
     acts = model.get("activities") or []
     if not isinstance(acts, list) or len(acts) > 2000:
         raise ValueError("Invalid activities")
@@ -363,23 +391,28 @@ def examine(model: dict, ctx: dict) -> dict:
                 if dt.weekday() in wd and dt not in holidays:
                     cal.append(dt.isoformat())
                 dt += timedelta(days=1)
-        for k in by:  # time-related packages span the works
+        for k in by:  # time-related packages span the works; milestones fall at commencement
             if by[k].get("spans"):
-                es[k], ls[k], durations[k] = 0, 0, finish
+                es[k], ls[k], durations[k] = 0, 0, (0 if by[k].get("nature") == "milestone" else finish)
         for k in [x for x in by if by[x].get("spans")] + order:
             end = es[k] + durations[k]
             a = by[k]
             q = a.get("qty")
-            dbasis = ("spans the works" if a.get("spans") else
+            dbasis = ({"milestone": "milestone at commencement", "commercial": "cost only, spread over the works"}.get(a.get("nature"), "spans the works")
+                      if a.get("spans") else
                      "calculated: quantity ÷ daily output" if a.get("duration_days") in (None, "") else
                      "set by you" if a.get("source") == "person" else "Technical Agent assumption")
             schedule.append({"id": k, "title": a["title"], "early_start": es[k], "early_finish": end, "late_start": ls[k],
                              "late_finish": ls[k] + durations[k], "duration": durations[k],
                              "float": 0 if a.get("spans") else ls[k] - es[k], "critical": (ls[k] == es[k]) and not a.get("spans"),
-                             "spans": bool(a.get("spans")), "qty": q, "unit": a.get("unit"), "productivity": a.get("productivity"),
+                             "spans": bool(a.get("spans")), "nature": a.get("nature", "works"), "qty": q, "unit": a.get("unit"), "productivity": a.get("productivity"),
                              "implied_output": round(q / durations[k], 2) if q and durations[k] and not a.get("spans") else None,
-                             "duration_basis": dbasis, "start": cal[es[k]] if cal else None, "finish": cal[end - 1] if cal else None})
-            if k in costs:
+                             "duration_basis": dbasis, "start": cal[es[k]] if cal and es[k] < len(cal) else None,
+                             "finish": cal[end - 1] if cal and end > 0 else None})
+            if k in costs and durations[k] == 0:
+                period = cal[0][:7] if cal else "month 01"
+                phased[period] = phased.get(period, Decimal(0)) + costs[k]
+            elif k in costs:
                 daily = (costs[k] / durations[k]).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
                 allocated = Decimal(0)
                 for d in range(es[k], end):
@@ -406,6 +439,9 @@ def examine(model: dict, ctx: dict) -> dict:
                     break
             if res.get("selected"):
                 flag("commitment", f"{res.get('name', rid)} committed to this tender ({res.get('selected')})", rid)
+    for p in model.get("proposed_resources") or []:
+        if not uses.get(str(p["id"])):
+            flag("commitment", f"{p.get('name')}: {p.get('basis', 'proposed')}", str(p["id"]))
     for w in ctx.get("source_warnings") or []:
         flag("source", w)
     level = "blocking" if any(f["severity"] == "blocking" for f in findings) else \

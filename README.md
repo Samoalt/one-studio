@@ -170,8 +170,35 @@ up and add your team under **Organisation**.
 ```bash
 LLM_PROVIDER=mock pytest -q                                             # SQLite
 DATABASE_URL=postgresql+psycopg://…/studio_test LLM_PROVIDER=mock pytest -q   # Postgres
-cd services/qs-boq && pytest -q                                         # QS engine (44 tests)
+cd services/qs-boq && pytest -q                                         # QS engine (47 tests)
 ```
+
+---
+
+## 4e. What build 5 contains (1.6.0): Independent Examiner and Submission Studio
+
+The **Submission Studio** tab of every workspace. GPT's build 5 package was reviewed and integrated; see
+docs/BUILD5_ACCEPTANCE.md.
+
+- **The Examiner consumes the engines; it does not re-decide them.** Evidence statuses come from the evidence
+  engine, prices from the approved QS run, the programme and findings from the technical engine. It reports
+  blocking items, exceptions and actions; a draft is always produced.
+- **Exact evidence pages.** Each original is copied page for page only if its SHA-256 still matches the file that
+  was read and the pages exist; otherwise it is refused with the reason.
+- **Tender-specific arrangement.** By default the package follows the tender's own requirement register (MR1, MR2 …),
+  each page appearing once. Serial numbering, envelopes and soft-copy rules are read from the tender's instructions.
+- **Draft and execution copies are separate.** Drafts carry a DRAFT mark and placeholders (such as the tender
+  security, which AutoBonds will issue in build 6). An execution copy exists only when nothing blocks; one signed-in
+  approval releases it. The executed volumes are uploaded back and checked page by page, then released.
+- **Stale detection.** Any change to a source (company facts, documents, prices, technical revision) makes the
+  execution and final copies refuse to download; the history stays readable.
+- **Outputs:** designed PDF volumes (4 themes, cover, dividers, contents, bookmarks), an editable pack (priced BoQ
+  workbook, technical documents in Word), the examiner report and a JSON manifest.
+- **Technical engine additions (from GPT's build 4 live review):** activity classes (works, mobilisation,
+  continuous obligations, milestones, commercial items); automatic recovery of packages a model call missed;
+  equipment shortfalls proposed as hire commitments; coverage of the method tracked per package.
+
+Acceptance on the production machine: `python -m app.acceptance --job <N> --submission`.
 
 ---
 

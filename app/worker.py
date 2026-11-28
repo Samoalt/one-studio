@@ -34,7 +34,13 @@ def _handlers():
         "prepare_followup": lambda t, p: preparation.prepare_followup(t.job_id, t.id, p, (t.payload or {}).get("keys")),
         "qs_price": lambda t, p: qs.price_task(t, p),
         "technical_propose": lambda t, p: _technical(t, p),
+        "submission_compile": lambda t, p: _submission(t, p),
     }
+
+
+def _submission(t, p):
+    from .submission import compile_task
+    return compile_task(t, p)
 
 
 def _technical(t, p):
@@ -109,7 +115,7 @@ def run_task(t: Task) -> None:
             x = s.get(Task, t.id)
             x.error = f"{e}\n{traceback.format_exc()[-1500:]}"
             x.status = "pending" if x.attempts < x.max_attempts else "failed"
-            if x.status == "failed" and t.job_id:
+            if x.status == "failed" and t.job_id and t.kind not in ("submission_compile", "technical_propose"):
                 s.get(Job, t.job_id).status = "error"
 
 

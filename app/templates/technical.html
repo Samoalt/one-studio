@@ -3,7 +3,7 @@
 {% set c = st.context %}{% set m = st.model %}{% set r = st.result %}
 <p class="small"><a href="/jobs/{{job.id}}">← Workspace #{{job.id}}</a> · {{ c.tender }} · {{ c.company }}</p>
 <h1>Technical proposal</h1>
-<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/evidence">Evidence</a><a href="/jobs/{{job.id}}/qs">Pricing (QS)</a><a href="/jobs/{{job.id}}/technical" class="on">Technical proposal</a></div>
+<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/evidence">Evidence</a><a href="/jobs/{{job.id}}/qs">Pricing (QS)</a><a href="/jobs/{{job.id}}/technical" class="on">Technical proposal</a><a href="/jobs/{{job.id}}/submission">Submission Studio</a></div>
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
 {% for t in st.tasks if t.status in ('pending','running') %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Technical Agent: {{ t.progress or 'queued' }} — this page refreshes itself.</div>{% endfor %}

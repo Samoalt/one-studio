@@ -94,6 +94,9 @@ def test_engine_scheduling_contract():
     with pytest.raises(ValueError, match="Circular"):
         eng.examine(m, ctx)
     assert eng.period_workdays("18 months", 6) == 468 and eng.period_workdays("52 weeks", 5) == 260
+    assert [eng.nature_of({"element": e, "kind": "prelim"}) for e in ("VALUE ADDED TAX (V.A.T.)", "PERFORMANCE BOND", "SETTING OUT",
+                                                                       "PROJECT SUPERVISION", "TRAINING LEVY")] == \
+        ["commercial", "milestone", "mobilisation", "continuous", "commercial"]
     # exact on the calendar once commencement is known: 18 months from 11 Jan 2027, Monday to Saturday, two holidays
     n, how = eng.contract_workdays("18 Months", "2027-01-11", [0, 1, 2, 3, 4, 5], ["2027-05-01", "2027-06-01"])
     assert n == 467 and "2028-07-11" in how
@@ -106,8 +109,9 @@ def test_engine_scheduling_contract():
     # preliminaries are one time-related package spanning the works, not steps in it
     pre = eng.packages([{"id": "p1", "bill": "BILL NO. 1", "element": "CONTRACT PARTICULARS", "kind": "prelim"},
                         {"id": "p2", "bill": "BILL NO. 1", "element": "VALUE ADDED TAX (V.A.T.)"},
+                        {"id": "p3", "bill": "BILL NO. 1", "element": "SITE OFFICE", "kind": "prelim"},
                         {"id": "w1", "bill": "BILL NO. 4", "element": "ELEMENT NO 1 - SUBSTRUCTURES", "qty": 10, "unit": "M3"}])
-    assert [(p["spans"], p["boq_ids"]) for p in pre] == [(True, ["p1", "p2"]), (False, ["w1"])]
+    assert [(p["nature"], p["boq_ids"]) for p in pre] == [("commercial", ["p1", "p2"]), ("continuous", ["p3"]), ("works", ["w1"])]
     # the bill changes: lines join their package, removed lines leave, edits stay
     m2 = eng.seed(ctx)
     m2["activities"][1]["edited"], m2["activities"][1]["methodology"] = True, "ours"
@@ -153,6 +157,12 @@ def test_kajiado_building_proposal(engine_url):
     assert all(not x["resource_id"].startswith("entity:") or x["resource_id"] not in
                {r["id"] for r in st["context"]["resources"] if r["kind"] == "person"}
                for a in st["model"]["activities"] for x in a.get("allocations") or [])  # people: the project, not a package
+    hire = {p["id"]: p for p in st["model"]["proposed_resources"]}
+    assert hire["proposed:hire-excavator"]["quantity"] == 2 and "3, 1 evidenced" in hire["proposed:hire-excavator"]["basis"]
+    assert any(f["code"] == "commitment" and "Excavator (hire)" in f["message"] for f in r["findings"])
+    natures = {a.get("nature") for a in st["model"]["activities"]}
+    assert "works" in natures and natures & {"continuous", "commercial", "milestone"}
+    assert st["model"]["agent_coverage"]["packages_complete"] == st["model"]["agent_coverage"]["packages_needing_method"]
     cov = st["model"]["agent_coverage"]
     assert cov["lines_sent"] == sum(len(a["boq_ids"]) for a in st["model"]["activities"] if not a.get("spans"))  # nothing silently dropped
     sched = {x["id"]: x for x in r["schedule"]}

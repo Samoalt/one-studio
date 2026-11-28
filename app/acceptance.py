@@ -204,6 +204,55 @@ def technical(job_id: int, generate: bool, budget: float | None) -> int:
     return 0
 
 
+def submission(job_id: int) -> int:
+    """Build 5 acceptance: examine the workspace, compose a draft (no model calls), and write every artefact to
+    storage/acceptance/submission-job<N>-r<revision>/ — volumes, editable pack, examiner report, manifest."""
+    import os
+
+    from . import submission as sub
+    from .config import settings
+    from .models import SubmissionRevision
+    from .worker import run_pending
+    init_db()
+    with session_scope() as s:
+        org = s.get(Company, s.get(Job, job_id).company_id).org_id
+    exam, _ = sub.examine(job_id, org)
+    print(f"\n=== Submission Studio acceptance — workspace {job_id} ===")
+    print(f"{exam['company']} x {exam['tender']} ({exam.get('reference') or 'no reference'}); closing {exam['closing']}")
+    for k, v in (exam.get("instructions") or {}).items():
+        if v and k != "two_envelope":
+            print(f"tender instruction — {k}: {v[:200]}")
+    print(f"forms {len(exam['forms'])}; evidence page references {len(exam['evidence'])}; pricing {'approved' if (exam.get('pricing') or {}).get('approved') else 'not approved'}; "
+          f"technical {'revision ' + str(exam['technical']['revision']) + ' ' + exam['technical']['approval'] if exam.get('technical') else 'none'}")
+    for sev in ("blocking", "exception", "action"):
+        fs = [f for f in exam["findings"] if f["severity"] == sev]
+        print(f"\n{sev}: {len(fs)}")
+        for f in fs[:60]:
+            print(f"   [{f['domain']}] {f['message'][:220]}")
+    opt = sub.default_options(exam)
+    print(f"\ncomposition: {opt}")
+    rid = sub.queue(job_id, org, "acceptance", opt)
+    run_pending()
+    out = os.path.join(settings.storage_dir, "acceptance", f"submission-job{job_id}-r{rid}")
+    os.makedirs(out, exist_ok=True)
+    with session_scope() as s:
+        r = s.get(SubmissionRevision, rid)
+        print(f"revision {rid}: {r.status}{' — ' + r.error if r.error else ''}")
+        if r.status != "compiled":
+            return 1
+        for name, meta in r.artifacts.items():
+            open(os.path.join(out, name), "wb").write(sub.read_blob(r, meta))
+        man = r.snapshot["manifest"]
+    for v in man["draft_volumes"]:
+        print(f"draft volume {v['name']}: {v['pages']} pages")
+    print(f"execution volumes: {len(man['execution_volumes'])} ({'available after one approval' if man['execution_volumes'] else 'not yet: resolve the blocking items and exceptions'})")
+    print("\ncontents:")
+    for m in man["draft_pages"]:
+        print(f"   v{m['volume']} p{m['page_from']}-{m['page_to']} [{m['section']}] {m['title'][:120]}")
+    print(f"\nfiles written: {out}")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--job", type=int)
@@ -211,7 +260,10 @@ def main():
     p.add_argument("--technical", action="store_true", help="build 4: the technical proposal report")
     p.add_argument("--generate", action="store_true", help="with --technical: run the Technical Agent now (real model calls)")
     p.add_argument("--budget", type=float, help="with --generate: set the workspace's spending limit in USD first")
+    p.add_argument("--submission", action="store_true", help="build 5: examine and compose the draft tender package")
     args = p.parse_args()
+    if args.job and args.submission:
+        return submission(args.job)
     if args.job and args.technical:
         return technical(args.job, args.generate, args.budget)
     if args.job and args.find:
