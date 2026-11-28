@@ -329,3 +329,22 @@ def test_rural_road_proposal(engine_url, capsys):
     assert acceptance.technical(jid, False, None) == 0
     out = capsys.readouterr().out
     assert "programme:" in out and "--- work packages ---" in out and "proposal pack written" in out and "Motor Grader" in out
+
+
+def test_concurrent_overload_becomes_a_hire_commitment():
+    """Two packages need the one evidenced tipper at once: not a blocking dead end — the additional unit is proposed as a
+    hire commitment (supplementing the original), the overload clears, and it is listed to authorise."""
+    from app import technical as eng
+    ctx = dict(boq=[dict(id="a", bill="B1", element="E1", description="Excavate", amount="100"),
+                    dict(id="b", bill="B1", element="E2", description="Fill", amount="100")],
+               resources=[dict(id="entity:9", name="Tipper", kind="equipment", capacity=1)], requirements=[])
+    model = eng.seed(ctx)
+    for a in model["activities"]:
+        a.update(duration_days=5, methodology="By hand.", allocations=[dict(resource_id="entity:9", quantity=1)], predecessors=[])
+    r = eng.examine(model, ctx)
+    assert r["overloads"]["entity:9"]["peak"] == 2 and any(f["code"] == "resource_conflict" for f in r["findings"])
+    model["proposed_resources"] = [dict(id="proposed:extra-tipper", name="Tipper — 1 additional (hire)", quantity=1, supplements="entity:9",
+                                        basis="hire 1 more")]
+    r = eng.examine(model, ctx)
+    assert not r["overloads"] and eng.approvable(r)
+    assert not any(f["code"] == "resource_conflict" for f in r["findings"])

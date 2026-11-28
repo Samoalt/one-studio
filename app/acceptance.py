@@ -172,7 +172,8 @@ def technical(job_id: int, generate: bool, budget: float | None) -> int:
     print(f"\nrevision {st['revision']} · {st['approval']}{' · SOURCES CHANGED' if st['stale'] else ''}")
     print(f"bill: QS run {c['qs']['run_id']} ({'approved' if c['qs']['approved'] else 'not approved'}), {r['coverage']['total']} lines, "
           f"{r['coverage']['mapped']} mapped to exactly one work package; mapped cost KES {float(r['mapped_cost']):,.0f}")
-    print(f"contract period: {c['completion_period'] or 'not read'} -> {m.get('deadline_workdays')} working days; "
+    print(f"time for completion: {c['completion_period'] or 'not read'} -> {r['contract']['workdays']} working days ({r['contract']['basis']}); "
+          f"planning target: {m.get('deadline_workdays') or 'none set'}; "
           f"programme: {r['working_days']} working days; week {m['weekdays']}; start {m.get('start_date') or 'not set'}")
     print(f"requirements addressed: {r['requirements']['addressed']} of {r['requirements']['total']}")
     print("\n--- work packages ---")
@@ -188,6 +189,8 @@ def technical(job_id: int, generate: bool, budget: float | None) -> int:
     for x in c["resources"]:
         print(f"{x['id']} {x['name']} [{x['kind']}] {x.get('selected') or x.get('role') or ''}"
               + (f" claimed {x.get('claimed')} evidenced {x.get('evidenced')}" if x["kind"] == "equipment" else ""))
+    for x in m.get("proposed_resources") or []:
+        print(f"{x['id']} {x['name']} [proposed commitment, to authorise] {x.get('basis', '')}")
     print("\n--- documents ---")
     for k, v in (m.get("documents") or {}).items():
         print(f"{k}: {len(v.split())} words — {v[:200]!r}")

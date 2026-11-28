@@ -559,6 +559,24 @@ def propose_task(task, progress=None) -> dict:
             model.setdefault("proposed_resources", []).append(dict(
                 id=rid, name=f"{row.get('subject')} (hire)", quantity=short, kind="equipment",
                 basis=f"tender requires {q.get('required')}, {q.get('evidenced')} evidenced — hire {short} or provide ownership evidence"))
+    # concurrent demand beyond what the contractor has: propose the additional units as a hire commitment (deterministic:
+    # the peak load from the programme less the capacity on record), to authorise or to resolve by re-sequencing
+    try:
+        over = eng.examine(model, ctx).get("overloads") or {}
+    except ValueError:
+        over = {}
+    for rid, o in over.items():
+        res = next((r for r in ctx["resources"] if str(r["id"]) == rid), None)
+        if not res or res.get("kind") != "equipment":
+            continue
+        pid = "proposed:extra-" + re.sub(r"[^a-z0-9]+", "-", res["name"].lower()).strip("-")[:40]
+        more = int(-(-(o["peak"] - o["capacity"]) // 1))
+        model.setdefault("proposed_resources", [])
+        model["proposed_resources"] = [x for x in model["proposed_resources"] if x["id"] != pid]
+        model["proposed_resources"].append(dict(
+            id=pid, name=f"{res['name']} — {more} additional (hire)", quantity=more, kind="equipment", supplements=rid,
+            basis=f"the programme needs up to {o['peak']:g} at once from working day {o['day']}; {o['capacity']:g} on record — "
+                  f"hire {more} more, or re-sequence the overlapping packages"))
     left = incomplete()
     coverage.update(packages_needing_method=len(todo), packages_complete=len(todo) - len(left),
                     incomplete=[a["id"] for a in left])

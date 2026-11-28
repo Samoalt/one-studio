@@ -247,10 +247,16 @@ def examine(model: dict, ctx: dict) -> dict:
             raise ValueError("A proposed resource id must start with 'proposed:' and be new")
         resources[rid] = {"id": rid, "name": p.get("name", rid), "capacity": p.get("quantity"), "kind": "proposed",
                           "basis": p.get("basis", ""), "selected": f"to hire: {p.get('basis', '')}"}
+    # additional units hired to supplement an existing resource raise its capacity (a commitment to authorise)
+    extra = defaultdict(float)
+    for p in model.get("proposed_resources") or []:
+        if p.get("supplements") and str(p["supplements"]) in resources:
+            extra[str(p["supplements"])] += float(p.get("quantity") or 0)
     acts = model.get("activities") or []
     if not isinstance(acts, list) or len(acts) > 2000:
         raise ValueError("Invalid activities")
     by, durations, mapped, costs, uses, addressed = {}, {}, defaultdict(int), {}, defaultdict(list), set()
+    overloads = {}
     if not acts:
         flag("empty", "No work packages")
     if not lines:
@@ -423,6 +429,8 @@ def examine(model: dict, ctx: dict) -> dict:
         for rid, entries in uses.items():
             res = resources[rid]
             cap = res.get("capacity")
+            if cap is not None or extra.get(rid):
+                cap = (cap or 0) + extra.get(rid, 0)
             if cap is None:
                 flag("capacity", f"{res.get('name', rid)}: how many are available is not established — "
                      + (f"{res.get('claimed')} claimed, no ownership or hire evidence" if res.get("claimed") else "no quantity on record"), rid)
@@ -431,16 +439,20 @@ def examine(model: dict, ctx: dict) -> dict:
             for k, q in entries:
                 events[es[k]] += q
                 events[es[k] + durations[k]] -= q
-            load = 0.0
+            load, peak, first = 0.0, 0.0, None
             for d, v in sorted(events.items()):
                 load += v
-                if load > cap + 1e-9:
-                    flag("resource_conflict", f"{res.get('name', rid)}: {load:g} needed at once on working day {d + 1}, {cap:g} available", rid)
-                    break
+                if load > peak:
+                    peak = load
+                if load > cap + 1e-9 and first is None:
+                    first = d
+            if first is not None:
+                overloads[rid] = dict(peak=peak, capacity=cap, day=first + 1)
+                flag("resource_conflict", f"{res.get('name', rid)}: up to {peak:g} needed at once (from working day {first + 1}), {cap:g} available", rid)
             if res.get("selected"):
                 flag("commitment", f"{res.get('name', rid)} committed to this tender ({res.get('selected')})", rid)
     for p in model.get("proposed_resources") or []:
-        if not uses.get(str(p["id"])):
+        if not uses.get(str(p["id"])) and not uses.get(str(p.get("supplements"))):
             flag("commitment", f"{p.get('name')}: {p.get('basis', 'proposed')}", str(p["id"]))
     for w in ctx.get("source_warnings") or []:
         flag("source", w)
@@ -449,6 +461,7 @@ def examine(model: dict, ctx: dict) -> dict:
     return {"schedule": schedule, "working_days": finish, "findings": findings, "state": level,
             "coverage": {"mapped": sum(1 for r in lines if mapped[r] == 1), "total": len(lines)},
             "requirements": {"addressed": len(addressed), "total": len(requirements)},
+            "overloads": overloads,
             "contract": {"workdays": contract, "basis": how, "period": ctx.get("completion_period")},
             "mapped_cost": str(sum(costs.values(), Decimal(0))), "phased_cost": {k: str(v) for k, v in sorted(phased.items())},
             "source_fingerprint": digest(basis(ctx))}
