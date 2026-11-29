@@ -5,6 +5,7 @@ declaration: placements found on the execution copy, the signatory alone authori
 externally executed documents gate the release, and moving a placement or changing a price lapses the authorisation.
 """
 import io
+import os
 import zipfile
 
 import pymupdf as fitz
@@ -266,3 +267,64 @@ def test_standard_cv_reads_the_company_master():
     assert client.post(f"/companies/{cid}/branding", data={"primary": "#203E69", "accent": "#75A9D9"}, follow_redirects=False).status_code == 303
     with session_scope() as s:
         assert s.get(Company, cid).branding["primary"] == "#203E69"
+
+
+def test_tender_security_from_an_external_provider():
+    """The issued guarantee is uploaded to the workspace and replaces the placeholder; no live provider is assumed."""
+    from app.models import Job
+    with session_scope() as s:
+        jobs = [(j.id, s.get(Company, j.company_id).org_id) for j in s.query(Job).order_by(Job.id)]
+    hit = None
+    for jid, org in jobs:
+        try:
+            exam, _ = sub.examine(jid, org)
+        except Exception:  # noqa: BLE001
+            continue
+        if exam.get("security") and exam["security"].get("required"):
+            hit = (jid, org, exam)
+            break
+    if not hit:
+        pytest.skip("no workspace in this run requires tender security")
+    jid, org, exam = hit
+    assert any(f["key"] == "guarantee" and "external provider" in f["message"] for f in exam["findings"])
+    assert client.post(f"/jobs/{jid}/submission/security", files={"file": ("guarantee.txt", b"not a pdf", "text/plain")}).status_code == 409
+    r = client.post(f"/jobs/{jid}/submission/security", files={"file": ("bank-guarantee.pdf", pdf("BANK GUARANTEE\nAmount KES 2,000,000"), "application/pdf")},
+                    follow_redirects=False)
+    assert r.status_code == 303
+    exam, blobs = sub.examine(jid, org, include_bytes=True)
+    assert exam["security"]["document"] and exam["security"]["filename"] == "bank-guarantee.pdf"
+    assert not any(f["key"] == "guarantee" for f in exam["findings"])
+    secs = sub.section_inputs(exam, blobs, [], sub.default_options(exam))
+    assert secs["security"] and secs["security"][0]["key"] == "security"
+
+
+def test_technical_exports_and_cost_reconciliation():
+    import io as _io
+    import shutil
+    import openpyxl
+    from app.models import TechnicalRevision
+    with session_scope() as s:
+        row = s.query(TechnicalRevision).order_by(TechnicalRevision.id.desc()).first()
+        if not row:
+            pytest.skip("no technical proposal in this run")
+        jid = row.job_id
+    r = client.get(f"/jobs/{jid}/technical/programme.xlsx")
+    assert r.status_code == 200
+    wb = openpyxl.load_workbook(_io.BytesIO(r.content))
+    assert {"Programme", "Work packages", "Resources", "Cash flow", "Findings"} <= set(wb.sheetnames)
+    assert wb["Programme"].max_row > 2
+    from app import technical_studio as ts
+    with session_scope() as s:
+        org = s.get(Company, s.get(Job, jid).company_id).org_id
+    st = ts.state(jid, org)
+    rec = st["result"]["cost_reconciliation"]
+    from decimal import Decimal
+    total, inpk, outpk = (Decimal(rec[k]) for k in ("boq_priced_total", "in_packages", "priced_not_in_a_package"))
+    assert abs(total - inpk - outpk) < Decimal("1")  # every priced shilling is either phased or reported as unmapped
+    phased = sum(Decimal(v) for v in st["result"]["phased_cost"].values())
+    assert abs(phased - inpk) < Decimal("1")
+    if shutil.which("soffice") or shutil.which("libreoffice"):
+        pdf_ = client.get(f"/jobs/{jid}/technical/proposal.pdf")
+        assert pdf_.status_code == 200 and pdf_.content[:5] == b"%PDF-"
+        if os.getenv("SAVE_TECH_PDF"):
+            open(os.environ["SAVE_TECH_PDF"], "wb").write(pdf_.content)

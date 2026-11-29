@@ -293,6 +293,55 @@ def forms(request: Request, pid: int):
         return {"forms": list(out.values()), "questions": qs, "job_id": j.id}
 
 
+@router.get("/api/v2/projects/{pid}/form-coverage")
+def form_coverage(request: Request, pid: int):
+    """Every form the tender reading found, what became of it and why; then field coverage of the applicable forms,
+    with signature-reserved and not-applicable fields reported apart from preparation coverage."""
+    from collections import Counter
+    from . import preparation as prep
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            return {"forms": [], "summary": {}}
+        res = prep.latest_responses(s, j.id)
+        allf = prep.job_forms(s, j, status=None).order_by(TForm.document_id, TForm.page_start, TForm.id).all()
+        rows, by_status = [], Counter()
+        ans = {a.field_id: a for a in s.query(Answer).filter_by(job_id=j.id)}
+        fields = Counter()
+        for f in allf:
+            inst = f.job_id is not None
+            applicable = prep.form_applicable(f, res) if f.status == "active" else None
+            if f.status != "active":
+                outcome = {"routed": "routed to its workflow", "duplicate": "duplicate copy", "reference": "reference in a checklist",
+                           "excluded": "excluded", "deferred": "deferred", "superseded": "superseded by a validated template"}.get(f.status, f.status)
+            elif applicable is False:
+                outcome = "not applicable to this bid"
+            elif applicable is None:
+                outcome = "applicability undecided"
+            else:
+                outcome = "repeat instance" if inst else "prepared"
+            by_status[outcome] += 1
+            fc = Counter()
+            if outcome in ("prepared", "repeat instance"):
+                for fld in f.fields:
+                    a = ans.get(fld.id)
+                    st = a.status if a else "no answer record"
+                    fc[st] += 1
+                    fields[st] += 1
+            rows.append(dict(code=f.code, title=f.title, status=f.status, outcome=outcome, reason=f.status_reason,
+                             applicability=f.applicability, pages=[f.page_start, f.page_end], instance=inst,
+                             routed_to=f.routed_to, fields=dict(fc)))
+        sig, na = fields.get("reserved_for_signature", 0), fields.get("not_applicable", 0)
+        prepared = fields.get("populated", 0) + fields.get("approved", 0)
+        base = sum(fields.values()) - sig - na
+        return {"forms": rows, "summary": dict(
+            discovered=sum(1 for r in rows if not r["instance"]), instances=sum(1 for r in rows if r["instance"]),
+            outcomes=dict(by_status), fields_total=sum(fields.values()), signature_reserved=sig, not_applicable=na,
+            to_prepare=base, prepared=prepared, coverage_pct=round(100 * prepared / base, 1) if base else None,
+            open=dict((k, v) for k, v in fields.items() if k not in ("populated", "approved", "reserved_for_signature", "not_applicable")))}
+
+
 @router.post("/api/v2/projects/{pid}/answers")
 async def answer(request: Request, pid: int):
     """The customer's answers to Studio's questions; AutoCompile continues with them."""
@@ -363,10 +412,14 @@ def technical(request: Request, pid: int):
         if not row:
             return {"revision": None, "job_id": j.id}
         f = (row.result or {}).get("findings") or []
-        return dict(revision=row.revision, state=row.state, job_id=j.id, working_days=(row.result or {}).get("working_days"),
-                    calendar_days=(row.result or {}).get("calendar_days"), allowed=(row.result or {}).get("allowed_days"),
-                    findings=[dict(severity=x["severity"], message=x["message"][:240]) for x in f][:40],
-                    packages=len((row.model or {}).get("packages") or []))
+        res = row.result or {}
+        con = res.get("contract") or {}
+        return dict(revision=row.revision, state=row.state, job_id=j.id, working_days=res.get("working_days"),
+                    contract_workdays=con.get("workdays"), contract_period=con.get("period"), contract_basis=con.get("basis"),
+                    finish_date=(res.get("schedule") or [{}])[-1].get("finish") if res.get("schedule") else None,
+                    cost=res.get("cost_reconciliation") or {"in_packages": res.get("mapped_cost")},
+                    findings=[dict(severity=x["severity"], message=x["message"][:240]) for x in f][:60],
+                    packages=len((row.model or {}).get("activities") or []))
 
 
 @router.get("/api/v2/projects/{pid}/submission")

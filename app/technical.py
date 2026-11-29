@@ -303,12 +303,14 @@ def examine(model: dict, ctx: dict) -> dict:
         if a.get("source") == "ai" and not a.get("edited") and not a.get("spans"):
             flag("assumption", f"{a.get('title', k)}: duration, logic and method proposed by the Technical Agent", k)
         expected = [lines[r].get("amount") for r in refs if r in lines]
-        if expected and all(x is not None for x in expected):
-            costs[k] = sum((money(x) for x in expected), Decimal(0))
-            if a.get("planned_cost") not in (None, "") and abs(money(a["planned_cost"]) - costs[k]) > Decimal("0.01"):
+        priced = [x for x in expected if x is not None]
+        if priced:
+            # 1.7.4: a package's priced lines always count; its unpriced lines are reported, not allowed to drop the package
+            costs[k] = sum((money(x) for x in priced), Decimal(0))
+            if len(priced) == len(expected) and a.get("planned_cost") not in (None, "") and abs(money(a["planned_cost"]) - costs[k]) > Decimal("0.01"):
                 flag("cost_mismatch", f"{k}: planned cost differs from the priced BoQ lines", k)
-        elif refs:
-            flag("cost_unknown", f"{a.get('title', k)}: {sum(1 for x in expected if x is None)} line(s) not priced yet", k)
+        if refs and len(priced) < len(expected):
+            flag("cost_unknown", f"{a.get('title', k)}: {len(expected) - len(priced)} line(s) not priced yet", k)
         for alloc in a.get("allocations") or []:
             rid = str(alloc["resource_id"])
             q = num(alloc.get("quantity", 1), f"{k} allocation", 1e-6)
@@ -466,6 +468,11 @@ def examine(model: dict, ctx: dict) -> dict:
             "overloads": overloads,
             "contract": {"workdays": contract, "basis": how, "period": ctx.get("completion_period")},
             "mapped_cost": str(sum(costs.values(), Decimal(0))), "phased_cost": {k: str(v) for k, v in sorted(phased.items())},
+            "cost_reconciliation": {
+                "boq_priced_total": str(sum((money(x["amount"]) for x in lines.values() if x.get("amount") is not None), Decimal(0))),
+                "in_packages": str(sum(costs.values(), Decimal(0))),
+                "priced_not_in_a_package": str(sum((money(lines[r]["amount"]) for r in lines if mapped.get(r) != 1 and lines[r].get("amount") is not None), Decimal(0))),
+                "lines_unpriced": sum(1 for x in lines.values() if x.get("amount") is None)},
             "source_fingerprint": digest(basis(ctx))}
 
 

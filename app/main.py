@@ -1048,6 +1048,31 @@ def technical_export(request: Request, jid: int):
                headers={"Content-Disposition": f'attachment; filename="technical-proposal-{jid}-r{st["revision"] or 0}-{st["approval"]}.zip"'})
 
 
+@app.get("/jobs/{jid}/technical/programme.xlsx")
+def technical_xlsx(request: Request, jid: int):
+    st = ts.state(jid, request.state.org_id)
+    if not st["revision"]:
+        raise HTTPException(409, "No technical proposal drafted yet")
+    return Raw(ts.workbook(st), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+               headers={"Content-Disposition": f'attachment; filename="programme-{jid}-r{st["revision"]}.xlsx"'})
+
+
+@app.get("/jobs/{jid}/technical/proposal.pdf")
+def technical_pdf(request: Request, jid: int):
+    st = ts.state(jid, request.state.org_id)
+    if not st["revision"]:
+        raise HTTPException(409, "No technical proposal drafted yet")
+    with session_scope() as s:
+        j = s.get(Job, jid)
+        c, t = s.get(Company, j.company_id), s.get(Tender, j.tender_id)
+        cname, title = c.name, t.title
+    try:
+        raw = ts.proposal_pdf(st, cname, title)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(409, str(e))
+    return Raw(raw, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="technical-proposal-{jid}-r{st["revision"]}.pdf"'})
+
+
 from .submission_routes import router as submission_router  # noqa: E402
 
 app.include_router(submission_router)

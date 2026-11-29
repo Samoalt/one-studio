@@ -38,7 +38,7 @@ CV_MARKERS = re.compile(r"curriculum vitae|\bc\.?v\b|personal (details|informati
 RECENCY = re.compile(r"(?:within\s+the\s+last|not\s+older\s+than|less\s+than)\s+(\w+)\s*\(?(\d+)?\)?\s*(months?|years?)", re.I)
 WORKFLOWS = [  # requirements met by another part of ONE STUDIO, not by a company document
     ("submission", r"tape\s*bound|permanently\s+bound|binding|serial(ly|ised|ized)|paginat|soft\s+copy", "Submission Studio (build 5): binding, pagination, soft copy"),
-    ("security", r"tender\s+security|bid\s+(bond|security)|securing\s+declaration", "Tender security: AutoBonds (build 6)"),
+    ("security", r"tender\s+security|bid\s+(bond|security)|securing\s+declaration", "Tender security: issued by an external provider (bank, insurer or AutoBonds)"),
     ("forms", r"form\s+of\s+tender|questionnaire|duly\s+(filled|completed)|signed\s+and\s+stamped|declaration\s+form", "Prepared form (Forms)"),
     ("pricing", r"bills?\s+of\s+quantities|price\s+schedule|priced\s+bo?q", "Priced BoQ (Pricing tab)"),
     ("technical", r"works\s+program|methodology|work\s+programme", "Technical proposal (Technical proposal tab)"),

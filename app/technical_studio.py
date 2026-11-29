@@ -765,6 +765,116 @@ def pack(st: dict) -> bytes:
         z.writestr("work-packages.csv", _csv([dict(id=a["id"], title=a["title"], bill=a.get("bill"), lines=len(a.get("boq_ids") or []),
                                                    duration=a.get("duration_days"), source=a.get("source")) for a in m["activities"]],
                                              ["id", "title", "bill", "lines", "duration", "source"]))
+        try:
+            z.writestr("programme.xlsx", workbook(st))
+        except Exception:  # noqa: BLE001  (the CSV files carry the same data)
+            pass
         z.writestr("source-register.json", json.dumps(dict(context=st["context"], revision=st["revision"], approval=st["approval"],
                                                            exported=datetime.now(timezone.utc).isoformat()), indent=2, default=str))
     return stream.getvalue()
+
+
+# ----- Build 6: native Excel and PDF exports of the technical proposal ------------------------------------------
+def workbook(st: dict) -> bytes:
+    """The programme as a native workbook: a bar chart drawn in cells (one column a week), the work packages with how
+    each duration was set, resources, the monthly cash flow with its reconciliation to the priced BoQ, and the findings."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    m, r = st["model"], st["result"]
+    wb = Workbook()
+    head = Font(bold=True, color="FFFFFF")
+    band = PatternFill("solid", fgColor="153D32")
+    crit, norm = PatternFill("solid", fgColor="153D32"), PatternFill("solid", fgColor="75AB83")
+    ws = wb.active
+    ws.title = "Programme"
+    con = r.get("contract") or {}
+    ws.append([f"Work programme: {r.get('working_days')} working days · time for completion {con.get('period') or 'not stated'}"
+               f"{' (' + str(con.get('workdays')) + ' working days)' if con.get('workdays') else ''}"])
+    ws["A1"].font = Font(bold=True, size=13)
+    weeks = max(1, -(-int(r.get("working_days") or 0) // 6))
+    cols = ["No.", "Work package", "Start", "Finish", "Days", "Float", "Critical", "Basis"]
+    ws.append(cols + [f"W{w + 1}" for w in range(weeks)])
+    for c in range(1, len(cols) + weeks + 1):
+        ws.cell(2, c).font, ws.cell(2, c).fill = head, band
+    for x in r.get("schedule") or []:
+        ws.append([x["id"], x["title"], x.get("start") or f"day {x['early_start'] + 1}", x.get("finish") or f"day {x['early_finish']}",
+                   x["duration"], x["float"], "yes" if x.get("critical") else "", x.get("duration_basis", "")])
+        row = ws.max_row
+        for w in range(x["early_start"] // 6, -(-x["early_finish"] // 6) if x["duration"] else x["early_start"] // 6 + 1):
+            if w < weeks:
+                ws.cell(row, len(cols) + 1 + w).fill = crit if x.get("critical") else norm
+    ws.column_dimensions["B"].width = 52
+    ws.column_dimensions["H"].width = 30
+    for w in range(weeks):
+        ws.column_dimensions[get_column_letter(len(cols) + 1 + w)].width = 2.4
+    ws.freeze_panes = "C3"
+    wp = wb.create_sheet("Work packages")
+    wp.append(["ID", "Title", "Bill", "BoQ lines", "Quantity", "Unit", "Daily output", "Duration", "Source", "Method statement"])
+    for a in m.get("activities") or []:
+        wp.append([a["id"], a.get("title"), a.get("bill"), len(a.get("boq_ids") or []), a.get("qty"), a.get("unit"), a.get("productivity"),
+                   a.get("duration_days"), a.get("source"), str(a.get("methodology") or "")[:2000]])
+    wp.column_dimensions["B"].width, wp.column_dimensions["J"].width = 50, 80
+    names = {x["id"]: x["name"] for x in st["context"].get("resources", [])} | {p["id"]: p["name"] for p in m.get("proposed_resources") or []}
+    rs = wb.create_sheet("Resources")
+    rs.append(["Work package", "Resource", "Quantity"])
+    for a in m.get("activities") or []:
+        for x in a.get("allocations") or []:
+            rs.append([a["id"], names.get(x["resource_id"], x["resource_id"]), x.get("quantity")])
+    for p in m.get("proposed_resources") or []:
+        rs.append(["(to hire)", p["name"], p.get("quantity")])
+    cf = wb.create_sheet("Cash flow")
+    cf.append(["Period", "Amount (KES)", "Cumulative (KES)"])
+    cum = 0.0
+    for k, v in (r.get("phased_cost") or {}).items():
+        cum += float(v)
+        cf.append([k, float(v), cum])
+    rec = r.get("cost_reconciliation") or {}
+    cf.append([])
+    for label, key in [("Priced BoQ lines (total)", "boq_priced_total"), ("In work packages (phased above)", "in_packages"),
+                       ("Priced but not in a work package", "priced_not_in_a_package")]:
+        if key in rec:
+            cf.append([label, float(rec[key])])
+    if "lines_unpriced" in rec:
+        cf.append(["BoQ lines not priced yet (not in any total)", rec["lines_unpriced"]])
+    for row in cf.iter_rows(min_row=2):
+        for c in row[1:]:
+            if isinstance(c.value, float):
+                c.number_format = "#,##0.00"
+    cf.column_dimensions["A"].width = 44
+    cf.column_dimensions["B"].width = cf.column_dimensions["C"].width = 20
+    fd = wb.create_sheet("Findings")
+    fd.append(["Severity", "Code", "Message"])
+    for f in r.get("findings") or []:
+        fd.append([f["severity"], f["code"], f["message"]])
+    fd.column_dimensions["C"].width = 110
+    for sh in wb.worksheets[1:]:
+        for c in sh[1]:
+            c.font, c.fill = head, band
+        for row in sh.iter_rows(min_row=2):
+            for c in row:
+                c.alignment = Alignment(vertical="top", wrap_text=c.column_letter in ("B", "J", "C"))
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def proposal_pdf(st: dict, company: str = "", tender: str = "") -> bytes:
+    """The technical proposal as one PDF: the same documents that go into the working tender, rendered the same way."""
+    import fitz
+    from . import submission as sub
+    items = sub.technical_inputs(dict(revision=st["revision"], approval=st["approval"], model=st["model"], result=st["result"], context=st["context"]))
+    if not items:
+        raise ValueError("No technical proposal drafted yet")
+    sub.convert_docx(items)
+    with fitz.open() as out:
+        cover = out.new_page(width=595, height=842)
+        cover.draw_rect(fitz.Rect(0, 0, 595, 300), color=None, fill=(0.082, 0.239, 0.196))
+        cover.insert_text((48, 70), "TECHNICAL PROPOSAL", fontsize=10, fontname="hebo", color=(0.46, 0.67, 0.51))
+        cover.insert_textbox(fitz.Rect(48, 150, 547, 290), sub.fold(tender or "Tender"), fontsize=20, fontname="hebo", color=(1, 1, 1))
+        cover.insert_text((48, 340), sub.fold(company), fontsize=13, fontname="hebo")
+        cover.insert_text((48, 362), f"Revision {st['revision']} · {st['approval']}", fontsize=10, color=(0.36, 0.4, 0.38))
+        for it in items:
+            with fitz.open(stream=it["pdf"], filetype="pdf") as d:
+                out.insert_pdf(d)
+        return out.tobytes(garbage=3, deflate=True)

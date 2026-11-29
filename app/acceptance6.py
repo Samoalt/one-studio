@@ -128,6 +128,21 @@ def collect(cu: Customer, pid: int, out: Path, log) -> dict:
     elif v.get("job_id"):
         defects.append("No working tender composed" + (f" (revision {rid}: {sub.get('status')} {sub.get('error') or ''})" if rid else ""))
     if jid:
+        for name, url in [("programme.xlsx", f"/jobs/{jid}/technical/programme.xlsx"), ("technical-proposal.pdf", f"/jobs/{jid}/technical/proposal.pdf")]:
+            r = cu.c.get(url)
+            if r.status_code == 200:
+                (out / name).write_bytes(r.content)
+                got.append(name)
+        try:
+            (out / "form-coverage.json").write_text(json.dumps(cu.get(f"/api/v2/projects/{pid}/form-coverage"), indent=2))
+        except Exception as e:  # noqa: BLE001
+            defects.append(f"form coverage: {e}")
+        if (out / "draft.zip").exists():
+            import zipfile
+            with zipfile.ZipFile(out / "draft.zip") as z:
+                if "editable/priced-boq.xlsx" in z.namelist():
+                    (out / "priced-boq.xlsx").write_bytes(z.read("editable/priced-boq.xlsx"))
+                    got.append("priced-boq.xlsx")
         try:
             r = cu.c.get(f"/jobs/{jid}/technical/export")
             if r.status_code == 200 and r.content[:2] == b"PK":
@@ -151,6 +166,66 @@ def collect(cu: Customer, pid: int, out: Path, log) -> dict:
             defects.append(f"step {s['key']} failed: {s.get('detail')}")
     log(f"  outputs: {len(got)} file(s); {len(defects)} defect(s)")
     return dict(project=v, outputs=got, defects=defects, company=next((c["name"] for c in me["companies"] if c["id"] == cid), ""))
+
+
+def classify(folder: Path, r: dict) -> dict:
+    """The four classes GPT asked for, from what the run produced. Heuristic and stated as such in the report."""
+    def load(n):
+        try:
+            return json.loads((folder / n).read_text())
+        except Exception:  # noqa: BLE001
+            return {}
+    proj, cov, com, tech, sub = load("project.json"), load("form-coverage.json"), load("commercial.json"), load("technical.json"), load("submission.json")
+    ok, gaps, intel, bugs = [], [], [], list(r.get("defects", []))
+    for st in proj.get("steps", []):
+        if st["status"] == "done":
+            ok.append(f"{st['title']}: {st.get('detail', '')}")
+        elif st["status"] == "failed":
+            bugs.append(f"{st['title']}: {st.get('detail', '')}")
+        for n in st.get("needs") or []:
+            if st["key"] != "examiner" or any(w in n for w in ("missing_evidence", "awaiting_decision", "proposed", "missing answer", "not on file")):
+                gaps.append(f"[{st['key']}] {n}")
+            elif any(w in n for w in ("conflicting", "undecided", "not addressed")):
+                intel.append(f"[{st['key']}] {n}")
+            elif any(w in n for w in ("unavailable", "not a readable", "invalid", "changed")):
+                bugs.append(f"[{st['key']}] {n} (source file problem: check the document is a readable PDF)")
+            else:
+                gaps.append(f"[{st['key']}] {n}")
+    sm = cov.get("summary") or {}
+    if sm:
+        ok.append(f"Forms: {sm.get('discovered')} found in the tender, {sm.get('instances')} repeat instances; outcomes {sm.get('outcomes')}; "
+                  f"preparation coverage {sm.get('prepared')}/{sm.get('to_prepare')} fields ({sm.get('coverage_pct')}%), "
+                  f"{sm.get('signature_reserved')} reserved for signature, {sm.get('not_applicable')} not applicable")
+        op = sm.get("open") or {}
+        if op.get("missing_evidence") or op.get("awaiting_decision") or op.get("proposed"):
+            gaps.append(f"Form fields waiting on the customer: {op.get('missing_evidence', 0)} missing evidence, "
+                        f"{op.get('awaiting_decision', 0)} decisions, {op.get('proposed', 0)} proposals to confirm")
+        if op.get("conflicting_evidence"):
+            intel.append(f"{op['conflicting_evidence']} form field(s) where the documents disagree")
+        if op.get("no answer record"):
+            bugs.append(f"{op['no answer record']} applicable form field(s) with no answer record")
+        und = (sm.get("outcomes") or {}).get("applicability undecided")
+        if und:
+            gaps.append(f"{und} form(s) whose applicability depends on an unanswered question")
+    run = (com or {}).get("run") or {}
+    if run:
+        ok.append(f"BoQ priced: {run.get('total_text')} over {run.get('lines')} lines")
+        if run.get("unpriced"):
+            intel.append(f"{run['unpriced']} BoQ lines with no rate in the rate book (rate-library coverage)")
+        if not run.get("approved"):
+            gaps.append("Priced BoQ not approved by the customer")
+    if tech.get("revision"):
+        ok.append(f"Technical proposal revision {tech['revision']}: {tech.get('working_days')} working days"
+                  + (f" against {tech.get('contract_workdays')} allowed" if tech.get("contract_workdays") else ""))
+        if not tech.get("contract_workdays"):
+            intel.append("Time for completion not read from the tender for the programme check")
+        c = tech.get("cost") or {}
+        if c.get("boq_priced_total"):
+            ok.append(f"Cost phasing: {float(c.get('in_packages', 0)):,.0f} of {float(c['boq_priced_total']):,.0f} priced KES in work packages; "
+                      f"{float(c.get('priced_not_in_a_package', 0)):,.0f} not in a package")
+    if sub.get("status") == "compiled":
+        ok.append(f"Working tender revision {sub.get('revision')}: {sum(v['pages'] for v in sub.get('volumes', []))} pages")
+    return dict(successful=ok, customer_gaps=gaps, intelligence=intel, software_defects=bugs)
 
 
 def new_project(cu, title, tender_dir, company_dir=None, company_id=None, scope="complete"):
@@ -247,9 +322,16 @@ def main():
             results["D"] = dict(outputs=r1["outputs"] + r2["outputs"], defects=r1["defects"] + r2["defects"] + iso,
                                 project=dict(steps=r1["project"]["steps"] + r2["project"]["steps"]), isolation="passed" if not iso else "FAILED")
     # report
-    rep = [f"# Build 6 acceptance — {datetime.now():%d %b %Y %H:%M}", "", f"Studio at {BASE}. Results in this folder.", ""]
+    rep = [f"# Build 6 acceptance — {datetime.now():%d %b %Y %H:%M}", "", f"Studio at {BASE}. Results in this folder.",
+           "Classification is drawn from the run's outputs by rule; it is a starting point for the reviewer, not a verdict.", ""]
     for k, r in results.items():
         rep += [f"## Scenario {k}", ""]
+        folders = [out / k] if (out / k).exists() else [out / x for x in ("D1", "D2") if k == "D" and (out / x).exists()]
+        for fo in folders:
+            c = classify(fo, r)
+            for label, key in [("Successful engine execution", "successful"), ("Customer information gaps", "customer_gaps"),
+                               ("Intelligence deficiencies", "intelligence"), ("Software defects", "software_defects")]:
+                rep += [f"### {label}{' — ' + fo.name if len(folders) > 1 else ''}"] + ([f"- {x}" for x in c[key]] or ["- none found by the script"]) + [""]
         for s in (r.get("project") or {}).get("steps", []):
             rep.append(f"- **{s['title']}** — {s['status']}: {s.get('detail', '')}")
             for n in s.get("needs") or []:
@@ -257,9 +339,8 @@ def main():
         if r.get("isolation"):
             rep.append(f"- Organisation isolation: {r['isolation']}")
         rep += ["", f"Outputs ({len(r.get('outputs', []))}): " + ", ".join(r.get("outputs", [])) or "none", ""]
-        rep += ["Defects:"] + [f"- {d}" for d in r.get("defects", [])] if r.get("defects") else ["Defects: none recorded by the script."]
         rep.append("")
-    rep += ["## Defect register", ""] + [f"- [{k}] {d}" for k, r in results.items() for d in r.get("defects", [])]
+    rep += ["## Script errors", ""] + ([f"- [{k}] {d}" for k, r in results.items() for d in r.get("defects", [])] or ["- none"])
     rep += ["", "Answers the script gave on the customer's behalf are in answers-supplied-by-script.json in each scenario folder.",
             "Document quality is reviewed by opening the PDFs; this script does not judge it.", "", "## Log", "", "```", *lines, "```"]
     (out / "report.md").write_text("\n".join(rep))

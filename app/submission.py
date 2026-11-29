@@ -327,8 +327,17 @@ def examine(jid,org,*,include_bytes=False):
             else:
                 amount=tf['tender_security_amount'].value if 'tender_security_amount' in tf else None
                 security=dict(required=True,amount=amount,validity=tf['tender_security_validity_days'].value if 'tender_security_validity_days' in tf else None,
-                              source='AutoBonds (build 6)',document=None)
-                issue('security','blocking','guarantee','Tender security: the issued guarantee is attached from AutoBonds (build 6); a reference alone is not a guarantee')
+                              source='external provider (handoff)',document=None)
+                gd=s.query(Document).filter_by(owner_type='tender',owner_id=t.id,doc_type='tender_security').order_by(Document.id.desc()).first()
+                if gd:
+                    try:
+                        _,raw=strict_pdf(s,j,gd.id,1,max(1,gd.page_count or 1),owner='tender',cache=cache)
+                        with fitz.open(stream=raw,filetype='pdf') as g: n=len(g)
+                        security.update(document=gd.id,filename=gd.filename,sha256=gd.sha256,pages=n)
+                        if include_bytes: blobs['security']=raw
+                    except ValueError as e: issue('security','blocking','guarantee',f'Tender security: the uploaded guarantee cannot be used ({e})')
+                if not security['document']:
+                  issue('security','blocking','guarantee','Tender security: request the guarantee from your bank or insurer (or through AutoBonds as an external provider) and upload the issued guarantee; a reference alone is not a guarantee')
         from . import execution as xe
         execution_reqs=xe.examiner_findings(s,j,t,issue)
         if 'submission' in routed: issue('submission','action','physical','Follow tender-specific binding, packaging and delivery instructions')
@@ -414,7 +423,12 @@ def technical_inputs(technical):
     model=technical['model']; result=technical['result']; ctx=technical['context']
     from .technical import DOCUMENTS
     def doc(title):
-        d=Docx(); d.styles['Normal'].font.name='Arial'; d.styles['Normal'].font.size=Pt(10)
+        from docx.shared import RGBColor
+        d=Docx(); d.styles['Normal'].font.name='Arial'; d.styles['Normal'].font.size=Pt(10.5)
+        d.styles['Normal'].paragraph_format.space_after=Pt(6); d.styles['Normal'].paragraph_format.line_spacing=1.15
+        for name,size in (('Title',22),('Heading 1',14),('Heading 2',12)):
+            st_=d.styles[name]; st_.font.name='Arial'; st_.font.size=Pt(size); st_.font.bold=True; st_.font.color.rgb=RGBColor(0x15,0x3D,0x32)
+        for sec in d.sections: sec.left_margin=sec.right_margin=Cm(2.2); sec.top_margin=sec.bottom_margin=Cm(2.2)
         d.add_heading(title,0); return d
     def save(d,k,title):
         b=io.BytesIO(); d.save(b); return dict(kind='technical',title=title,key=f'technical-{k}',docx=b.getvalue(),source={'technical_revision':technical.get('revision'),'approval':technical.get('approval')})
@@ -582,11 +596,14 @@ def section_inputs(data,blobs,forms=(),opt=None,stage='draft'):
     if 'pricing_pdf' in blobs:
         sections['pricing'].append(dict(kind='pricing',title='Priced bill of quantities',key='priced-boq',pdf=blobs['pricing_pdf'],source=data['pricing']))
     sec=data.get('security') or {}
-    if sec.get('required') and not sec.get('document') and stage!='execution':
+    if sec.get('document') and blobs.get('security'):
+        sections['security'].append(dict(kind='security',title='Tender security',key='security',pdf=blobs['security'],
+                                         source={'document_id':sec['document'],'sha256':sec.get('sha256'),'provider':'external'}))
+    elif sec.get('required') and not sec.get('document') and stage!='execution':
         sections['security'].append(dict(kind='security',title='Tender security (to be inserted)',key='security-placeholder',
                                          pdf=_notice_pdf('Tender security',[f"Amount: {sec.get('amount') or 'as stated in the tender data sheet'}",
                                                                          f"Validity: {sec.get('validity') or 'as stated in the tender data sheet'}",
-                                                                         'The issued guarantee is inserted here from AutoBonds (build 6).',
+                                                                         'Obtain the guarantee from your bank or insurer (AutoBonds can arrange it as an external provider); the issued guarantee replaces this page.',
                                                                          'This page is a placeholder in the draft and is never part of an execution copy.']),
                                          source={'placeholder':True}))
     return sections
@@ -1108,3 +1125,18 @@ def release_signed(jid,org,rid,actor,note):
         if need: raise ValueError('Upload the externally executed documents first: '+', '.join(q['label'] for q in need))
         files={k:read_blob(r,m) for k,m in v['event'].basis['signed'].items()}
     return finalise(jid,org,rid,actor,files,note)
+
+
+def attach_security(jid,org,actor,filename,raw):
+    """The issued tender security (bank guarantee or insurance bond), obtained from the external provider, attached to
+    the workspace's tender. The examiner then reads it like any other original, and the compositor inserts it."""
+    if not raw or raw[:5]!=b'%PDF-': raise ValueError('Upload the issued guarantee as a PDF')
+    from .documents import store_upload
+    with session_scope() as s:
+        j,c,t=owned(s,jid,org); tid=t.id
+    did=store_upload('tender',tid,filename or 'tender-security.pdf',raw)
+    with session_scope() as s:
+        d=s.get(Document,did)
+        with fitz.open(stream=raw,filetype='pdf') as g: d.page_count=len(g); d.pages=[p.get_text() for p in g]
+        d.doc_type,d.status,d.type_method,d.confirmed_by='tender_security','extracted','confirmed',(actor or '')[:300]
+    return did

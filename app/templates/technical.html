@@ -25,7 +25,7 @@
   <form method="post" action="/jobs/{{job.id}}/technical/generate"><input type="hidden" name="revision" value="{{ st.revision or '' }}">
     <button {{ 'disabled' if not c.boq }}>{{ 'Draft with the Technical Agent' if not st.revision else 'Redraft what you have not edited' }}</button></form>
   <a class="btn secondary" href="/jobs/{{job.id}}/technical/proposal" target="_blank">Open the proposal document</a>
-  <a class="btn secondary" href="/jobs/{{job.id}}/technical/export">Download the proposal pack (.zip)</a>
+  <a class="btn secondary" href="/jobs/{{job.id}}/technical/proposal.pdf" target="_blank">Proposal (PDF)</a> · <a href="/jobs/{{job.id}}/technical/programme.xlsx">Programme (Excel)</a> · <a href="/jobs/{{job.id}}/technical/export">Full pack (.zip)</a>
   <span class="small muted">{% if not c.boq %}Price the bill first (Pricing tab): the work packages come from it.{% else %}Bill: QS run {{ c.qs.run_id }}{{ ' (approved)' if c.qs.approved else ' (not approved yet)' }} · contract period: {{ c.completion_period or 'not read from the tender' }}{% endif %}</span>
 </div>
 

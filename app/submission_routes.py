@@ -75,6 +75,15 @@ def confirm_discount(request:Request,jid:int,note:str=Form(''),attest:str=Form('
     return RedirectResponse(f'/jobs/{jid}/submission?live=true',303)
 
 
+@router.post('/jobs/{jid}/submission/security')
+async def security(request:Request,jid:int,file:UploadFile=File(...)):
+    org,actor=identity(request)
+    raw=await file.read(40*1024*1024+1)
+    try: sub.attach_security(jid,org,actor,file.filename,raw)
+    except (LookupError,ValueError) as e: raise failure(e)
+    return RedirectResponse(f'/jobs/{jid}/submission?live=true',303)
+
+
 @router.post('/jobs/{jid}/submission/{rid}/approve')
 def approve(request:Request,jid:int,rid:int,note:str=Form(''),attest:str=Form('')):
     org,actor=identity(request,True)
