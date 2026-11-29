@@ -8,7 +8,7 @@
 {{ cm.nentities }} entities · {{ nfacts }} facts · {{ cm.nrels }} relationships · {{ cm.originals }} original documents on file.</p>
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
-<div class="tabs"><a href="/companies/{{c.id}}" class="on">Company Master</a><a href="/companies/{{c.id}}/vault">Evidence library</a></div>
+<div class="tabs"><a href="/companies/{{c.id}}" class="on">Company Master</a><a href="/companies/{{c.id}}/vault">Evidence library</a><a href="/companies/{{c.id}}/people">Personnel &amp; CVs</a><a href="/companies/{{c.id}}/execution">Stamps &amp; signatures</a></div>
 
 <div class="grid">
 <div class="card"><h2 style="margin-top:0">Add documents</h2>

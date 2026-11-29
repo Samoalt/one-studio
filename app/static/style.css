@@ -62,3 +62,23 @@ details summary{cursor:pointer}.tag{font-family:var(--font-mono);font-size:11px;
 .q-muted{background:var(--surface-muted);color:var(--ink-muted)}.q-missing{background:var(--fail-bg);color:var(--fail-fg)}
 .q-ok,.q-derived,.q-market,.q-review,.q-muted,.q-missing{font-size:11px;font-weight:600;padding:2px 7px;border-radius:99px;white-space:nowrap}
 button[disabled]{opacity:.45;cursor:not-allowed;filter:none}
+
+/* Build 6: execution */
+.specimen{max-width:100%;border:1px solid var(--line,#E3E7E1);border-radius:10px;background:#fff}
+.ok-msg{background:var(--pass-bg,#E4F3E8);border-color:var(--pass-mark,#2E9E5B);color:var(--pass-fg,#1F6B3D)}
+.chip-line{display:inline-block;margin-top:4px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600}
+.chip-line.review{background:var(--review-bg,#FFF2D2);color:var(--review-fg,#7A5000)}
+.chip-line.pass{background:var(--pass-bg,#E4F3E8);color:var(--pass-fg,#1F6B3D)}
+.chip-line.fail{background:var(--fail-bg,#FBE6E1);color:var(--fail-fg,#A3311B)}
+.stats4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}
+.stats4 .stat{background:#fff;border:1px solid var(--line,#E3E7E1);border-radius:16px;padding:16px}
+.stats4 .stat span{font-size:12px;color:var(--ink-muted,#5B6762)}.stats4 .stat b{display:block;font-size:30px;font-family:var(--font-mono,monospace)}
+.stats4 .stat small{color:var(--ink-muted,#5B6762);font-size:11px}
+.xgrid{display:grid;grid-template-columns:240px 1fr;gap:14px}
+.xlist{max-height:760px;overflow:auto}.xpage{display:block;width:100%;text-align:left;background:none;border:0;padding:8px;border-radius:8px;font-size:13px;cursor:pointer}
+.xpage.on{background:var(--autobonds-bg,#DFF1F6);color:var(--autobonds-fg,#0E5C72)}
+.xcanvas{overflow:auto}.xwrap{position:relative;display:inline-block;margin-top:10px;box-shadow:0 8px 24px rgba(15,31,26,.12)}.xwrap img{display:block;max-width:760px;width:100%}
+.xbox{position:absolute;border:2px dashed;border-radius:4px;cursor:move;touch-action:none;background:rgba(255,255,255,.25)}
+.xbox span{position:absolute;top:-17px;left:-2px;color:#fff;font-size:10px;font-weight:600;padding:1px 6px;border-radius:4px;white-space:nowrap}
+.opt{display:block;border:1px solid var(--line,#E3E7E1);border-radius:10px;padding:10px 12px;margin:8px 0}
+.form-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:10px}.form-grid label{display:flex;flex-direction:column;font-size:13px;gap:4px}

@@ -51,6 +51,8 @@ class Company(Base):
     org_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(300))
     master_version: Mapped[int] = mapped_column(Integer, default=0)
+    # Build 6: document identity — logo asset, brand colours, letterhead lines (never procurement content)
+    branding: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     facts: Mapped[list["CompanyFact"]] = relationship(back_populates="company")
 
@@ -757,4 +759,59 @@ class CommercialConfirmation(Base):
     basis: Mapped[dict] = mapped_column(JSON, default=dict)
     actor: Mapped[str] = mapped_column(String(300))
     note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+# ----------------------------------------------------------------------------- Build 6: execution identity
+class Signatory(Base):
+    """An authorised representative of one legal company: who may sign its tenders, on what basis, until when.
+    Linked to a Studio user by e-mail; only that user can authorise use of their signature."""
+    __tablename__ = "signatories"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    name: Mapped[str] = mapped_column(String(300))
+    position: Mapped[str] = mapped_column(String(200))
+    authority: Mapped[str] = mapped_column(String(30), default="tender_signing")  # tender_signing | limited | none
+    limits: Mapped[str] = mapped_column(Text, default="")
+    user_email: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    basis_asset_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # power of attorney / board resolution
+    valid_until: Mapped[str | None] = mapped_column(String(10), nullable=True)  # YYYY-MM-DD
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | withdrawn
+    created_by: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ExecutionAsset(Base):
+    """A company execution asset: stamp, seal, signature specimen, initials, power of attorney, board resolution.
+    Stored by hash outside the web root; versions are kept (a replacement retires, never deletes)."""
+    __tablename__ = "execution_assets"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(30))
+    signatory_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    label: Mapped[str] = mapped_column(String(300), default="")
+    filename: Mapped[str] = mapped_column(String(300))
+    mime: Mapped[str] = mapped_column(String(60))
+    sha256: Mapped[str] = mapped_column(String(64))
+    bytes: Mapped[int] = mapped_column(Integer)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | retired
+    uploaded_by: Mapped[str] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ExecutionLog(Base):
+    """Append-only audit of execution identity: uploads, replacements, views, authorisations, applications, requests."""
+    __tablename__ = "execution_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    company_id: Mapped[int] = mapped_column(Integer, index=True)
+    job_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    revision_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    asset_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor: Mapped[str] = mapped_column(String(300))
+    action: Mapped[str] = mapped_column(String(40))
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

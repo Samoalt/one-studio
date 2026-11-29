@@ -329,6 +329,8 @@ def examine(jid,org,*,include_bytes=False):
                 security=dict(required=True,amount=amount,validity=tf['tender_security_validity_days'].value if 'tender_security_validity_days' in tf else None,
                               source='AutoBonds (build 6)',document=None)
                 issue('security','blocking','guarantee','Tender security: the issued guarantee is attached from AutoBonds (build 6); a reference alone is not a guarantee')
+        from . import execution as xe
+        execution_reqs=xe.examiner_findings(s,j,t,issue)
         if 'submission' in routed: issue('submission','action','physical','Follow tender-specific binding, packaging and delivery instructions')
         for r in register:
             if r['status']=='routed' and r.get('workflow') not in ('forms','pricing','technical','security','submission'): issue('requirements','exception',r['key'],f'{r["label"]}: routed requirement not handled')
@@ -342,7 +344,7 @@ def examine(jid,org,*,include_bytes=False):
         if before!=after: issue('workspace','blocking','changed','Source data changed during examination; retry')
         data=dict(job_id=jid,company=c.name,tender=t.title,reference=t.reference,closing=iso(assessment.get('closing')),source_state=after,
                   forms=forms,evidence=items,requirements=register,register_check=check,pricing=pricing,technical=technical,security=security,
-                  submission_method=tf['submission_method'].value if 'submission_method' in tf else None,instructions=instr,findings=findings)
+                  submission_method=tf['submission_method'].value if 'submission_method' in tf else None,instructions=instr,execution=execution_reqs,findings=findings)
         data['fingerprint']=digest(data)
         data['can_prepare_execution']=not any(f['severity'] in ('blocking','exception') for f in findings)
         return data,blobs
@@ -847,10 +849,14 @@ def compile_package(jid,org,opt,progress=None):
         if item['kind']=='technical': exec_sections['technical'].append(item)
     exec_sections={k:[x for x in v if not (x.get('source') or {}).get('placeholder')] for k,v in exec_sections.items()}
     execution,execution_map=compose(data,exec_sections,opt,'execution') if data['can_prepare_execution'] else ([],[])
+    from . import execution as xe
+    with session_scope() as s:
+        j,_,t=owned(s,jid,org)
+        exec_plan=xe.prepare(s,j,t,{x['name']:x['pdf'] for x in execution},execution_map)
     # Immutable manifest references actual byte hashes; internal review files never enter the submission volume.
     manifest={'schema':'studio.submission.v1','examiner_fingerprint':data['fingerprint'],'options':opt,'tender_constraints':applied,'draft_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in draft],
               'draft_pages':mapping,'execution_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in execution],'execution_pages':execution_map,
-              'evidence':data['evidence'],'pricing':data['pricing'],'forms':data['forms']}
+              'evidence':data['evidence'],'pricing':data['pricing'],'forms':data['forms'],'execution':exec_plan}
     files={f'draft/{x["name"]}':x['pdf'] for x in draft}
     files.update({f'editable/{x["key"]}.docx':x['docx'] for x in inputs})
     if 'pricing_xlsx' in blobs: files['editable/priced-boq.xlsx']=blobs['pricing_xlsx']
@@ -947,7 +953,7 @@ def compile_task(task,progress=None):
             r=record(s,task.job_id,org,rid,lock=True)
             if r.status=='compiled': return {'revision':rid,'already_compiled':True}
             r.artifacts={name:persist_blob(r,name,raw) for name,raw in artifacts.items()}
-            r.snapshot=serializable({'examiner':data,'manifest':manifest}); r.status='compiled'; r.completed_at=datetime.now(timezone.utc); r.error=None
+            r.snapshot=serializable({'examiner':data,'manifest':manifest,'execution':manifest.get('execution') or {}}); r.status='compiled'; r.completed_at=datetime.now(timezone.utc); r.error=None
         return {'revision':rid,'findings':len(data['findings']),'execution_candidate':data['can_prepare_execution']}
     except Exception as e:
         with session_scope() as s:
@@ -1065,9 +1071,40 @@ def download(jid,org,rid,name):
             current_for(r)
             if not approval(s,r): raise ValueError('Execution copy has not been approved')
             return read_blob(r,r.artifacts[name])
+        if name=='signing-guide.pdf':
+            from . import execution as xe
+            current_for(r)
+            if not approval(s,r): raise ValueError('Execution copy has not been approved')
+            st=xe.state(s,r,r.snapshot['examiner']['fingerprint'])
+            return xe.signing_guide(r,st['placements'],st['requirements'],st['summary'])
+        if name.startswith('signed-volume-') and name in r.artifacts:
+            from . import execution as xe
+            current_for(r)
+            st=xe.state(s,r,r.snapshot['examiner']['fingerprint'])
+            if not st['valid'] or name not in (st['valid']['event'].basis.get('signed') and {'signed-'+k for k in st['valid']['event'].basis['signed']} or set()):
+                raise ValueError('The signing authorisation for these volumes is no longer valid')
+            return read_blob(r,r.artifacts[name])
         final=next((e for e in reversed(events(s,r)) if e.kind=='final_released'),None)
         if final and (name=='final.zip' or name.startswith('final-volume-')):
             current_for(r)
             meta=final.basis['archive'] if name=='final.zip' else final.basis['volumes'].get(name[len('final-'):])
             if meta: return read_blob(r,meta)
         raise LookupError('Artefact not found')
+
+
+def release_signed(jid,org,rid,actor,note):
+    """Build 6: release the volumes Studio signed on a valid electronic authorisation. Externally executed requirements
+    (sworn, witnessed, certified) must each have their executed document on file first."""
+    from . import execution as xe
+    with session_scope() as s:
+        r=record(s,jid,org,rid)
+        current_for(r)
+        st=xe.state(s,r,r.snapshot['examiner']['fingerprint'])
+        v=st['valid']
+        if not v or v['event'].basis.get('method')!='electronic_image' or not v['event'].basis.get('signed'):
+            raise ValueError('No valid authorisation to sign through Studio for this revision')
+        done={e.basis.get('key') for e in st['externals']}
+        need=[q for q in st['requirements'] if q['key'] in ('commissioner','certified_copy','witness') and q['key'] not in done]
+        if need: raise ValueError('Upload the externally executed documents first: '+', '.join(q['label'] for q in need))
+        files={k:read_blob(r,m) for k,m in v['event'].basis['signed'].items()}
+    return finalise(jid,org,rid,actor,files,note)

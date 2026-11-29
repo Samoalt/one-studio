@@ -116,7 +116,7 @@ def authenticate(email: str, password: str) -> tuple[int, int] | None:
 # ------------------------------------------------------------------ organisation boundary
 
 _OWNED = [
-    (re.compile(r"^/companies/(\d+)"), "company"), (re.compile(r"^/tenders/(\d+)"), "tender"),
+    (re.compile(r"^/(?:api/)?companies/(\d+)"), "company"), (re.compile(r"^/tenders/(\d+)"), "tender"),
     (re.compile(r"^/(?:api/)?jobs/(\d+)"), "job"), (re.compile(r"^/facts/(\d+)"), "fact"), (re.compile(r"^/tasks/(\d+)"), "task"),
     (re.compile(r"^/rate-books/(\d+)"), "rate_book"), (re.compile(r"^/documents/(\d+)"), "document"),
 ]

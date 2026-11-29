@@ -1051,6 +1051,8 @@ def technical_export(request: Request, jid: int):
 from .submission_routes import router as submission_router  # noqa: E402
 
 app.include_router(submission_router)
+from .execution_routes import router as execution_router  # noqa: E402
+app.include_router(execution_router)
 
 
 @app.get("/api/version")

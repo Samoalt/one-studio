@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Stamps & signatures · {{c.name}}{% endblock %}
+{% block body %}
+<p class="small"><a href="/companies/{{c.id}}">← {{c.name}}</a></p>
+<h1>Stamps &amp; signatures</h1>
+<p class="muted">How {{c.name}} authorises and executes documents. These belong to this legal company, not to the organisation managing its tenders.
+Studio never applies a stamp or signature because it is stored here: each use needs the signatory's own authorisation for that tender revision.</p>
+{% if msg %}<div class="warn ok-msg">{{msg}}</div>{% endif %}{% if err %}<div class="err">{{err}}</div>{% endif %}
+<div class="tabs"><a href="/companies/{{c.id}}">Company Master</a><a href="/companies/{{c.id}}/vault">Evidence library</a><a href="/companies/{{c.id}}/people">Personnel &amp; CVs</a><a href="/companies/{{c.id}}/execution" class="on">Stamps &amp; signatures</a></div>
+{% set admin = me.role in ('owner','admin') %}
+
+<div class="grid">
+{% for kind in ['stamp','seal'] %}{% set a = assets|selectattr('kind','equalto',kind)|first %}
+<div class="card"><h2 style="margin-top:0">{{ kinds[kind][0] }}</h2>
+  {% if a %}<img src="/companies/{{c.id}}/execution/assets/{{a.id}}/specimen.png" alt="{{a.label}}" class="specimen">
+  <p class="small muted">Version {{a.version}} · {{a.uploaded_by}} · {{a.created_at|local}}</p>
+  {% else %}<p class="small muted">Not on file.</p>{% endif %}
+  {% if admin %}<form method="post" action="/companies/{{c.id}}/execution/assets" enctype="multipart/form-data" class="row small" style="gap:6px">
+    <input type="hidden" name="kind" value="{{kind}}"><input type="file" name="file" accept=".png,.jpg,.jpeg" required><button class="secondary">{{ 'Replace' if a else 'Upload' }}</button></form>{% endif %}
+</div>{% endfor %}
+</div>
+
+<div class="card"><h2 style="margin-top:0">Authorised representatives</h2>
+<p class="small muted">Who may sign this company's tenders, on what authority and until when. A signatory is linked to a Studio user by e-mail: only that person can authorise use of their own signature — an organisation administrator cannot sign for them.</p>
+<table><tr><th>Representative</th><th>Authority</th><th>Basis</th><th>Specimens</th><th></th></tr>
+{% for g in sigs %}<tr class="small {{ 'muted' if g.status!='active' }}"><td><b>{{g.name}}</b><br>{{g.position}}<br><span class="muted">{{ g.user_email or 'not linked to a user' }}</span></td>
+<td>{{ {'tender_signing':'Tender signing authority','limited':'Limited authority','none':'No signing authority'}[g.authority] }}{% if g.limits %}<br><span class="muted">{{g.limits}}</span>{% endif %}{% if g.valid_until %}<br>until {{g.valid_until}}{% endif %}
+  {% for p in problems[g.id] %}<div class="chip-line review">{{p}}</div>{% endfor %}</td>
+<td>{% set b = history|selectattr('id','equalto',g.basis_asset_id)|first %}{{ b.label if b else '—' }}</td>
+<td>{% for k in ['signature','initials'] %}{% set a = assets|selectattr('kind','equalto',k)|selectattr('signatory_id','equalto',g.id)|first %}
+  <div>{{ kinds[k][0] }}: {% if a %}<a href="/companies/{{c.id}}/execution/assets/{{a.id}}/specimen.png" target="_blank">v{{a.version}}</a>{% else %}<span class="muted">none</span>{% endif %}
+  {% if admin and g.status=='active' %}<form method="post" action="/companies/{{c.id}}/execution/assets" enctype="multipart/form-data" style="display:inline"><input type="hidden" name="kind" value="{{k}}"><input type="hidden" name="signatory_id" value="{{g.id}}"><input type="file" name="file" accept=".png,.jpg,.jpeg" required style="width:170px"><button class="link small">upload</button></form>{% endif %}</div>{% endfor %}</td>
+<td>{% if admin and g.status=='active' %}<form method="post" action="/companies/{{c.id}}/execution/signatories/{{g.id}}/withdraw"><button class="link small">Withdraw</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="small muted">No representatives recorded yet.</td></tr>{% endfor %}</table>
+{% if admin %}<details style="margin-top:12px"><summary>Add a representative</summary>
+<form method="post" action="/companies/{{c.id}}/execution/signatories" class="form-grid">
+  <label>Full name <input name="name" required></label><label>Position <input name="position" required placeholder="Managing Director"></label>
+  <label>Authority <select name="authority"><option value="tender_signing">Tender signing authority</option><option value="limited">Limited authority</option><option value="none">No signing authority</option></select></label>
+  <label>Limits <input name="limits" placeholder="e.g. tenders up to KES 500m"></label>
+  <label>Studio user (e-mail) <input name="user_email" type="email"></label><label>Authority valid until <input name="valid_until" type="date"></label>
+  <label>Basis of authority <select name="basis_asset_id"><option value="">None on file</option>{% for a in assets if a.kind in ('power_of_attorney','board_resolution') %}<option value="{{a.id}}">{{a.label}} (v{{a.version}})</option>{% endfor %}</select></label>
+  <div><button>Save representative</button></div></form></details>{% endif %}
+</div>
+
+<div class="card"><h2 style="margin-top:0">Powers of attorney &amp; board resolutions</h2>
+{% for a in assets if a.kind in ('power_of_attorney','board_resolution') %}<div class="row small"><b>{{a.label}}</b> <span class="muted">{{ kinds[a.kind][0] }} · v{{a.version}} · {{a.created_at|local}}</span> <a href="/companies/{{c.id}}/execution/assets/{{a.id}}/specimen.png" target="_blank">specimen</a></div>
+{% else %}<p class="small muted">None on file. A tender that asks for written authority to sign needs one per signatory.</p>{% endfor %}
+{% if admin %}<form method="post" action="/companies/{{c.id}}/execution/assets" enctype="multipart/form-data" class="row small" style="gap:6px;margin-top:8px">
+  <select name="kind"><option value="power_of_attorney">Power of attorney</option><option value="board_resolution">Board resolution</option></select>
+  <input name="label" placeholder="e.g. POA — J. Mwangi, 2026"><input type="file" name="file" accept=".pdf,.png,.jpg" required><button class="secondary">Upload</button></form>{% endif %}
+</div>
+
+<div class="card"><h2 style="margin-top:0">Audit trail</h2>
+<table>{% for l in logs %}<tr class="small"><td class="muted">{{l.created_at|local}}</td><td>{{l.actor}}</td><td>{{ l.action.replace('_',' ') }}</td><td class="muted">{% for k,v in l.detail.items() if v not in (None,'',[]) and k!='sha256' %}{{k}}: {{v}}{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>
+{% else %}<tr><td class="small muted">Nothing yet.</td></tr>{% endfor %}</table></div>
+{% endblock %}

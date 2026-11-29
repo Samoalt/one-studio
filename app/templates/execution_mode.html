@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Execution · {{tender.title}}{% endblock %}
+{% block body %}
+<p class="small"><a href="/jobs/{{job.id}}/submission?rid={{r.id}}">← Submission Studio</a></p>
+<h1>Prepare your tender for signing</h1>
+<p class="muted">{{tender.title}} · {{company.name}} · revision {{r.id}}. Studio has found where this execution copy needs signing, stamping and initialling. Check the positions, then the authorised signatory authorises — preparation and authorisation are separate acts.</p>
+{% if msg %}<div class="warn ok-msg">{{msg}}</div>{% endif %}{% if err %}<div class="err">{{err}}</div>{% endif %}
+{% if problem %}<div class="err">This revision can no longer be executed: {{problem}}. Any earlier authorisation has lapsed. Generate a new revision.</div>{% endif %}
+{% if not approved %}<div class="warn">The consolidated review comes first: approve the execution copy in Submission Studio, then return here.</div>{% endif %}
+
+<div class="stats4">
+  <div class="stat"><span>Signature locations</span><b>{{summary.signatures}}</b></div>
+  <div class="stat"><span>Stamp locations</span><b>{{summary.stamps}}</b></div>
+  <div class="stat"><span>Pages to initial</span><b>{{summary.initial_pages}}</b></div>
+  <div class="stat"><span>External execution</span><b>{{summary.external}}</b><small>witness, commissioner, certified copies</small></div>
+</div>
+
+<div class="card"><h2 style="margin-top:0">What the tender asks of signing</h2>
+{% for q in requirements %}<div class="small" style="margin:6px 0"><b>{{q.label}}</b> <span class="muted">— tender page {{q.page}}: “{{q.excerpt[:220]}}”</span></div>
+{% else %}<p class="small muted">No specific execution instructions found in the tender text. The prescribed forms' own signature and stamp lines still apply.</p>{% endfor %}
+{% if summary.wet_only %}<div class="chip-line review">Original handwritten signature required — sign by hand; signing through Studio is not available for this tender.</div>{% endif %}
+{% if summary.electronic_permitted %}<div class="chip-line pass">The tender permits electronic signature.</div>{% endif %}
+<p class="small muted">A signature image placed by Studio is not a cryptographically verifiable digital signature. Where a tender requires a digital signature, the signatory applies it with their own certificate.</p></div>
+
+{% if approved %}
+<div class="xgrid">
+  <aside class="xlist card">
+    <div class="small muted" style="margin-bottom:6px">Pages needing a hand</div>
+    {% set pages = [] %}{% for p in placements if p.kind!='initial' %}{% set k = p.volume ~ ':' ~ p.page %}{% if k not in pages %}{% set _ = pages.append(k) %}
+    <button class="xpage" data-vol="{{p.volume}}" data-page="{{p.page}}">{{ p.section or 'Page' }} <span class="muted">· {{p.volume}} p.{{p.page}}</span></button>{% endif %}{% else %}<p class="small muted">No signature or stamp lines were read on the execution copy.</p>{% endfor %}
+  </aside>
+  <div class="xcanvas card"><div class="row small" style="gap:8px"><b id="xtitle">Select a page</b><span style="flex:1"></span>
+    <span class="muted">Drag a box to move it · double-click to remove</span><button class="secondary" id="xsave" disabled>Save positions</button></div>
+    <div id="xstage"><p class="small muted">Select a page on the left to inspect its execution requirements.</p></div></div>
+</div>
+
+<div class="grid">
+<div class="card"><h2 style="margin-top:0">How would you like to sign?</h2>
+  {% if me_signatory %}
+  <form method="post" action="/jobs/{{job.id}}/submission/{{r.id}}/execution/authorise">
+    <input type="hidden" name="signatory_id" value="{{me_signatory.id}}">
+    <p class="small">You are signing as <b>{{me_signatory.name}}</b>, {{me_signatory.position}}.</p>
+    <label class="opt"><input type="radio" name="method" value="electronic_image" {{ 'disabled' if summary.wet_only }}> <b>Sign through Studio</b><br><span class="small muted">Studio applies your signature{% if summary.stamps %}, the company stamp{% endif %}{% if summary.initial_pages %} and your initials on every page{% endif %} at the positions shown, to this revision only.</span></label>
+    <label class="opt"><input type="radio" name="method" value="print_sign" checked> <b>Print and sign</b><br><span class="small muted">Download the execution copy and the signing guide, sign by hand and upload the signed volumes in Submission Studio.</span></label>
+    <label class="small">Note <input name="note" required placeholder="Reviewed and authorised for submission"></label>
+    <label class="small"><input type="checkbox" name="attest" value="yes" required> I have reviewed this execution copy and authorise its execution on behalf of {{company.name}}.</label>
+    <button {{ 'disabled' if problem }}>Authorise</button></form>
+  {% else %}
+  <p class="small muted">You are not an authorised signatory of {{company.name}}. Send the execution copy to one:</p>
+  <form method="post" action="/jobs/{{job.id}}/submission/{{r.id}}/execution/request" class="small">
+    <select name="signatory_id">{% for g in signatories if g.status=='active' and g.authority=='tender_signing' %}<option value="{{g.id}}">{{g.name}} — {{g.position}}</option>{% endfor %}</select>
+    <input name="note" placeholder="Message to the signatory"><button class="secondary">Send to an authorised representative</button></form>
+  {% endif %}
+  <p class="small"><a href="/jobs/{{job.id}}/submission/{{r.id}}/download/signing-guide.pdf">Download the signing guide</a> · <a href="/jobs/{{job.id}}/submission/{{r.id}}/download/execution.zip">Execution copy</a></p>
+</div>
+
+<div class="card"><h2 style="margin-top:0">Authorisations</h2>
+{% for a in authorisations|reverse %}<div class="small" style="margin:6px 0"><b>{{ a.signatory.name if a.signatory else 'Signatory' }}</b> · {{ methods.get(a.event.basis.method, a.event.basis.method) }} · {{a.event.created_at|local}}
+  {% if a.valid %}<div class="chip-line pass">Valid for this revision</div>
+    {% for v in (a.event.basis.signed or {}) %}<div><a href="/jobs/{{job.id}}/submission/{{r.id}}/download/signed-{{v}}">Signed {{v}}</a> <span class="muted">(signature images, not a digital signature)</span></div>{% endfor %}
+  {% else %}<div class="chip-line fail">Invalidated: {{ a.why|join('; ') }}</div>{% endif %}</div>
+{% else %}<p class="small muted">Not yet authorised.</p>{% endfor %}
+{% for q in requests %}<div class="small muted">Requested from signatory #{{q.basis.signatory}} by {{q.actor}} · {{q.created_at|local}}</div>{% endfor %}
+</div></div>
+
+{% set ext = requirements|selectattr('key','in',['commissioner','certified_copy','witness'])|list %}
+{% if ext %}<div class="card"><h2 style="margin-top:0">Executed outside Studio</h2>
+{% for q in ext %}{% set done = externals|selectattr('basis.key','equalto',q.key)|list %}<div class="row small" style="gap:8px;margin:6px 0"><b>{{q.label}}</b>
+  {% if done %}<span class="chip-line pass">Executed document on file</span>{% else %}<form method="post" action="/jobs/{{job.id}}/submission/{{r.id}}/execution/external" enctype="multipart/form-data" class="row" style="gap:6px"><input type="hidden" name="key" value="{{q.key}}"><input type="file" name="file" accept=".pdf" required><button class="secondary">Upload executed PDF</button></form>{% endif %}</div>{% endfor %}</div>{% endif %}
+
+{% if valid and valid.event.basis.method=='electronic_image' and me.role in ('owner','admin') and not released %}
+<div class="card"><h2 style="margin-top:0">Release</h2><form method="post" action="/jobs/{{job.id}}/submission/{{r.id}}/execution/release" class="small">
+<input name="note" required placeholder="Final release note"><label><input type="checkbox" name="attest" value="yes" required> Release the signed volumes as the final submission.</label> <button>Release</button></form></div>{% endif %}
+{% endif %}
+
+<script>
+(function(){
+const P={{ placements_json|safe }}, base='/jobs/{{job.id}}/submission/{{r.id}}/execution';
+const moved={},removed=new Set();let cur=null;const stage=document.getElementById('xstage'),save=document.getElementById('xsave');
+if(!stage)return;
+const col={signature:'#13718C',stamp:'#D99A0B',initial:'#2E9E5B',witness:'#A3311B',commissioner:'#A3311B'};
+function show(vol,page){cur=[vol,page];document.getElementById('xtitle').textContent=vol+' · page '+page;
+ stage.innerHTML='<div class="xwrap"><img src="'+base+'/page/'+vol+'/'+page+'.png" id="ximg"></div>';
+ const img=document.getElementById('ximg');img.onload=()=>{const z=img.clientWidth/(img.naturalWidth*72/96);const w=img.parentNode;
+  P.filter(p=>p.volume==vol&&p.page==page&&!removed.has(p.id)).forEach(p=>{const r=moved[p.id]||p.rect;const b=document.createElement('div');b.className='xbox';b.style.borderColor=col[p.kind];
+   b.style.left=r[0]*z+'px';b.style.top=r[1]*z+'px';b.style.width=(r[2]-r[0])*z+'px';b.style.height=(r[3]-r[1])*z+'px';b.innerHTML='<span style="background:'+col[p.kind]+'">'+p.kind+(p.external?' · external':'')+'</span>';
+   b.title=p.label;let sx,sy,ox,oy;b.onpointerdown=e=>{sx=e.clientX;sy=e.clientY;ox=b.offsetLeft;oy=b.offsetTop;b.setPointerCapture(e.pointerId);b.onpointermove=m=>{b.style.left=ox+m.clientX-sx+'px';b.style.top=oy+m.clientY-sy+'px'}};
+   b.onpointerup=()=>{b.onpointermove=null;const x=b.offsetLeft/z,y=b.offsetTop/z;moved[p.id]=[x,y,x+(r[2]-r[0]),y+(r[3]-r[1])].map(v=>Math.round(v*10)/10);save.disabled=false};
+   b.ondblclick=()=>{removed.add(p.id);b.remove();save.disabled=false};w.appendChild(b)})}}
+document.querySelectorAll('.xpage').forEach(b=>b.onclick=()=>{document.querySelectorAll('.xpage').forEach(x=>x.classList.remove('on'));b.classList.add('on');show(b.dataset.vol,+b.dataset.page)});
+save&&(save.onclick=async()=>{save.disabled=true;const r=await fetch(base+'/adjust',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({moved,removed:[...removed]})});
+ if(r.ok)location.href=base+'?msg=Positions saved — any earlier authorisation on the old positions has lapsed';else alert((await r.json()).detail)});
+const first=document.querySelector('.xpage');first&&first.click();
+})();
+</script>
+{% endblock %}
