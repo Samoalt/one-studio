@@ -219,7 +219,7 @@ async function companyLive() {
   if (!CACHE.me) { CACHE.me = { t: Date.now() }; await loadMe(); }
   const c = COS.find(x => x.name === LIVE.company) || {};
   const ppl = c.id ? await load('people' + c.id, `/api/companies/${c.id}/people`) : [];
-  return `<div class="toolbar"><div class="spacer"><h2 style="margin:0">${esc(LIVE.company)}</h2><small>${c.facts ?? 0} facts · ${c.documents ?? 0} documents · reused across every tender</small></div>${officeLink('/companies/' + c.id, 'Company Master')}${officeLink('/companies/' + c.id + '/execution', 'Stamps & signatures')}</div><div class="card" style="padding:4px 20px">${ppl.map(x => `<div class="item row"><div class="spacer"><strong>${esc(x.name)}</strong><br><small>${esc(x.position || '—')} · ${x.facts} facts${x.missing.length ? ' · ' + x.missing.length + ' to add' : ''}</small>${x.possibly_same?.length ? `<br><small class="muted">Possibly the same person as ${esc(x.possibly_same.join(', '))}</small>` : ''}</div>${x.corporate_only ? chipH('review', 'Corporate officer') : chipH(x.missing.length ? 'missing' : 'pass', x.missing.length ? 'Evidence to add' : 'Complete')}<button onclick="window.open('/companies/${c.id}/people/${x.id}/cv.pdf')">Standard CV</button></div>`).join('') || '<p class="muted">No people recorded yet.</p>'}</div>`;
+  return `<div class="toolbar"><div class="spacer"><h2 style="margin:0">${esc(LIVE.company)}</h2><small>${c.facts ?? 0} facts · ${c.documents ?? 0} documents · reused across every tender</small></div>${officeLink('/companies/' + c.id, 'Company Master')}${officeLink('/companies/' + c.id + '/execution', 'Stamps & signatures')}</div><div class="card" style="padding:4px 20px">${ppl.map(x => `<div class="item row"><div class="spacer"><strong>${esc(x.name)}</strong><br><small>${esc(x.position || '—')} · ${x.facts} facts${x.missing.length ? ' · ' + x.missing.length + ' to add' : ''}</small>${x.possibly_same?.length ? `<br><small class="muted">Possibly the same person as ${esc(x.possibly_same.join(', '))}</small>` : ''}</div>${x.corporate_only ? chipH('review', 'Corporate officer') : chipH(x.missing.length ? 'missing' : 'pass', x.missing.length ? 'Evidence to add' : 'Complete')}<button onclick="Viewer.open({u:'/companies/${c.id}/people/${x.id}/cv.pdf',title:'Standard CV'})">Standard CV</button></div>`).join('') || '<p class="muted">No people recorded yet.</p>'}</div>`;
 }
 const REQ_CHIP = s => ({ satisfied: 'pass', met: 'pass', routed: 'autobonds', missing: 'missing', expired: 'fail', not_met: 'fail', insufficient: 'review' }[s] || 'review');
 async function reqPanel() {
@@ -271,7 +271,7 @@ async function subPanel() {
   const pg = active.subpage && active.subpage.sec === i ? active.subpage.n : cur.page_from, z = active.zoom || .9;
   const vol = `volume-${String(cur.volume).padStart(2, '0')}.pdf`;
   const finds = d.findings.filter(x => (SEC_DOMAIN[cur.kind] || []).includes(x.domain));
-  return `<div class="sub-head"><div class="spacer"><h2>Your working tender</h2><div class="sub-sum">${chipH('pass', cnt('pass') + ' ready')}${chipH('review', cnt('review') + ' to resolve')}${chipH('missing', cnt('missing') + ' missing')}${chipH('fail', cnt('fail') + ' blocking')}<span class="muted" style="font-size:13px;align-self:center">Draft revision ${d.revision} · ${d.volumes.reduce((a, v) => a + v.pages, 0)} pages</span></div></div><button onclick="window.open('/jobs/${d.job_id}/submission/${d.revision}/download/draft-${vol}')">Download draft</button><button class="primary" onclick="goto('Examiner')">Review outstanding items</button></div>
+  return `<div class="sub-head"><div class="spacer"><h2>Your working tender</h2><div class="sub-sum">${chipH('pass', cnt('pass') + ' ready')}${chipH('review', cnt('review') + ' to resolve')}${chipH('missing', cnt('missing') + ' missing')}${chipH('fail', cnt('fail') + ' blocking')}<span class="muted" style="font-size:13px;align-self:center">Draft revision ${d.revision} · ${d.volumes.reduce((a, v) => a + v.pages, 0)} pages</span></div></div><button onclick="Viewer.open({u:'/jobs/${d.job_id}/submission/${d.revision}/download/draft-${vol}',title:'Working draft'})">Download draft</button><button class="primary" onclick="goto('Examiner')">Review outstanding items</button></div>
   <div class="studio2"><div class="s2-rail"><div class="lbl"><span>Sections</span><span class="mono">${secs.length}</span></div>${secs.map((s, j) => `<button class="tn ${i === j ? 'on' : ''}" onclick="active.page=${j};active.subpage=null;fillPanel()"><div class="tn-frame"><img loading="lazy" src="/api/v2/projects/${active.id}/page/volume-${String(s.volume).padStart(2, '0')}.pdf/${s.page_from}.png?w=300" alt=""></div><div class="tn-cap"><span>${j + 1}. ${esc(s.title)}</span><span class="mk ${st[j][0]}"></span></div></button>`).join('')}</div>
   <div class="s2-canvas"><div class="s2-bar"><span class="sec">${esc(cur.title)}</span><span class="pos">p.${pg} · ${cur.page_from}–${cur.page_to}</span><div class="spacer"></div><button class="ib" onclick="active.zoom=Math.max(.5,(active.zoom||.9)-.1);fillPanel()" aria-label="Zoom out">−</button><span class="pos">${Math.round(z * 100)}%</span><button class="ib" onclick="active.zoom=Math.min(1.6,(active.zoom||.9)+.1);fillPanel()" aria-label="Zoom in">＋</button><button class="ib" onclick="subNav(${i},${pg - 1},${cur.page_from},${cur.page_to})" aria-label="Previous page">←</button><button class="ib" onclick="subNav(${i},${pg + 1},${cur.page_from},${cur.page_to})" aria-label="Next page">→</button></div><div class="s2-stage"><img class="realpg" style="width:${Math.round(600 * z)}px" src="/api/v2/projects/${active.id}/page/${vol}/${pg}.png?w=1000" alt="Page ${pg}"></div></div>
   <div class="s2-insp"><div><div class="row" style="justify-content:space-between;align-items:flex-start"><h3>${esc(cur.title)}</h3>${chipH(...st[i])}</div>${cur.full !== cur.title ? `<p class="muted" style="font-size:12px;margin:6px 0 0">${esc(cur.full)}</p>` : ''}<div class="s2-foot">${st.map(s => `<i class="${s[0]}"></i>`).join('')}</div></div><div class="grp"><div class="k">Part of</div><div class="src">▤ ${esc(SEC[cur.kind] || cur.kind)} · volume ${cur.volume}</div></div><div class="grp"><div class="k">Examiner findings</div>${finds.slice(0, 8).map(f => `<div class="fnd"><span class="mk ${SEV(f.severity)}"></span><div><b>${esc(f.severity)}</b><p>${esc(f.message)}</p></div></div>`).join('') || '<p class="muted" style="margin:0">Nothing to resolve in this part.</p>'}</div><div class="acts">${officeLink(`/jobs/${d.job_id}/submission?rid=${d.revision}`, 'Submission Studio')}${d.approved ? officeLink(`/jobs/${d.job_id}/submission/${d.revision}/execution`, 'Prepare for signing') : ''}</div></div></div>`;
@@ -336,4 +336,35 @@ async function boot() {
     if (s.signed_in) { await loadMe(); enterApp(); return; }
   } catch (e) { /* fall through to the landing page */ }
   landing();
+}
+
+/* ---------------------------------------------------------------- build 7: Your Office modules, deep links, viewer */
+companyList = () => office('/companies');
+inbox = () => office('/actions');
+opportunities = () => office('/opportunities');
+readiness = () => office('/companies');
+{
+  const _office = office;
+  office = function (path) {
+    _office(path);
+    const target = typeof path === 'string' ? path : '/office';
+    try { history.replaceState(null, '', '#office=' + encodeURIComponent(target)); } catch (e) { /* ignore */ }
+  };
+  const f = document.getElementById('officeFrame');
+  if (f) f.addEventListener('load', () => {
+    try { const p = f.contentWindow.location.pathname + f.contentWindow.location.search; if (inOffice && p && p !== 'blank') history.replaceState(null, '', '#office=' + encodeURIComponent(p)); } catch (e) { /* cross-origin: ignore */ }
+  });
+  const _studio2 = showStudio;
+  showStudio = function () { try { history.replaceState(null, '', location.pathname); } catch (e) { /* ignore */ } _studio2(); };
+}
+{
+  const _enter = enterApp;
+  enterApp = function () {
+    _enter();
+    const h = decodeURIComponent(location.hash || '');
+    let m;
+    if ((m = h.match(/^#office=(\/[^#]*)$/))) office(m[1]);
+    else if ((m = h.match(/^#project=(\d+)/))) openProject(+m[1]);
+    else if (h.startsWith('#new')) startWizard();
+  };
 }

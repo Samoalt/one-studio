@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}Price library{% endblock %}
+{% block width %}wide{% endblock %}
+{% block crumbs %}Cost intelligence / <b>Price library</b>{% endblock %}
+{% block body %}
+{% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}{% if err %}<div class="notice bad">{{ err }}</div>{% endif %}
+<div class="page-head"><div><div class="eyebrow">Cost intelligence</div><h1>Price library</h1><p>Every individual price Studio knows — its specification, unit, VAT and price basis, supplier, source and date. Your own prices stay private; public market prices and authorised supplier catalogues are shared.</p></div>
+  <div class="acts"><a class="btn" href="?tab=add">{{ ic('plus') }} Add prices</a></div></div>
+<div class="tabbar">{% for k, l in [('all','All prices'),('ours','Our prices'),('public','Public market prices'),('suppliers','Supplier catalogues & quotes'),('add','Add prices & settings')] %}<a href="?tab={{ k }}" class="{{ 'on' if tab == k }}">{{ l }}{% if counts.get(k) is not none %} <span class="count">{{ counts[k] }}</span>{% endif %}</a>{% endfor %}</div>
+{% if tab != 'add' %}
+<form class="toolbar" method="get"><input type="hidden" name="tab" value="{{ tab }}"><div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search items (e.g. cement 50kg, Y12, 32A MCB)"></div>
+  <select name="basis" onchange="this.form.submit()"><option value="">Any price basis</option>{% for k, v in blabels.items() %}<option value="{{ k }}" {{ 'selected' if k == basis }}>{{ v }}</option>{% endfor %}</select></form>
+<div class="sheet-wrap"><table class="sheet"><thead><tr><th style="min-width:300px">Item and specification</th><th>Unit</th><th class="r">Price (KES)</th><th>Basis</th><th>VAT</th><th>Supplier / source</th><th>Region</th><th>Observed</th><th>Access</th><th></th></tr></thead><tbody>
+{% for r in rows %}{% set o = r.o %}<tr>
+  <td>{{ o.description[:160] }}{% if o.spec %}<div class="small muted">{% for k, v in o.spec.items() %}{{ k }} {{ v|join('/') if v is iterable and v is not string else v }} {% endfor %}</div>{% endif %}</td>
+  <td>{{ o.unit }}</td><td class="r m">{{ '{:,.2f}'.format(o.price) }}{% if o.price_as_given and o.price_as_given != o.price %}<div class="small muted">given {{ '{:,.2f}'.format(o.price_as_given) }}</div>{% endif %}</td>
+  <td>{{ chip('review' if o.price_basis == 'supply' else 'neutral', blabels.get(o.price_basis, o.price_basis)) }}</td>
+  <td class="small">{{ {'incl':'Incl.','excl':'Excl. (normalised)'}.get(o.vat_as_given, 'Unknown') }}</td>
+  <td class="small">{{ o.supplier or '—' }}<div class="muted">{{ labels.get(o.source, o.source) }}</div>{% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener" class="small">{{ ic('ext','sm') }} source page (external)</a>{% elif r.ev and r.ev.document_id %}<a href="/documents/{{ r.ev.document_id }}/source" data-view data-title="{{ r.ev.title }}">{{ ic('file','sm') }} {{ r.ev.title[:30] }}</a>{% endif %}</td>
+  <td class="small">{{ o.region or '—' }}</td><td class="small mono">{{ o.observed_on }}</td>
+  <td class="small">{{ 'Private to you' if o.scope == 'private' else ('Verified supplier (shared)' if o.scope == 'supplier' else 'Shared') }}</td>
+  <td>{% for kind, label in r.flags %}{{ chip(kind, label) }} {% endfor %}{% if o.approval == 'qs_approved' %}{{ chip('pass','QS-approved') }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="10" class="muted">No prices{{ ' match' if q or basis }}. They arrive as the Market Agent researches, lists are imported and pricing runs are approved.</td></tr>{% endfor %}</tbody></table>
+<div class="pager">{{ total }} observation{{ '' if total == 1 else 's' }} · page {{ p }} of {{ pages }}{% if p > 1 %}<a class="btn secondary sm" href="?tab={{ tab }}&q={{ q|urlencode }}&basis={{ basis }}&p={{ p-1 }}">Previous</a>{% endif %}{% if p < pages %}<a class="btn secondary sm" href="?tab={{ tab }}&q={{ q|urlencode }}&basis={{ basis }}&p={{ p+1 }}">Next</a>{% endif %}</div></div>
+<p class="small muted">A supply-only price is not an installed rate: the QS workbook converts it with the configured uplift as a costing assumption, and shows that basis on the line. The observed price itself is never overwritten.</p>
+{% else %}
+<div class="cols even">
+<div class="panel"><div class="panel-head"><h2>Add prices</h2></div><div class="panel-body">
+<form method="post" action="/price-library/import" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:10px">
+<label class="small">What is it?<select name="kind"><option value="contractor_rate">Our price list / past rates (private)</option><option value="supplier_quote">A supplier quote we received (private)</option><option value="supplier_catalogue">A supplier's catalogue (private until published with the supplier's authority)</option></select></label>
+<div class="form-grid"><label>Supplier<input type="text" name="supplier" placeholder="e.g. Muthokinju Paints"></label><label>Region (optional)<input type="text" name="region" placeholder="e.g. S. Rift"></label>
+<label>The prices are<select name="basis"><option value="supply">supply only</option><option value="supply_and_fix">supply and fix</option><option value="rate">complete bill rates</option></select></label>
+<label>VAT (if no VAT column)<select name="vat"><option value="incl">included</option><option value="excl">excluded (16% is added)</option></select></label></div>
+<label class="small">File (.xlsx or .csv with Description, Unit, Price)<input type="file" name="file" accept=".xlsx,.csv" required></label>
+<button style="align-self:flex-start">Add to library</button></form>
+<p class="small muted">Importing a private list never publishes it to another organisation.</p></div></div>
+<div><div class="panel"><div class="panel-head"><h2>Supply-only conversion assumption</h2></div><div class="panel-body">
+<form method="post" action="/price-library/settings" class="row"><label class="small">Uplift on supply-only prices (%)<input type="number" step="0.5" min="0" max="100" name="supply_only_uplift_pct" value="{{ '%g'|format(uplift) }}" style="width:120px" {{ 'disabled' if me.role not in ('owner','admin') }}></label>{% if me.role in ('owner','admin') %}<button class="btn secondary">Save</button>{% endif %}</form>
+<div class="notice warn small" style="margin-top:12px">This is a costing assumption, not proof of an installed rate. Installation labour, plant, wastage, accessories and transport can be far more than {{ '%g'|format(uplift) }}% for some items — the QS should check market-priced lines individually.</div></div></div>
+{% if lists %}<div class="panel"><div class="panel-head"><h3>Lists added</h3></div>
+{% for e in lists %}<div class="list-item" style="align-items:flex-start"><div class="grow"><div class="t" style="font-weight:500">{{ e.title }}</div><div class="s">{{ e.supplier or '—' }} · {{ e.excerpt }} · {{ e.captured_by }}</div>
+  {% if e.kind == 'supplier_catalogue_private' and me.role in ('owner','admin') %}<details class="small"><summary>Publish with the supplier's authority</summary><form method="post" action="/price-library/publish" style="display:flex;flex-direction:column;gap:6px;margin-top:6px"><input type="hidden" name="evidence_id" value="{{ e.id }}"><select name="basis">{% for k, v in pub_basis.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select><input type="text" name="note" placeholder="Evidence of authority (web address, letter)" value="{{ preview.note if preview.id == e.id else '' }}" required>
+    {% if preview.id == e.id %}<input type="hidden" name="confirm_prices" value="{{ preview.n }}"><button class="btn sm">Publish these {{ preview.n }} prices</button>{% else %}<button class="btn secondary sm">Preview</button>{% endif %}</form></details>
+  {% elif e.kind == 'supplier_catalogue' and e.id in pubs and me.role in ('owner','admin') %}<details class="small"><summary>Withdraw</summary><form method="post" action="/price-library/withdraw" class="row"><input type="hidden" name="publication_id" value="{{ pubs[e.id].id }}"><input type="text" name="reason" placeholder="reason" required><button class="btn secondary sm">Withdraw</button></form></details>{% endif %}</div>
+  {{ chip('pass' if e.kind == 'supplier_catalogue' else 'neutral', 'Shared' if e.kind == 'supplier_catalogue' else 'Private') }}</div>{% endfor %}</div>{% endif %}
+</div></div>
+{% endif %}
+{% endblock %}

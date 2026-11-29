@@ -1,9 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Pricing · Job #{{job.id}}{% endblock %}
 {% block body %}
-<p class="small"><a href="/jobs/{{job.id}}">← Workspace #{{job.id}}</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a> · <a href="/companies/{{company.id}}">{{company.name}}</a></p>
-<h1>Pricing (QS) · {{company.name}}</h1>
-<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/evidence">Evidence</a><a href="/jobs/{{job.id}}?tab=register">Field coverage register</a><a href="/jobs/{{job.id}}/qs" class="on">Pricing (QS)</a><a href="/jobs/{{job.id}}/technical">Technical proposal</a><a href="/jobs/{{job.id}}/submission">Submission Studio</a><a href="/jobs/{{job.id}}/qs/market">Market prices</a></div>
+
 
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
@@ -73,28 +71,70 @@ rb.addEventListener('change',fill);fill()})();</script>
   {% for r in control_rows if r.level == 'over' %}<div class="err" style="margin-top:8px"><b>Check before approving:</b> the total is {{ r.pct }}% of the {{ r.label|lower }} (page {{ r.page }}). {{ r.note }}.</div>{% endfor %}
 </div>
 
-<div class="card"><div class="row"><h2 style="margin:0">QS review</h2><span style="flex:1"></span>
-  <span class="small">Show: <a href="?status={{review}}&order={{order}}">needs review</a> · <a href="?status=none&order={{order}}">no rate</a> · <a href="?status=closest&order={{order}}">closest</a> · <a href="?status=&order={{order}}">all lines</a>
-  &nbsp;·&nbsp; Order: {% if order == 'stake' %}<b>money at stake</b> · <a href="?status={{status}}&order=bill">bill order</a>{% else %}<a href="?status={{status}}&order=stake">money at stake</a> · <b>bill order</b>{% endif %}</span></div>
-{% if engine_error %}<div class="err">{{engine_error}}</div>{% endif %}
-<form method="post" action="/jobs/{{job.id}}/qs/reprice">
-<table style="margin-top:8px"><tr><th>Item</th><th>Description</th><th>Unit</th><th style="text-align:right">Qty</th><th>Status</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th><th style="text-align:right" title="The line's amount; for a line with no rate, quantity x the nearest rate-book line (~ estimate)">At stake</th><th>Your decision</th></tr>
-{% for it in lines %}<tr>
-  <td class="tag">{{it.id}}</td>
-  <td style="max-width:420px"><div>{{ it.resolved or it.text }}</div><div class="small muted">{{ (it.headings or [])|join(' › ') }}</div>
-    {% if it.why %}<details class="small"><summary class="muted">why</summary>{% for w in it.why %}<div>{{w}}</div>{% endfor %}{% for c in it.components or [] %}<div class="tag">{{c.code}} {{c.description}} · {{c.qty}} {{c.unit}} × {{c.rate}}</div>{% endfor %}</details>{% endif %}</td>
-  <td>{{it.unit}}</td><td style="text-align:right">{{ it.qty if it.qty is not none else '' }}</td>
-  <td><span class="status q-{{groups.get(it.status,'muted')}}">{{it.status.replace('_',' ')}}</span></td>
-  <td style="text-align:right">{{ it.display_rate or ('{:,.2f}'.format(it.rate) if it.rate is not none else '—') }}</td>
-  <td style="text-align:right">{{ '{:,.2f}'.format(it.amount) if it.amount is not none else '—' }}</td>
-  <td style="text-align:right" class="small">{% if it._stake %}{{ '~' if it._stake_est }}{{ '{:,.0f}'.format(it._stake) }}{% else %}—{% endif %}</td>
-  <td style="min-width:220px">{% if it.kind not in ('fixed','percent') %}
-    <input type="text" name="rate_{{it.id}}" placeholder="Rate (KES)" style="margin-bottom:4px">
-    {% if it.alternatives %}<select name="alt_{{it.id}}"><option value="">— or a rate-book line —</option>{% for a in it.alternatives[:3] %}<option value="{{a.code}}">{{a.code}} · {{a.description[:50]}} · {{a.rate}}/{{a.unit}}</option>{% endfor %}</select>{% endif %}
-  {% else %}<span class="small muted">{{ 'printed in the tender' if it.kind=='fixed' else 'percentage policy' }}</span>{% endif %}</td>
-</tr>{% else %}<tr><td colspan="9" class="muted">No lines in this view.</td></tr>{% endfor %}</table>
-{% if lines %}<div class="row" style="margin-top:10px"><button>Save QS decisions and re-price</button><span class="small muted">One save re-prices every line you changed; the run history below keeps every version.</span></div>{% endif %}
+{% from "_ui.html" import ic, chip %}
+<div class="panel" id="workbook"><div class="panel-head"><h2>BoQ workbook</h2><div class="row small">
+  <a class="btn ghost sm" href="/jobs/{{job.id}}/qs/runs/{{latest.id}}/files/boq_pages.pdf" data-view data-title="Original BoQ pages">{{ ic('file','sm') }} Original BoQ</a>
+  <a class="btn ghost sm" href="/jobs/{{job.id}}/qs/runs/{{latest.id}}/files/priced_boq.xlsx" data-view data-title="Priced BoQ workbook — run {{ latest.id }}">{{ ic('table','sm') }} Priced workbook</a>
+  <a class="btn ghost sm" href="/jobs/{{job.id}}/qs/runs/{{latest.id}}/files/priced_boq.xlsx" download>{{ ic('download','sm') }} XLSX</a>
+  <a class="btn ghost sm" href="/jobs/{{job.id}}/qs/market">{{ ic('search','sm') }} Market research</a></div></div>
+{% if engine_error %}<div class="notice bad" style="margin:12px">Studio could not read the priced lines from the QS engine (processing problem): {{engine_error}}</div>{% endif %}
+<div class="toolbar" style="padding:12px 16px 0">
+  <div class="seg">{% for k, l in [('','All lines'),(review,'Needs review'),('none','No rate'),('closest','Closest match'),('market','Market'),('fixed,policy','Fixed & policy')] %}<a href="?status={{ k }}&order=bill#workbook" class="{{ 'on' if status == k }}">{{ l }}</a>{% endfor %}</div>
+  <select id="billf" style="width:auto;min-height:34px"><option value="">All bills</option>{% for g in latest.summary.groups or [] %}<option>{{ g['name'] }}</option>{% endfor %}</select>
+  <div class="search" style="max-width:260px">{{ ic('search','sm') }}<input type="text" id="qf" placeholder="Search description or item"></div>
+  <span class="small muted">Order: {% if order == 'stake' %}<b>money at stake</b> · <a href="?status={{status}}&order=bill#workbook">bill order</a>{% else %}<b>bill order</b> · <a href="?status={{status}}&order=stake#workbook">money at stake</a>{% endif %}</span>
+</div>
+<form method="post" action="/jobs/{{job.id}}/qs/reprice" id="wbform">
+<div class="sheet-wrap" style="margin:12px 16px;max-height:70vh">
+<table class="sheet" id="wb"><thead><tr><th class="gut"><input type="checkbox" id="allck" title="Select all"></th><th>Item</th><th style="min-width:320px">Description</th><th>Unit</th><th class="r">Qty</th><th class="r">Book rate</th><th class="r">Market / basis</th><th class="r" style="min-width:120px">Bid rate</th><th class="r">Amount</th><th>Status</th></tr></thead><tbody>
+{% set ns = namespace(bill=None) %}
+{% for it in lines %}
+{% if order != 'stake' and it.group != ns.bill %}{% set ns.bill = it.group %}<tr class="bill" data-bill="{{ it.group }}"><td class="gut"></td><td colspan="7">{{ it.group }}</td><td class="r m" data-billtotal="{{ it.group }}"></td><td></td></tr>{% endif %}
+<tr data-id="{{ it.id }}" data-bill="{{ it.group }}" data-qty="{{ it.qty or 0 }}" data-amount="{{ it.amount or 0 }}" data-text="{{ ((it.resolved or it.text) ~ ' ' ~ it.id)|lower }}" class="{{ 'np' if it.kind in ('fixed','percent') and not it.amount }}">
+  <td class="gut">{% if it.kind not in ('fixed','percent') %}<input type="checkbox" name="item_ids" value="{{ it.id }}" class="ck">{% endif %}</td>
+  <td class="m small">{{ it.ref or '' }}<div class="tag">{{ it.id }}</div></td>
+  <td><div>{{ (it.resolved or it.text)[:220] }}</div><div class="small muted">{{ (it.headings or [])[1:]|join(' › ') }} · page {{ it.page }}</div></td>
+  <td>{{ it.unit or '' }}</td><td class="r m">{{ '{:,.2f}'.format(it.qty) if it.qty is not none else '' }}</td>
+  <td class="r m">{% if it.match %}<button type="button" class="cellbtn" onclick='showBook({{ {"code": it.match.code, "description": it.match.description, "unit": it.match.unit, "rate": it.match.rate, "source": it.match.source, "converted": it.match.converted, "alternatives": it.alternatives[:3], "rb": latest.rate_book_id}|tojson }})'>{{ '{:,.2f}'.format(it.match.rate) if it.match.rate is not none else '—' }}</button>{% elif it.alternatives %}<button type="button" class="cellbtn" style="color:var(--review-fg)" onclick='showBook({{ {"code": it.alternatives[0].code, "description": it.alternatives[0].description, "unit": it.alternatives[0].unit, "rate": it.alternatives[0].rate, "alternatives": it.alternatives[:3], "rb": latest.rate_book_id, "closest": true}|tojson }})'>~{{ '{:,.2f}'.format(it.alternatives[0].rate) }}</button>{% else %}<span class="muted">—</span>{% endif %}</td>
+  <td class="r small">{% if it.status == 'market' %}<button type="button" class="cellbtn" onclick='showBasis({{ {"why": it.why or it.basis} |tojson }})'>market</button>{% elif it.kind == 'fixed' %}<span class="muted">printed</span>{% elif it.kind == 'percent' %}<span class="muted">policy %</span>{% elif it.status in ('built_up','scaled','derived','converted') %}<button type="button" class="cellbtn" onclick='showBasis({{ {"why": it.why or it.basis, "components": it.components}|tojson }})'>{{ it.status.replace('_',' ') }}</button>{% else %}<span class="muted">—</span>{% endif %}</td>
+  <td class="r {{ 'in' if it.kind not in ('fixed','percent') }}">{% if it.kind not in ('fixed','percent') %}<input name="rate_{{ it.id }}" inputmode="decimal" placeholder="{{ '{:,.2f}'.format(it.rate) if it.rate is not none else 'Rate needed' }}" data-orig="{{ it.rate if it.rate is not none else '' }}" class="rate">{% else %}<span class="m">{{ it.display_rate or ('{:,.2f}'.format(it.rate) if it.rate is not none else '') }}</span>{% endif %}</td>
+  <td class="r m amt">{{ '{:,.2f}'.format(it.amount) if it.amount is not none else '' }}{% if it.amount is none and it.kind not in ('fixed','percent') %}<span style="color:var(--fail-fg)">unpriced</span>{% endif %}</td>
+  <td><span class="status q-{{groups.get(it.status,'muted')}}">{{ it.status.replace('_',' ') }}</span></td>
+</tr>{% else %}<tr><td colspan="10" class="muted">No lines in this view.</td></tr>{% endfor %}
+<tr class="sub"><td class="gut"></td><td colspan="7">Total of the lines shown{% if status %} (filtered){% endif %}</td><td class="r m" id="wbtotal"></td><td></td></tr>
+</tbody></table></div>
+<div class="toolbar" style="padding:0 16px 16px">
+  <button>{{ ic('refresh','sm') }} Save rates and re-price</button>
+  <span class="small muted"><b id="nchanged">0</b> changed · amounts recalculate as you type; saving re-prices through the QS engine (deterministic) and keeps every earlier run.</span>
+  <span class="grow"></span>
+  <input type="text" id="bulkrate" placeholder="Rate for selected" style="width:150px;min-height:34px"><button type="button" class="btn secondary sm" onclick="bulk()">Apply to selected</button>
+  <button type="submit" formaction="/jobs/{{job.id}}/qs/market/research" class="btn sage sm" title="Research market prices for the selected lines only">{{ ic('search','sm') }} Market Agent: research selected</button>
+</div>
 </form></div>
+<dialog id="dlg" class="card" style="width:min(560px,92vw);padding:22px;border-radius:16px"><div id="dlgb"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn secondary sm" onclick="this.closest('dialog').close()">Close</button></div></dialog>
+<script>
+(function(){
+const fmt=n=>n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const num=v=>{const x=parseFloat(String(v).replace(/,/g,''));return isNaN(x)?null:x};
+const rows=[...document.querySelectorAll('#wb tbody tr[data-id]')];
+function recalc(){let tot=0,changed=0;const bills={};
+ rows.forEach(r=>{if(r.style.display==='none')return;const inp=r.querySelector('input.rate');let amt=num(r.dataset.amount)||0;
+  if(inp&&inp.value.trim()!==''){const v=num(inp.value);if(v!==null){amt=v*(num(r.dataset.qty)||0);changed++;r.classList.add('changed');r.querySelector('.amt').textContent=fmt(amt);}}else if(inp){r.classList.remove('changed');}
+  tot+=amt;bills[r.dataset.bill]=(bills[r.dataset.bill]||0)+amt;});
+ document.querySelectorAll('[data-billtotal]').forEach(c=>c.textContent=fmt(bills[c.dataset.billtotal]||0));
+ document.getElementById('wbtotal').textContent=fmt(tot);document.getElementById('nchanged').textContent=changed;}
+document.getElementById('wb').addEventListener('input',e=>{if(e.target.classList.contains('rate'))recalc();});
+function filt(){const q=document.getElementById('qf').value.toLowerCase(),b=document.getElementById('billf').value;
+ rows.forEach(r=>{r.style.display=((!q||r.dataset.text.includes(q))&&(!b||r.dataset.bill===b))?'':'none';});
+ document.querySelectorAll('#wb tr.bill').forEach(r=>r.style.display=(!b||r.dataset.bill===b)?'':'none');recalc();}
+document.getElementById('qf').addEventListener('input',filt);document.getElementById('billf').addEventListener('change',filt);
+document.getElementById('allck').addEventListener('change',e=>rows.forEach(r=>{const c=r.querySelector('.ck');if(c&&r.style.display!=='none')c.checked=e.target.checked;}));
+window.bulk=function(){const v=document.getElementById('bulkrate').value;if(num(v)===null)return alert('Type a rate first');rows.forEach(r=>{const c=r.querySelector('.ck');if(c&&c.checked){r.querySelector('input.rate').value=v;}});recalc();};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+window.showBook=function(m){document.getElementById('dlgb').innerHTML='<div class="eyebrow">'+(m.closest?'Closest rate-book entry (needs QS judgement)':'Rate-book entry used')+'</div><h3 style="margin:6px 0">'+esc(m.code)+' · '+esc(m.description)+'</h3><div class="kvs" style="grid-template-columns:1fr 1fr"><div><span>Rate</span><b class="mono">'+fmt(m.rate||0)+' / '+esc(m.unit)+'</b></div><div><span>Source</span><b>'+esc(m.source||'rate book')+'</b></div></div>'+(m.converted?'<p class="small">Converted: '+esc(JSON.stringify(m.converted))+'</p>':'')+(m.alternatives&&m.alternatives.length?'<h4 style="margin:14px 0 6px">Other candidates</h4>'+m.alternatives.map(a=>'<div class="small">'+esc(a.code)+' · '+esc(a.description)+' · <b class="mono">'+fmt(a.rate)+'</b>/'+esc(a.unit)+' · match '+Math.round(a.score||0)+'%</div>').join(''):'')+'<p style="margin-top:14px"><a class="btn secondary sm" href="/rate-books/'+m.rb+'?q='+encodeURIComponent(m.code)+'">Open in the rate book</a></p>';document.getElementById('dlg').showModal();};
+window.showBasis=function(m){document.getElementById('dlgb').innerHTML='<div class="eyebrow">How this rate was set</div>'+(m.why||[]).map(w=>'<p class="small" style="margin:6px 0">'+esc(w)+'</p>').join('')+((m.components||[]).length?'<h4 style="margin:12px 0 6px">Rate composition</h4>'+m.components.map(c=>'<div class="small mono">'+esc(c.code)+' '+esc(c.description)+' · '+c.qty+' '+esc(c.unit)+' × '+fmt(c.rate||0)+'</div>').join(''):'');document.getElementById('dlg').showModal();};
+recalc();})();
+</script>
 {% endif %}
 
 {% if runs %}<div class="card"><h2 style="margin-top:0">Run history</h2><table><tr><th>Run</th><th>When</th><th>By</th><th>Action</th><th>Status</th><th style="text-align:right">Total</th><th></th></tr>

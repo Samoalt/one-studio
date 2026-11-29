@@ -1,8 +1,6 @@
 {% extends "base.html" %}{% block title %}Evidence · Job #{{job.id}}{% endblock %}
 {% block body %}
-<p class="small"><a href="/jobs/{{job.id}}">← Workspace #{{job.id}}</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a> · <a href="/companies/{{company.id}}">{{company.name}} Company Master</a> · <a href="/companies/{{company.id}}/vault">evidence library</a></p>
-<h1>Evidence · {{company.name}}</h1>
-<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/evidence" class="on">Evidence</a><a href="/jobs/{{job.id}}/qs">Pricing (QS)</a><a href="/jobs/{{job.id}}/technical">Technical proposal</a><a href="/jobs/{{job.id}}/submission">Submission Studio</a><a href="/jobs/{{job.id}}/qs/market">Market prices</a></div>
+
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
 {% set L = a.levels %}
@@ -57,5 +55,5 @@
 <td>{{ q.status.replace('_',' ') }}{% for ev in events.get(q.id, [])[-2:] %}<div class="muted">{{ ev.status }} · {{ ev.actor or '' }}{% if ev.note %}: {{ ev.note[:80] }}{% endif %}</div>{% endfor %}</td>
 <td><form method="post" action="/jobs/{{job.id}}/evidence/requests/{{q.id}}" class="row" style="gap:4px"><select name="status"><option value="requested">requested</option><option value="received">received</option><option value="open">open</option></select><input type="text" name="note" placeholder="note" style="width:110px"><button class="link">save</button></form></td></tr>{% endfor %}
 {% else %}<tr><td colspan="4" class="muted">Nothing to obtain.</td></tr>{% endfor %}</table>
-<p class="small"><a href="/api/jobs/{{job.id}}/evidence-manifest" target="_blank">Attachment manifest (for Submission Studio) →</a></p></div>
+<p class="small"><a href="/api/jobs/{{job.id}}/evidence-manifest" data-noview>Attachment manifest (for Submission Studio) →</a></p></div>
 {% endblock %}

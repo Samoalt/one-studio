@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}Forms · {{ ws.b.title }}{% endblock %}
+{% block width %}wide{% endblock %}
+{% block crumbs %}<a href="/tenders">My tenders</a> / {{ ws.b.title }} / <b>Forms</b>{% endblock %}
+{% macro status_text(a, fld) -%}
+{%- if not a -%}<span class="val empty">Not prepared yet</span>
+{%- elif a.status == 'reserved_for_signature' -%}<span class="val sig">Signature will be added during execution</span>
+{%- elif a.status == 'not_applicable' -%}<span class="val na">Not applicable{% if fld.na_reason %} — {{ fld.na_reason[:80] }}{% endif %}</span>
+{%- elif a.value in (None, '', []) -%}<span class="val empty">{{ {'missing_evidence':'We still need this information','awaiting_decision':'Your decision is needed','conflicting_evidence':'Sources disagree — choose the right value'}.get(a.status, 'We still need this information') }}</span>
+{%- elif a.value is mapping or (a.value is iterable and a.value is not string) -%}<span class="val">{% for row in a.value[:8] %}{{ row.values()|join(' · ') if row is mapping else row }}<br>{% endfor %}</span>
+{%- else -%}<span class="val">{{ a.value }}</span>{%- endif -%}
+{%- endmacro %}
+{% block body %}
+{% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}{% if err %}<div class="notice bad">{{ err }}</div>{% endif %}
+<div class="toolbar"><div class="grow"><h2 style="font-family:var(--font-display);font-size:22px;margin:0">Tender forms</h2><span class="small muted">{{ cov.prepared }} of {{ cov.base }} fields prepared · {{ cov.signature }} reserved for signing · {{ cov.na }} not applicable</span></div>
+  <a class="btn secondary sm" href="/jobs/{{ job.id }}/forms.docx" data-view data-title="Prepared forms pack" data-versions='[{"label":"Clean copy","u":"/jobs/{{ job.id }}/forms.docx"},{"label":"Review copy (highlights)","u":"/jobs/{{ job.id }}/forms-review.docx"}]'>{{ ic('eye','sm') }} Preview forms pack</a>
+  <a class="btn secondary sm" href="/jobs/{{ job.id }}/forms.docx" download>{{ ic('download','sm') }} Download forms</a></div>
+<div class="trio" style="grid-template-columns:290px minmax(0,1fr) 300px">
+<div class="rail panel">
+  {% for r in rows if r.outcome in ('Prepared','Repeat instance') %}<a class="list-item {{ 'on' if sel and sel.form.id == r.form.id }}" href="?f={{ r.form.id }}&view={{ view }}"><div class="grow"><div class="t" style="font-size:13.5px">{{ r.form.code }}{% if r.label %} · {{ r.label[:40] }}{% endif %}</div><div class="s">{{ r.form.title[:46] }}</div></div>{{ chip(r.state[0], r.state[1]) }}</a>
+  {% else %}<div class="empty">No forms prepared yet.</div>{% endfor %}
+  <details class="list-item" style="display:block"><summary class="small">Other forms found ({{ rows|rejectattr('outcome','in',['Prepared','Repeat instance'])|list|length }})</summary>
+  {% for r in rows if r.outcome not in ('Prepared','Repeat instance') %}<a class="small" style="display:block;margin:6px 0" href="?f={{ r.form.id }}&view=original">{{ r.form.code }} · {{ r.outcome }}</a>{% endfor %}</details>
+</div>
+<div>
+{% if sel %}
+  <div class="tabbar" style="margin-bottom:12px"><a href="?f={{ sel.form.id }}&view=populated" class="{{ 'on' if view == 'populated' }}">Populated form</a><a href="?f={{ sel.form.id }}&view=original" class="{{ 'on' if view == 'original' }}">Original form</a><a href="?f={{ sel.form.id }}&view=compare" class="{{ 'on' if view == 'compare' }}">Side by side</a><a href="?f={{ sel.form.id }}&view=sources" class="{{ 'on' if view == 'sources' }}">Answer sources</a>
+    <span class="right"><a class="btn ghost sm" href="/jobs/{{ job.id }}/forms/{{ sel.form.id }}.docx" data-view data-title="{{ sel.form.code }} — prepared" {% if doc %}data-compare="/documents/{{ doc.id }}/source" data-compare-label="Original tender pages" data-compare-page="{{ sel.form.page_start }}"{% endif %}>{{ ic('eye','sm') }} Preview PDF</a><a class="btn ghost sm" href="/jobs/{{ job.id }}/forms/{{ sel.form.id }}.docx" download>{{ ic('download','sm') }}</a></span></div>
+  {% if view in ('original','compare') and doc %}
+    <div style="display:grid;grid-template-columns:{{ '1fr 1fr' if view == 'compare' else '1fr' }};gap:12px">
+      {% if view == 'compare' %}<div data-viewer-inline="/jobs/{{ job.id }}/forms/{{ sel.form.id }}.docx" data-title="Prepared {{ sel.form.code }}" style="--dv-h:78vh"></div>{% endif %}
+      <div data-viewer-inline="/documents/{{ doc.id }}/source" data-page="{{ sel.form.page_start }}" data-title="Original — {{ sel.form.code }}, pages {{ sel.form.page_start }}–{{ sel.form.page_end }}" style="--dv-h:78vh"></div></div>
+  {% elif view == 'sources' %}
+    <div class="panel"><table class="facts"><thead><tr><th>Field</th><th>Answer</th><th>Where it came from</th></tr></thead><tbody>
+    {% for x in fields %}<tr><td class="k">{{ x.f.label[:90] }}</td><td>{{ status_text(x.a, x.f) }}</td><td class="small">{% for src in x.sources %}<div>{% if src.doc %}<a href="/documents/{{ src.doc }}/source" data-view data-page="{{ src.page or 1 }}" data-hl="{{ src.hl }}" data-title="{{ src.label }}" {% if src.fact %}data-context="/view/context/fact/{{ src.fact }}"{% endif %}>{{ ic('file','sm') }} {{ src.label }}{% if src.page %} · p{{ src.page }}{% endif %}</a>{% else %}{{ src.label }}{% endif %}</div>{% else %}<span class="muted">{{ x.a.reason[:100] if x.a and x.a.reason else '—' }}</span>{% endfor %}</td></tr>{% endfor %}</tbody></table></div>
+  {% else %}
+  <div class="form-paper">
+    <div class="code">{{ sel.form.code }}{% if sel.label %} · {{ sel.label }}{% endif %}</div><h3>{{ sel.form.title }}</h3>
+    {% set fmap = {} %}{% for x in fields %}{% set _ = fmap.update({x.f.field_key: x}) %}{% endfor %}
+    {% set ns = namespace(shown=[]) %}
+    {% for blk in sel.form.blocks or [] %}
+      {% if blk.type == 'text' %}{% if not loop.first or blk.text != sel.form.title %}<p style="margin:10px 0">{{ blk.text }}</p>{% endif %}
+      {% elif blk.type in ('field','table') and fmap.get(blk.field_key) %}{% set x = fmap[blk.field_key] %}{% set ns.shown = ns.shown + [blk.field_key] %}
+        {% include "office/_form_field.html" %}
+      {% endif %}
+    {% endfor %}
+    {% for x in fields if x.f.field_key not in ns.shown %}{% include "office/_form_field.html" %}{% endfor %}
+  </div>
+  <p class="small muted" style="text-align:center;margin-top:10px">The tender's wording and the form's structure are reproduced as written. Click a highlighted field to complete it.</p>
+  {% endif %}
+{% else %}<div class="panel"><div class="empty"><b>No forms yet</b>Studio prepares the forms once the tender has been read and the preparation started.</div></div>{% endif %}
+</div>
+<div class="rail">
+  {% if sel %}<div class="panel"><div class="panel-head"><h3>This form</h3></div><div class="panel-body small">
+    {% set c = sel.counts %}<div class="kvs" style="grid-template-columns:1fr 1fr;gap:10px"><div><span>Prepared</span><b>{{ c.get('populated',0) + c.get('approved',0) }}</b></div><div><span>Needs you</span><b>{{ sel.todo }}</b></div><div><span>For signing</span><b>{{ c.get('reserved_for_signature',0) }}</b></div><div><span>Not applicable</span><b>{{ c.get('not_applicable',0) }}</b></div></div>
+    <p class="muted">Original: pages {{ sel.form.page_start }}–{{ sel.form.page_end }}{% if sel.form.applicability != 'always' %} · applies {{ sel.form.applicability.replace('_',' ') }}{% endif %}</p>
+    {% set approvable = fields|selectattr('a')|selectattr('a.status','in',['populated','proposed'])|list %}
+    {% if approvable and me.role != 'viewer' %}<form method="post" action="/jobs/{{ job.id }}/forms/approve"><input type="hidden" name="f" value="{{ sel.form.id }}">{% for x in approvable %}<input type="hidden" name="aid" value="{{ x.a.id }}">{% endfor %}<button class="btn sage sm">{{ ic('check','sm') }} Approve {{ approvable|length }} prepared answer{{ '' if approvable|length == 1 else 's' }}</button></form>{% endif %}
+  </div></div>{% endif %}
+  <div class="panel"><div class="panel-head"><h3>Form reconciliation</h3></div><div class="panel-body small">
+    <p style="margin-top:0">{{ cov.discovered }} forms found in the tender, {{ cov.instances }} repeated instance{{ '' if cov.instances == 1 else 's' }} (one per person or item).</p>
+    {% for k, v in cov.outcomes.items() %}<div class="row" style="justify-content:space-between"><span>{{ k }}</span><b class="mono">{{ v }}</b></div>{% endfor %}
+    <p class="muted">Fields reserved for signing and not-applicable fields are not counted as missing.</p></div></div>
+</div></div>
+<script>
+function editField(id){document.querySelectorAll('.fp-edit').forEach(e=>e.hidden=true);const e=document.getElementById('edit-'+id);if(e){e.hidden=false;const i=e.querySelector('textarea,input:not([type=hidden]),select');if(i)i.focus();}}
+</script>
+{% endblock %}

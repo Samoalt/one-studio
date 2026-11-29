@@ -1,39 +1,58 @@
 <!doctype html>
+{% from "_ui.html" import ic %}
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{% block title %}Workspace{% endblock %} · AutoBonds Studio</title>
+<title>{% block title %}Your office{% endblock %} · AutoBonds Studio</title>
+<link rel="icon" href="/static/studio/logo.png">
 <link rel="stylesheet" href="/static/design/tokens.css">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css">
-<link rel="stylesheet" href="/static/office.css">
+<link rel="stylesheet" href="/static/style.css?v={{ version }}">
+<link rel="stylesheet" href="/static/office.css?v={{ version }}">
+<link rel="stylesheet" href="/static/office/ui.css?v={{ version }}">
+<link rel="stylesheet" href="/static/viewer/viewer.css?v={{ version }}">
 {% if refresh %}<meta http-equiv="refresh" content="4">{% endif %}
-<script src="/static/app.js"></script>
+<script>if(window.top!==window.self)document.documentElement.classList.add('embedded');</script>
+<script src="/static/app.js?v={{ version }}"></script>
+<script src="/static/viewer/viewer.js?v={{ version }}" defer></script>
 </head><body>
 {% if me and me.email %}
-<script>if(window.top!==window.self)document.documentElement.classList.add('embedded');</script>
-<div class="shell">
-<aside class="side">
-  <a href="/" target="_top" class="lockup-mini"><img src="/static/studio/logo.png" alt="AutoBonds"><span>Studio</span></a>
-  <div class="side-lab">Your office</div>
-  <div class="org">{{ me.org }}</div>
-  {% set p = request.url.path %}
-  <nav>
-    <a href="/office" class="{{ 'on' if p == '/office' }}">Overview</a>
-    <a href="/tenders" class="{{ 'on' if p.startswith('/tenders') or p.startswith('/jobs') }}">Tenders &amp; workspaces</a>
-    <a href="/companies" class="{{ 'on' if p.startswith('/companies') }}">Companies</a>
-    <div class="side-lab sub">Cost intelligence</div>
-    <a href="/rate-books" class="{{ 'on' if p.startswith('/rate-books') }}">Rate books</a>
-    <a href="/price-library" class="{{ 'on' if p.startswith('/price-library') }}">Price library</a>
-    <a href="/price-index" class="{{ 'on' if p.startswith('/price-index') }}">Price index</a>
-    <div class="side-lab sub">Settings</div>
-    <a href="/organisation" class="{{ 'on' if p.startswith('/organisation') }}">Organisation &amp; team</a>
+{% set cur_path = request.url.path %}
+{% set N = nav or {} %}
+{% macro item(href, icon, label, on, count=None, hot=False) -%}
+<a href="{{ href }}"{% if on %} aria-current="page"{% endif %}>{{ ic(icon) }}<span>{{ label }}</span>{% if count %}<span class="count{{ ' hot' if hot }}">{{ count }}</span>{% endif %}</a>
+{%- endmacro %}
+<div class="o-shell">
+<aside class="o-side" aria-label="Your office">
+  <a href="/" target="_top" class="o-lockup"><img src="/static/studio/logo.png" alt="AutoBonds"><span>Studio</span></a>
+  <div class="o-lab" style="margin-top:0">Your office</div>
+  <div class="o-org"><span class="mark">{{ (me.org or 'O')[:1]|upper }}</span><div><b>{{ me.org }}</b><small>Organisation workspace</small></div></div>
+  <nav class="o-nav">
+    {{ item('/office', 'dash', 'Overview', cur_path == '/office') }}
+    {{ item('/opportunities', 'radar', 'Opportunities', cur_path.startswith('/opportunities')) }}
+    {{ item('/tenders', 'table', 'My tenders', cur_path.startswith('/tenders') or cur_path.startswith('/jobs'), N.tenders) }}
+    {{ item('/companies', 'building', 'My companies', cur_path.startswith('/companies'), N.companies) }}
+    {{ item('/actions', 'inbox', 'Action centre', cur_path.startswith('/actions'), N.actions, True) }}
+    <div class="o-lab">Cost intelligence</div>
+    {{ item('/rate-books', 'book', 'Rate books', cur_path.startswith('/rate-books')) }}
+    {{ item('/price-library', 'tag', 'Price library', cur_path.startswith('/price-library')) }}
+    {{ item('/price-index', 'chart', 'Price index', cur_path.startswith('/price-index')) }}
+    <div class="o-lab">Settings</div>
+    {{ item('/templates', 'template', 'Document templates', cur_path.startswith('/templates')) }}
+    {{ item('/organisation', 'users', 'Organisation & team', cur_path.startswith('/organisation')) }}
   </nav>
-  <div class="me"><div>{{ me.name }}</div><div class="small muted">{{ me.email }} · {{ me.role }}</div>
-    <div class="small muted">Build {{ version }}{% if provider == 'mock' %} · mock model{% endif %}</div>
-    <a href="/" target="_top" class="small">← Back to Studio</a> · <a href="/logout" target="_top" class="small">Sign out</a></div>
+  <div class="o-foot">
+    <a class="o-back" href="/" target="_top">{{ ic('back') }} Back to Studio</a>
+    <div class="o-me"><span class="avatar">{{ (me.name or me.email)[:1]|upper }}</span><div style="min-width:0"><b>{{ me.name }}</b><small>{{ me.email }} · {{ me.role }}</small>
+      <small>Build {{ version }}{% if provider == 'mock' %} · mock model{% endif %} · <a href="/logout" target="_top">Sign out</a></small></div></div>
+  </div>
 </aside>
-<div class="content">
-<main>{% block body %}{% endblock %}</main>
+<div class="o-main">
+  <header class="o-top"><div class="o-crumbs">{% block crumbs %}Your office{% endblock %}</div>
+    <div class="o-switch" role="group" aria-label="Workspace"><a href="/" target="_top">✦ Studio</a><a href="/office" class="on">Your office</a></div></header>
+  <div class="o-content {% block width %}{% endblock %}">
+  {% if ws %}{% include "office/_ws_head.html" %}{% endif %}
+  <main>{% block body %}{% endblock %}</main>
+  </div>
 </div></div>
 {% else %}
 <main class="bare">{% block bare %}{% endblock %}</main>

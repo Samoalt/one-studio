@@ -179,8 +179,8 @@ def test_price_library_end_to_end(qs_engine):
     # 7. the index: shared prices for everyone, our own marked and only for us
     mine = client.get("/price-index").text
     theirs = b.get("/price-index").text
-    marker = '<span class="pill">yours</span></td>'.replace("</td>", "")  # the row badge (the intro text has one too)
-    assert mine.count(marker) > 1 and theirs.count(marker) == 1
+    marker = " · yours</div>"  # build 7: private groups are marked in the index list, for their owner only
+    assert mine.count(marker) >= 1 and theirs.count(marker) == 0
     assert "Shop One" in theirs or "Shop Two" in theirs
 
 

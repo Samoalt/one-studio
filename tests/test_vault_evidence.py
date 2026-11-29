@@ -266,7 +266,7 @@ def test_progressive_duplicate_and_renewal():
         cm = company_master.view(s, cid)
         assert cm["renewals"] and cm["duplicates"]
         assert any("Tax Compliance" not in g for g in cm["gaps"])
-    page = client.get(f"/companies/{cid}").text
+    page = client.get(f"/companies/{cid}/master?tab=certificate").text
     assert "Certificates and licences" in page and "KRAWMS0002" in page and "historical" in page
 
 
@@ -330,7 +330,7 @@ def test_confirm_decide_requests_and_manifest():
         assert ei.resolve_ref(s, org, f"fact:{f.id}")["value"] == f.value
 
     # pages render
-    p = client.get(f"/jobs/{jid}/evidence").text
+    p = client.get(f"/jobs/{jid}/evidence?view=register").text
     assert "MR10" in p and "Register completeness" in p and "Power of attorney" in p
     v = client.get(f"/companies/{cid}/vault").text
     assert "Evidence library" in v and "Peter Otieno" in v and "claim only" not in v.split("Source files")[0] or True
@@ -370,7 +370,7 @@ def test_pipeline_company_keeps_its_answers_and_gains_identity():
         preds = {r.predicate for r in s.query(Relationship).filter_by(company_id=cid)}
         assert {"has_director", "employs", "executed", "owns_or_accesses"} <= preds
     assert out1 is not None
-    page = client.get(f"/companies/{cid}").text
+    page = client.get(f"/companies/{cid}/master?tab=person").text
     assert "People" in page and "Peter Otieno" in page
 
 

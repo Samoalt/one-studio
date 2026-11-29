@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% from "office/_bits.html" import bid_chip, deadline %}
+{% block title %}My tenders{% endblock %}
+{% block crumbs %}Your office / <b>My tenders</b>{% endblock %}
+{% block body %}
+<div class="page-head"><div><div class="eyebrow">Portfolio</div><h1>My tenders</h1><p>Each bid is one company's response to one tender. Recompiling creates a new revision of the same bid, not a new tender.</p></div>
+  <div class="acts"><a class="btn" href="/#new" target="_top">{{ ic('plus') }} New tender</a></div></div>
+<div class="tabbar">
+  {% for key, label in [('all','All tenders'),('shortlisted','Shortlisted'),('preparing','Preparing'),('submitted','Submitted'),('closed','Closed')] %}
+  <a href="/tenders?f={{ key }}" class="{{ 'on' if f == key }}">{{ label }} <span class="count">{{ counts.get(key, 0) }}</span></a>{% endfor %}
+</div>
+<form class="toolbar" method="get" action="/tenders"><input type="hidden" name="f" value="{{ f }}">
+  <div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search tender, reference or company"></div>
+  <select name="company" onchange="this.form.submit()"><option value="0">All companies</option>{% for c in companies %}<option value="{{ c.id }}" {{ 'selected' if c.id == company }}>{{ c.name }}</option>{% endfor %}</select>
+  <select name="stage" onchange="this.form.submit()"><option value="">Any stage</option>{% for st in stages %}<option {{ 'selected' if st == stage }}>{{ st }}</option>{% endfor %}</select>
+  <select name="due" onchange="this.form.submit()"><option value="">Any deadline</option><option value="30" {{ 'selected' if due == '30' }}>Closing in 30 days</option><option value="past" {{ 'selected' if due == 'past' }}>Closing date passed</option></select>
+  <select name="assignee" onchange="this.form.submit()"><option value="">Anyone</option>{% for m in members %}<option {{ 'selected' if m == assignee }}>{{ m }}</option>{% endfor %}</select>
+  {% if q or company or stage or due or assignee %}<a class="btn ghost sm" href="/tenders?f={{ f }}">Clear</a>{% endif %}
+</form>
+
+{% if short %}
+<div class="panel"><div class="panel-head"><h2>Shortlisted opportunities</h2><span class="sub">Not prepared yet</span></div>
+  {% for o in short %}<a class="bid" href="/opportunities/{{ o.tender.id }}"><div><div class="t">{{ o.tender.title }}</div><div class="s">{{ o.tender.reference or 'Reference not recorded' }}</div>
+    <div class="meta">{{ chip('neutral','Shortlisted') }}{% if o.closing %}<span class="chip chip-neutral">Closes {{ o.closing_text }}</span>{% endif %}</div></div><span class="btn secondary sm">Assess {{ ic('arrow','sm') }}</span></a>{% endfor %}
+</div>{% endif %}
+
+{% if f != 'shortlisted' %}
+<div class="panel">
+  {% for b in rows %}
+  <div class="bid">
+    <a href="{{ b.next[1] }}" style="color:inherit;text-decoration:none"><div class="t">{{ b.title }}{% if b.lot %} · {{ b.lot }}{% endif %}</div>
+      <div class="s">{{ b.company.name }}{% if b.reference %} · <span class="mono">{{ b.reference }}</span>{% endif %}{% if b.entity %} · {{ b.entity }}{% endif %}</div>
+      <div class="meta">{{ bid_chip(b) }} {{ deadline(b) }} <span class="chip chip-neutral">{{ b.stage_name }}</span>
+        {% if b.revisions %}<span class="chip chip-neutral">Revision {{ b.revisions }}</span>{% endif %}
+        {% if b.assignee %}<span class="chip chip-neutral">{{ ic('user','sm') }} {{ b.assignee }}</span>{% endif %}
+        {% if b.historical %}<span class="chip chip-neutral">Historical</span>{% endif %}</div></a>
+    <div class="row" style="justify-content:flex-end">
+      <details class="small"><summary class="btn ghost sm">Manage</summary>
+        <form method="post" action="/jobs/{{ b.id }}/office" class="card" style="position:absolute;right:40px;z-index:5;width:340px;margin-top:6px;display:flex;flex-direction:column;gap:8px">
+          <input type="hidden" name="next" value="/tenders?f={{ f }}">
+          <label class="small">Assigned to<select name="assignee"><option value="">Nobody</option>{% for m in members %}<option {{ 'selected' if m == b.assignee }}>{{ m }}</option>{% endfor %}</select></label>
+          <label class="small">Lot or bid label (keeps genuinely distinct bids apart)<input type="text" name="lot" value="{{ b.lot or '' }}" placeholder="e.g. Lot 2"></label>
+          {% if b.stage >= 2 %}<label class="small">Outcome<select name="outcome"><option value="">Not recorded</option>{% for k, v in outcomes.items() %}<option value="{{ k }}" {{ 'selected' if k == b.outcome }}>{{ v }}</option>{% endfor %}</select></label>
+          <label class="small">Award value or note<input type="text" name="value" value="" placeholder="e.g. KES 123,456,789.00"></label>{% endif %}
+          <label class="small"><span><input type="checkbox" name="archived" value="1" {{ 'checked' if b.job.office and b.job.office.archived }}> Archive this bid (history is kept)</span></label>
+          <button>Save</button></form></details>
+      <a class="btn secondary sm" href="{{ b.next[1] }}">Open {{ ic('arrow','sm') }}</a></div>
+  </div>
+  {% else %}
+  <div class="empty"><b>{{ 'No tenders match these filters' if (q or company or stage or due or assignee or f != 'all') else 'No tenders yet' }}</b>Start in Studio: add the tender documents and choose the bidding company.
+    <div class="acts"><a class="btn" href="/#new" target="_top">{{ ic('plus') }} New tender</a></div></div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if dups %}
+<div class="panel"><div class="panel-head"><h2>Possible duplicates to reconcile</h2><span class="sub">Nothing is merged automatically</span></div>
+  {% for d in dups %}<div class="list-item"><div class="grow"><div class="t">{{ d.title }}</div><div class="s">{{ d.basis }}</div>
+    <div class="small" style="margin-top:6px">{% for u, l in d.links %}<a href="{{ u }}">{{ l }}</a>{{ ' · ' if not loop.last }}{% endfor %}</div></div>{{ chip('review', 'Tender' if d.kind == 'tender' else 'Company') }}</div>{% endfor %}
+</div>{% endif %}
+{% endblock %}

@@ -6,7 +6,7 @@
 <p class="muted">How {{c.name}} authorises and executes documents. These belong to this legal company, not to the organisation managing its tenders.
 Studio never applies a stamp or signature because it is stored here: each use needs the signatory's own authorisation for that tender revision.</p>
 {% if msg %}<div class="warn ok-msg">{{msg}}</div>{% endif %}{% if err %}<div class="err">{{err}}</div>{% endif %}
-<div class="tabs"><a href="/companies/{{c.id}}">Company Master</a><a href="/companies/{{c.id}}/vault">Evidence library</a><a href="/companies/{{c.id}}/people">Personnel &amp; CVs</a><a href="/companies/{{c.id}}/execution" class="on">Stamps &amp; signatures</a></div>
+<div class="tabs"><a href="/companies/{{c.id}}/master">Company Master</a><a href="/companies/{{c.id}}/vault">Evidence library</a><a href="/companies/{{c.id}}/people">Personnel &amp; CVs</a><a href="/companies/{{c.id}}/execution" class="on">Stamps &amp; signatures</a></div>
 {% set admin = me.role in ('owner','admin') %}
 
 <div class="grid">

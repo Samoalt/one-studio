@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set refresh = busy %}
-{% block title %}Job #{{job.id}}{% endblock %}
+{% block title %}Advanced diagnostics{% endblock %}
 {% macro question(v) %}{% set q = v.q %}
 <div class="q {% if not v.visible %}hidden{% endif %}" id="q{{q.id}}" {% if q.condition %}data-cond='{{ q.condition|tojson_attr }}' data-server-visible="{{ '1' if v.visible else '0' }}"{% endif %}>
   <div class="qt">{{q.text}} {% if v.response %}<span class="status s-confirmed">answered</span>{% endif %}
@@ -20,8 +20,7 @@
   {% if q.promotable %}<label class="small muted"><input type="checkbox" name="promote_{{q.id}}"> Also save to my company profile</label>{% endif %}
 </div>{% endmacro %}
 {% block body %}
-<p class="small"><a href="/office">← Office</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a> · <a href="/companies/{{company.id}}">{{company.name}}</a></p>
-<h1>Tender preparation · {{company.name}}</h1>
+<div class="notice">Advanced diagnostics — the engineering view of this bid: field coverage, the Knowledge Inspector, acceptance gates, scorecard, runs and AI spend. Customers work from the <a href="/jobs/{{job.id}}">Overview</a>.</div>
 {% if current_master > job.company_master_version %}<div class="warn">New company evidence is available (Company Master v{{current_master}}; this job uses v{{job.company_master_version}}).
 <form method="post" action="/jobs/{{job.id}}/refresh_company" style="display:inline"><button class="secondary">Use new evidence and re-check missing fields</button></form></div>{% endif %}
 <p class="muted">{{tender.title}} {% if tender.reference %}· {{tender.reference}}{% endif %} · Company Master v{{job.company_master_version}} snapshot{% if job.mandate %} · Mandate: <b>{{mandates.get(job.mandate, job.mandate)}}</b>{% endif %}</p>

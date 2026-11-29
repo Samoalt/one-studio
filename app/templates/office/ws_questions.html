@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}Instructions · {{ ws.b.title }}{% endblock %}
+{% block crumbs %}<a href="/tenders">My tenders</a> / {{ ws.b.title }} / <b>Instructions &amp; questions</b>{% endblock %}
+{% block body %}
+{% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}
+<div class="cols">
+<div>
+  <div class="toolbar"><h2 class="grow" style="font-family:var(--font-display);font-size:22px;margin:0">Questions only you can answer</h2>
+    <div class="seg"><a href="?show=open" class="{{ 'on' if show == 'open' }}">Open</a><a href="?show=all" class="{{ 'on' if show == 'all' }}">All ({{ answered }} of {{ total }} answered)</a></div></div>
+  {% if groups %}
+  <form method="post" action="/jobs/{{ job.id }}/questions/answer"><input type="hidden" name="back" value="/jobs/{{ job.id }}/questions?show={{ show }}">
+  {% for g, rows in groups.items() %}<div class="panel"><div class="panel-head"><h3>{{ g }}</h3></div><div class="panel-body">
+    {% for r in rows %}{% set q = r.q %}<div id="q{{ q.id }}" style="padding:10px 0;border-bottom:1px dashed var(--line)">
+      <div style="font-weight:600">{{ q.text }}</div>{% if q.help_text %}<div class="small muted" style="white-space:pre-line">{{ q.help_text[:400] }}</div>{% endif %}
+      {% if q.decision_authority == 'explicit_authorisation' %}<div class="small" style="color:var(--review-fg)">A commitment by the company — Studio never answers this for you.</div>{% endif %}
+      {% if r.r %}<div class="small" style="margin-top:6px">Answered: <b>{{ r.r.value }}</b> <span class="muted">({{ r.r.respondent }}, revision {{ r.r.revision }})</span></div>{% endif %}
+      {% set x = {'q': q} %}{% include "office/_question_input.html" %}</div>{% endfor %}</div></div>{% endfor %}
+  {% if me.role != 'viewer' %}<div class="row" style="position:sticky;bottom:12px"><button>Save answers</button><span class="small muted">Saving refreshes only the forms and decisions that depend on these answers.</span></div>{% endif %}
+  </form>
+  {% else %}<div class="panel"><div class="empty"><b>Nothing to answer</b>Studio has what it needs from you for now. Established answers and successful checks are not shown.</div></div>{% endif %}
+</div>
+<div>
+  <div class="panel"><div class="panel-head"><h3>Your instructions</h3></div><div class="panel-body">
+    {% if proj and proj.messages %}<ul class="timeline small">{% for m in proj.messages %}<li>{{ m.text[:400] }}<div class="muted">{{ m.by }}{% if m.at %} · {{ m.at }}{% endif %}</div></li>{% endfor %}</ul>{% else %}<p class="small muted" style="margin-top:0">No instructions recorded.</p>{% endif %}
+    {% if proj and proj.intake and proj.intake.instructions %}<p class="small"><b>Original instruction:</b> {{ proj.intake.instructions }}</p>{% endif %}
+    {% if me.role != 'viewer' %}<form method="post" action="/jobs/{{ job.id }}/instructions"><textarea name="text" rows="3" placeholder="e.g. Use the Machakos stores address on all forms" required></textarea><button class="btn secondary sm" style="margin-top:8px">Add instruction</button></form>
+    <p class="small muted">Instructions are recorded with the bid for the team and the AutoCompile session; they never authorise a commitment on their own.</p>{% endif %}</div></div>
+</div></div>
+{% endblock %}

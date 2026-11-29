@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip, thumb %}
+{% block title %}{{ r.name }}{% endblock %}
+{% block crumbs %}<a href="/companies">My companies</a> / <a href="/companies/{{ c.id }}">{{ c.name }}</a> / <a href="/companies/{{ c.id }}/people">Personnel</a> / <b>{{ r.name }}</b>{% endblock %}
+{% macro facts_list(items) %}{% for x in items %}{% set f = facts.get(x.fact) %}<div class="list-item"><div class="grow"><div class="t" style="font-weight:500">{{ x.value }}</div>
+  <div class="s">{% if f and f.document_id %}<a href="/documents/{{ f.document_id }}/source" data-view data-page="{{ f.page or 1 }}" data-hl="{{ (f.excerpt or x.value)[:90] }}" data-title="{{ docs[f.document_id].filename if docs.get(f.document_id) else 'Source' }}" data-sub="{{ r.name }}" data-context="/view/context/fact/{{ f.id }}">{{ ic('file','sm') }} {{ x.source }}</a>{% else %}{{ x.source }}{% endif %}</div></div>
+  {% if x.verified %}{{ chip('pass','Verified') }}{% elif f %}<a class="btn ghost sm" href="{{ '/documents/%s/source'|format(f.document_id) if f.document_id else '#' }}" data-view data-page="{{ f.page or 1 }}" data-context="/view/context/fact/{{ f.id }}" data-title="Correct this detail">{{ ic('pen','sm') }} Edit</a>{% endif %}</div>
+{% else %}<div class="empty" style="padding:16px">Nothing recorded.</div>{% endfor %}{% endmacro %}
+{% block body %}
+<div class="page-head"><div class="ident"><span class="avatar-lg">{{ r.name[:1] }}</span><div><div class="eyebrow">{{ c.name }} · Personnel</div><h1 style="font-size:30px">{{ r.name }}</h1><p>{{ r.position or 'Position not recorded' }}</p></div></div>
+  <div class="acts"><a class="btn secondary" href="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.pdf" data-view data-title="Standard CV — {{ r.name }}">{{ ic('eye') }} Preview CV</a>
+  <a class="btn secondary" href="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.docx" download>{{ ic('download') }} Word (editable)</a>
+  <a class="btn" href="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.pdf?download=1" download>{{ ic('download') }} PDF</a></div></div>
+{% if r.corporate_only %}<div class="notice warn">{{ ic('alert') }}<div><b>Corporate officer on record</b> (director, shareholder or secretary). Not proposed as a technical nominee unless qualifications and experience are evidenced.</div></div>{% endif %}
+{% if r.missing %}<div class="notice">{{ ic('alert') }}<div><b>Evidence to add:</b> {{ r.missing|join(' · ') }}. Studio does not fill these in for you.</div></div>{% endif %}
+<div class="cols">
+<div>
+  <div class="panel"><div class="panel-head"><h2>Qualifications</h2><span class="sub">Academic first, then professional</span></div>{{ facts_list(r.groups.qual) }}</div>
+  <div class="panel"><div class="panel-head"><h2>Professional registrations</h2></div>{{ facts_list(r.groups.reg) }}</div>
+  <div class="panel"><div class="panel-head"><h2>Employment history</h2></div>{{ facts_list(r.groups.employ) }}
+    {% for j in r.jobs %}<div class="list-item"><div class="grow"><div class="t">{{ j.name }}</div><div class="s">{{ [j.role, j.when]|select|join(' · ') }}{% if j.source %} · {{ j.source }}{% endif %}</div>{% for p in j.projects %}<div class="small">• {{ p }}</div>{% endfor %}</div></div>{% endfor %}</div>
+  <div class="panel"><div class="panel-head"><h2>Project experience</h2></div>{{ facts_list(r.groups.proj) }}
+    {% for p in r.projects %}<div class="list-item"><div class="grow"><div class="t">{{ p.Project }}</div><div class="s">{{ [p.get('Role'), p.get('Duration of involvement')]|select|join(' · ') }}</div></div></div>{% endfor %}</div>
+  {% if r.groups.other %}<div class="panel"><div class="panel-head"><h2>Other details</h2></div>{{ facts_list(r.groups.other[:20]) }}</div>{% endif %}
+  {% if me.role != 'viewer' %}<div class="panel"><div class="panel-head"><h3>Add to this record</h3></div><div class="panel-body">
+    <form method="post" action="/companies/{{ c.id }}/facts" class="form-grid" style="grid-template-columns:1fr 2fr auto;align-items:end"><input type="hidden" name="entity_type" value="person"><input type="hidden" name="entity_name" value="{{ r.name }}"><input type="hidden" name="next" value="/companies/{{ c.id }}/people/{{ r.entity.id }}">
+      <label>What<select name="attribute"><option value="qualification">Qualification</option><option value="professional_registration">Professional registration</option><option value="employment">Employment</option><option value="project_experience">Project experience</option><option value="position">Position</option><option value="years_experience">Years of experience</option></select></label>
+      <label>Detail<input type="text" name="value" required></label><button class="btn secondary">Add</button></form></div></div>{% endif %}
+</div>
+<div>
+  <div class="panel"><div class="panel-head"><h3>Standard CV</h3></div><div class="panel-body" style="padding:12px">
+    <div data-viewer-inline="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.pdf" data-title="Standard CV" style="--dv-h:520px"></div></div></div>
+  <div class="panel"><div class="panel-head"><h3>Supporting documents</h3></div><div class="panel-body">
+    {% if support %}<div class="thumbs" style="grid-template-columns:repeat(2,1fr)">{% for d in support %}{{ thumb(d.url, d.title, d.doc.filename, '', d.page) }}{% endfor %}</div>{% else %}<span class="small muted">No CV or certificate naming this person is on file.</span>{% endif %}</div></div>
+  <div class="panel"><div class="panel-head"><h3>Tender assignments</h3></div>
+    {% for a in assignments %}<a class="list-item" href="/jobs/{{ a.job.id }}/forms"><div class="grow"><div class="t">{{ a.tender.title }}</div><div class="s">Named in {{ a.fields }} prepared field{{ '' if a.fields == 1 else 's' }}</div></div></a>
+    {% else %}<div class="empty" style="padding:16px">Not proposed in any tender yet.</div>{% endfor %}</div>
+  <div class="notice small">PER-1, PER-2 and the other personnel schedules read this same record — correct it once and every output follows.</div>
+</div></div>
+{% endblock %}

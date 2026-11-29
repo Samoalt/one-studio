@@ -324,3 +324,113 @@ def people(s, company_id: int) -> list[dict]:
                         corporate_only=r["corporate_only"], projects=len(r["projects"]) + len(r["groups"]["proj"]) + sum(len(j["projects"]) for j in r["jobs"]),
                         possibly_same=maybe.get(e.id, [])))
     return out
+
+
+def render_docx(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
+    """The same standard CV as an editable Word document (same record, same sections, same rules)."""
+    import io as _io
+
+    from docx import Document as Docx
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Cm, Pt, RGBColor
+    with session_scope() as s:
+        c = s.get(Company, int(company_id))
+        if not c or c.org_id != org:
+            raise LookupError("Company not found")
+        r = record(s, company_id, entity_id)
+        b = branding(s, c)
+        company_name = c.name
+    primary = RGBColor.from_string(b["primary"].lstrip("#").upper()) if re.fullmatch(r"#[0-9A-Fa-f]{6}", b.get("primary") or "") else RGBColor(0x15, 0x3D, 0x32)
+    d = Docx()
+    sec = d.sections[0]
+    sec.page_width, sec.page_height = Cm(21), Cm(29.7)
+    for side in ("left_margin", "right_margin"):
+        setattr(sec, side, Cm(2.2))
+    sec.top_margin, sec.bottom_margin = Cm(2), Cm(2)
+    st = d.styles["Normal"]
+    st.font.name, st.font.size = "Arial", Pt(10.5)
+    st.paragraph_format.space_after = Pt(3)
+    hp = sec.header.paragraphs[0]
+    hp.text = f"{company_name} · Curriculum vitae"
+    hp.runs[0].font.size, hp.runs[0].font.color.rgb = Pt(8.5), RGBColor(0x5B, 0x67, 0x62)
+    fp = sec.footer.paragraphs[0]
+    fp.text = "Prepared from the company's records in AutoBonds Studio. Review before use; this CV carries no signature."
+    fp.runs[0].font.size, fp.runs[0].font.color.rgb = Pt(7.5), RGBColor(0x5B, 0x67, 0x62)
+
+    def para(text, size=10.5, bold=False, color=None, after=3, italic=False):
+        p = d.add_paragraph()
+        run = p.add_run(fold(text))
+        run.font.size, run.bold, run.italic = Pt(size), bold, italic
+        if color is not None:
+            run.font.color.rgb = color
+        p.paragraph_format.space_after = Pt(after)
+        return p
+
+    def heading(text):
+        p = para(text.upper(), 9.5, True, primary, 4)
+        p.paragraph_format.space_before = Pt(12)
+        p.paragraph_format.keep_with_next = True
+        pPr = p._p.get_or_add_pPr()
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        bdr = OxmlElement("w:pBdr")
+        bottom = OxmlElement("w:bottom")
+        for k, v in (("w:val", "single"), ("w:sz", "6"), ("w:space", "1"), ("w:color", b["primary"].lstrip("#") if b.get("primary") else "153D32")):
+            bottom.set(qn(k), v)
+        bdr.append(bottom)
+        pPr.append(bdr)
+
+    def item(text, src=None):
+        p = d.add_paragraph(style="List Bullet")
+        run = p.add_run(fold(text))
+        run.font.size = Pt(10.5)
+        if src:
+            s2 = p.add_run("  " + fold(src))
+            s2.font.size, s2.font.color.rgb = Pt(8), RGBColor(0x5B, 0x67, 0x62)
+        p.paragraph_format.space_after = Pt(2)
+
+    para(r["name"], 22, True, RGBColor(0x0F, 0x1F, 0x1A), 2)
+    if r["position"]:
+        para(r["position"], 12, False, primary, 2)
+    if r["corporate_only"]:
+        para("Corporate officer on record (director, shareholder or secretary). Not a technical nominee unless qualifications and experience are evidenced.",
+             9, False, RGBColor(0x7A, 0x50, 0x00), 6, italic=True)
+    for key, label in (("qual", "Qualifications"), ("reg", "Professional registration")):
+        if r["groups"][key]:
+            heading(label)
+            for x in r["groups"][key]:
+                item(x["value"], f"Source: {x['source']}")
+    if r["groups"]["employ"] or r["jobs"]:
+        heading("Employment history")
+        for x in r["groups"]["employ"]:
+            item(x["value"], f"Source: {x['source']}")
+        for j in r["jobs"]:
+            para(j["name"], 10.5, True, None, 1)
+            meta = " · ".join(x for x in (j["role"], j["when"]) if x)
+            if meta:
+                para(meta, 9.5, False, primary, 1)
+            for pr in j["projects"]:
+                item(pr)
+    if r["groups"]["proj"] or r["projects"]:
+        heading("Project experience")
+        for x in r["groups"]["proj"]:
+            item(x["value"], f"Source: {x['source']}")
+        for pr in r["projects"]:
+            para(pr["Project"], 10.5, True, None, 1)
+            meta = " · ".join(x for x in (pr.get("Role"), pr.get("Duration of involvement")) if x)
+            if meta:
+                para(meta, 9.5, False, primary, 1)
+            if pr.get("Relevant experience"):
+                para(pr["Relevant experience"], 9.5, False, RGBColor(0x3F, 0x4B, 0x45), 4)
+    if r["groups"]["other"]:
+        heading("Other recorded details")
+        for x in r["groups"]["other"][:20]:
+            item(f"{x['attribute'].capitalize()}: {x['value']}", f"Source: {x['source']}")
+    if r["missing"]:
+        heading("Evidence to add before this CV is relied on")
+        for m in r["missing"]:
+            item(m)
+    buf = _io.BytesIO()
+    d.save(buf)
+    slug = re.sub(r"[^a-z0-9]+", "-", r["name"].lower()).strip("-")
+    return buf.getvalue(), f"cv-{slug}.docx"

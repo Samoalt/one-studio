@@ -149,7 +149,7 @@ def test_kajiado_draft_package(engine_url, capsys):
     assert ("security", "blocking") in areas and ("pricing", "blocking") in areas and ("technical", "action") in areas
     assert not exam["can_prepare_execution"]
 
-    page = client.get(f"/jobs/{jid}/submission").text
+    page = client.get(f"/jobs/{jid}/submission?panel=design").text
     assert "Submission Studio" in page and "requirement register" in page
     r = client.post(f"/jobs/{jid}/submission/generate", data={"theme": "forest", "cover": "yes", "dividers": "yes", "numbering": "margin",
                                                               "arrangement": "register", "order": ",".join(sub.DEFAULT_ORDER)}, follow_redirects=False)

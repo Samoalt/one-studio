@@ -50,7 +50,7 @@ def test_full_flow():
         client.post(f"/companies/{cid}/documents", files=[("files", ("profile.txt", f1.read(), "text/plain")),
                                                           ("files", ("cr12.txt", f2.read(), "text/plain"))])
     run_pending()
-    page = client.get(f"/companies/{cid}").text
+    page = client.get(f"/companies/{cid}/master?tab=person").text
     assert "Pavicon Construction Limited" in page and "Peter Otieno" in page
     from app.models import CompanyFact
 

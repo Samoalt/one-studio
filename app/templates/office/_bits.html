@@ -1,0 +1,24 @@
+{% from "_ui.html" import ic, chip %}
+{% macro bid_chip(b) -%}
+{%- if b.outcome == 'awarded' -%}{{ chip('pass', 'Awarded') }}
+{%- elif b.outcome == 'unsuccessful' -%}{{ chip('fail', 'Unsuccessful') }}
+{%- elif b.outcome -%}{{ chip('blue', b.outcome_label) }}
+{%- elif b.running -%}{{ chip('working', b.label) }}
+{%- elif b.stage >= 2 -%}{{ chip('pass' if not b.blocking else 'review', b.label) }}
+{%- elif b.failed -%}{{ chip('fail', 'Studio needs attention') }}
+{%- else -%}{{ chip('review' if b.open_questions else 'neutral', b.label) }}{%- endif -%}
+{%- endmacro %}
+{% macro deadline(b) -%}
+{%- if b.closing -%}
+  {%- if b.days is not none and b.days < 0 -%}<span class="chip chip-neutral" title="Closing date passed">Closed {{ b.closing_text }}</span>
+  {%- elif b.days is not none and b.days <= 7 -%}<span class="chip chip-review"><i></i>Closes {{ b.closing_text }} · {{ b.days }} day{{ '' if b.days == 1 else 's' }}</span>
+  {%- else -%}<span class="chip chip-neutral">Closes {{ b.closing_text }}</span>{%- endif -%}
+{%- else -%}<span class="chip chip-missing"><i></i>Closing date not found</span>{%- endif -%}
+{%- endmacro %}
+{% macro kind_chip(k) -%}
+{{ chip({'document':'missing','question':'review','decision':'review','approval':'blue','mandatory':'fail','problem':'neutral'}[k] or 'neutral',
+        {'document':'Document','question':'Question','decision':'Decision','approval':'Approval','mandatory':'Mandatory','problem':'Studio problem'}[k] or k) }}
+{%- endmacro %}
+{% macro stepper(stage) -%}
+<div class="stepper" aria-label="Where this tender stands">{% for n in ['Understand','Prepare','Review','Sign','Submit'] %}<div class="{{ 'done' if loop.index0 < stage else ('on' if loop.index0 == stage else '') }}"><i>{{ '✓' if loop.index0 < stage else loop.index }}</i>{{ n }}</div>{% endfor %}</div>
+{%- endmacro %}

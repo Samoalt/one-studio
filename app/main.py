@@ -57,6 +57,16 @@ templates.env.filters["local"] = _local
 
 def page(request, name, **ctx):
     st = request.state
+    if getattr(st, "org_id", None) and "nav" not in ctx:
+        from . import office
+        with session_scope() as _s:
+            ctx["nav"] = office.nav_counts(_s, st.org_id, office.scope_of(request), getattr(st, "user_email", None))
+            jid = request.path_params.get("jid") if request.url.path.startswith("/jobs/") else None
+            if jid and "ws" not in ctx:
+                _j = _s.get(Job, int(jid))
+                if _j:
+                    ctx["ws"] = office.ws_head(_s, _j)
+                    ctx["ws_tab"] = office.ws_tab_of(request.url.path)
     ctx.update(request=request, provider=settings.llm_provider, version=VERSION, build_name=BUILD_NAME,
                me={"name": getattr(st, "user_name", None), "email": getattr(st, "user_email", None),
                    "org": getattr(st, "org_name", None), "role": getattr(st, "role", None)})
@@ -125,7 +135,7 @@ def setup(org: str = F(...), name: str = F(...), email: str = F(...), password: 
     return r
 
 
-@app.get("/organisation", response_class=HTMLResponse)
+@app.get("/organisation/legacy", response_class=HTMLResponse)
 def organisation_page(request: Request):
     with session_scope() as s:
         members = (s.query(Membership, User).join(User, Membership.user_id == User.id)
@@ -164,34 +174,10 @@ def _overview(request, s):
                 titles={t.id: t.title for t in tenders}, fact_counts=fact_counts, form_counts=form_counts)
 
 
-@app.get("/office", response_class=HTMLResponse)
-def home(request: Request):
-    with session_scope() as s:
-        return page(request, "home.html", **_overview(request, s))
-
-
-@app.get("/companies", response_class=HTMLResponse)
-def companies_page(request: Request):
-    with session_scope() as s:
-        return page(request, "companies.html", **_overview(request, s))
-
-
-@app.get("/tenders", response_class=HTMLResponse)
-def tenders_page(request: Request):
-    with session_scope() as s:
-        return page(request, "tenders.html", **_overview(request, s))
+# Build 7: /office, /companies and /tenders are Your Office pages (office_routes.py / company_routes.py)
 
 
 # ---------------------------------------------------------------- companies
-
-@app.post("/companies")
-def create_company(request: Request, name: str = F("")):
-    with session_scope() as s:
-        c = Company(name=name.strip() or "New company", org_id=request.state.org_id)
-        s.add(c)
-        s.flush()
-        return back(f"/companies/{c.id}")
-
 
 @app.post("/companies/{cid}/documents")
 async def upload_company_docs(cid: int, files: list[UploadFile] = File(...), next: str = F("")):
@@ -204,7 +190,7 @@ async def upload_company_docs(cid: int, files: list[UploadFile] = File(...), nex
     return back(next if next.startswith("/") and not next.startswith("//") else f"/companies/{cid}")
 
 
-@app.get("/companies/{cid}", response_class=HTMLResponse)
+@app.get("/companies/{cid}/master", response_class=HTMLResponse)
 def company_page(request: Request, cid: int, msg: str = "", err: str = ""):
     from . import company_master, kgraph
     with session_scope() as s:
@@ -232,7 +218,7 @@ def verify_fact(fid: int):
     with session_scope() as s:
         f = s.get(CompanyFact, fid)
         f.review_status = "verified"
-        return back(f"/companies/{f.company_id}#fact-{fid}")
+        return back(f"/companies/{f.company_id}/master#fact-{fid}")
 
 
 # ---------------------------------------------------------------- tenders
@@ -309,7 +295,7 @@ def refresh_company(jid: int):
     return back(f"/jobs/{jid}")
 
 
-@app.get("/tenders/{tid}", response_class=HTMLResponse)
+@app.get("/tenders/{tid}/register", response_class=HTMLResponse)
 def tender_page(request: Request, tid: int):
     with session_scope() as s:
         t = s.get(Tender, tid)
@@ -348,7 +334,7 @@ def reextract_criteria(tid: int):
     from .criteria import extract_criteria
 
     extract_criteria(tid)
-    return back(f"/tenders/{tid}#criteria")
+    return back(f"/tenders/{tid}/register#criteria")
 
 
 # ---------------------------------------------------------------- jobs
@@ -376,7 +362,7 @@ def _question_view(s, job_id):
     return view, responses, keyed_inputs
 
 
-@app.get("/jobs/{jid}", response_class=HTMLResponse)
+@app.get("/jobs/{jid}/advanced", response_class=HTMLResponse)
 def job_page(request: Request, jid: int, tab: str = "prepare", status: str = ""):
     with session_scope() as s:
         job = s.get(Job, jid)
@@ -579,7 +565,7 @@ def api_inspect(jid: int, aid: int):
 
 # ---------------------------------------------------------------- build 2: rate books and QS pricing
 
-@app.get("/rate-books", response_class=HTMLResponse)
+@app.get("/rate-books/legacy", response_class=HTMLResponse)
 def rate_books_page(request: Request):
     with session_scope() as s:
         books = s.query(RateBook).filter_by(org_id=request.state.org_id).order_by(RateBook.id.desc()).all()
@@ -601,7 +587,7 @@ def _user(request) -> str:
 
 
 @app.get("/jobs/{jid}/qs", response_class=HTMLResponse)
-def qs_page(request: Request, jid: int, status: str = qs.REVIEW_STATUSES, msg: str = "", err: str = "", order: str = "stake"):
+def qs_page(request: Request, jid: int, status: str = "", msg: str = "", err: str = "", order: str = "bill"):
     with session_scope() as s:
         job = s.get(Job, jid)
         if not job:
@@ -763,7 +749,7 @@ async def qs_market_accept(request: Request, jid: int):
                                                "Approve the run when the QS is satisfied."))
 
 
-@app.get("/price-library", response_class=HTMLResponse)
+@app.get("/price-library/legacy", response_class=HTMLResponse)
 def price_library_page(request: Request, msg: str = "", err: str = "", preview: int = 0, basis: str = "", note: str = "", n: int = 0):
     org = request.state.org_id
     with session_scope() as s:
@@ -836,7 +822,7 @@ def price_library_settings(request: Request, supply_only_uplift_pct: float = F(.
     return back("/price-library?msg=" + quote(f"Supply-only uplift set to {supply_only_uplift_pct:g}%: it applies from the next pricing run"))
 
 
-@app.get("/price-index", response_class=HTMLResponse)
+@app.get("/price-index/legacy", response_class=HTMLResponse)
 def price_index_page(request: Request, q: str = ""):
     return page(request, "price_index.html", q=q, rows=pricelib.index(request.state.org_id, q))
 
@@ -912,8 +898,8 @@ def entities_merge(request: Request, cid: int, keep_id: int = F(...), merge_id: 
     try:
         kgraph.merge_entities(cid, keep_id, merge_id, _user(request), reason)
     except ValueError as e:
-        return back(f"/companies/{cid}?err=" + quote(str(e)))
-    return back(f"/companies/{cid}?msg=" + quote("Recorded as the same — both histories are kept"))
+        return back(f"/companies/{cid}/master?err=" + quote(str(e)))
+    return back(f"/companies/{cid}/master?msg=" + quote("Recorded as the same — both histories are kept"))
 
 
 @app.post("/companies/{cid}/entities/unmerge")
@@ -921,12 +907,12 @@ def entities_unmerge(request: Request, cid: int, merge_id: int = F(...), reason:
     try:
         kgraph.unmerge_entity(cid, merge_id, _user(request), reason)
     except ValueError as e:
-        return back(f"/companies/{cid}?err=" + quote(str(e)))
-    return back(f"/companies/{cid}?msg=" + quote("Separated again"))
+        return back(f"/companies/{cid}/master?err=" + quote(str(e)))
+    return back(f"/companies/{cid}/master?msg=" + quote("Separated again"))
 
 
 @app.get("/jobs/{jid}/evidence", response_class=HTMLResponse)
-def evidence_page(request: Request, jid: int, msg: str = "", err: str = ""):
+def evidence_page(request: Request, jid: int, msg: str = "", err: str = "", view: str = "", ob: str = "", f: str = "mandatory"):
     with session_scope() as s:
         job = s.get(Job, jid)
         kgraph.derive_relationships(job.company_id)
@@ -943,8 +929,20 @@ def evidence_page(request: Request, jid: int, msg: str = "", err: str = ""):
         for q in reqs:
             if q.status != "resolved":
                 by_doc.setdefault(q.document, []).append(q)
-        return page(request, "evidence.html", job=job, company=s.get(Company, job.company_id), tender=s.get(Tender, job.tender_id),
-                    a=a, reqs=reqs, by_doc=by_doc, events=events, files=files, types=evidence.TYPES, msg=msg, err=err)
+        tpl = "evidence.html" if view == "register" else "office/ws_requirements.html"
+        rows = a["rows"]
+        sel = next((r for r in rows if r["key"] == ob), None)
+        filt = {"mandatory": lambda r: r["stage"] == "mandatory",
+                "technical": lambda r: r["stage"] != "mandatory" and not str(r["label"]).lower().startswith("financial"),
+                "financial": lambda r: str(r["label"]).lower().startswith("financial"), "all": lambda r: True}.get(f, lambda r: True)
+        shown = [r for r in rows if filt(r)]
+        if sel is None and shown:
+            sel = next((r for r in shown if r["status"] not in ("established", "not_applicable", "routed", "verified", "accepted")), shown[0])
+        tdocs = {d.id: d.filename for d in s.query(Document).filter_by(owner_type="tender", owner_id=job.tender_id).all()}
+        cdocs = [d for d in evidence.vault_docs(s, job.company_id)]
+        return page(request, tpl, job=job, company=s.get(Company, job.company_id), tender=s.get(Tender, job.tender_id),
+                    a=a, reqs=reqs, by_doc=by_doc, events=events, files=files, types=evidence.TYPES, msg=msg, err=err,
+                    shown=shown, sel=sel, f=f, tdocs=tdocs, cdocs=cdocs)
 
 
 @app.post("/jobs/{jid}/evidence/decide")
@@ -1080,6 +1078,18 @@ from .execution_routes import router as execution_router  # noqa: E402
 app.include_router(execution_router)
 from .studio_api import router as studio_router  # noqa: E402
 app.include_router(studio_router)
+from .viewer import router as viewer_router  # noqa: E402
+app.include_router(viewer_router)
+from .office_routes import router as office_router  # noqa: E402
+app.include_router(office_router)
+from .company_routes import router as company_router  # noqa: E402
+app.include_router(company_router)
+from .workstation_routes import router as workstation_router  # noqa: E402
+app.include_router(workstation_router)
+from .cost_routes import router as cost_router  # noqa: E402
+app.include_router(cost_router)
+from .settings_routes import router as settings_router  # noqa: E402
+app.include_router(settings_router)
 
 
 @app.get("/api/version")

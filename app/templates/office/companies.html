@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}My companies{% endblock %}
+{% block crumbs %}Your office / <b>My companies</b>{% endblock %}
+{% block body %}
+<div class="page-head"><div><div class="eyebrow">Legal bidding companies</div><h1>My companies</h1><p>Each company keeps its own records, people, documents, stamps and signatures — reused in every tender it bids for.</p></div>
+  <div class="acts">{% if n_arch %}<a class="btn ghost" href="/companies?archived={{ 0 if archived else 1 }}">{{ 'Active companies' if archived else 'Archived (%s)'|format(n_arch) }}</a>{% endif %}
+  {% if me.role != 'viewer' %}<button class="btn" onclick="document.getElementById('addco').showModal()">{{ ic('plus') }} Add company</button>{% endif %}</div></div>
+<div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">
+{% for r in rows %}
+  <div class="tile">
+    <div class="ident">{% if r.logo %}<span class="avatar-lg logo" style="background-image:url('{{ r.logo }}')"></span>{% else %}<span class="avatar-lg">{{ r.c.name[:1] }}</span>{% endif %}
+      <div style="min-width:0"><b style="display:block">{{ r.c.name }}</b><small>{{ r.sm.activity or 'Business activity not recorded yet' }}</small></div></div>
+    <div class="row small muted" style="gap:14px;margin-top:6px"><span>{{ r.sm.tenders }} tender project{{ '' if r.sm.tenders == 1 else 's' }}</span><span>{{ r.sm.documents }} documents</span><span>{{ r.sm.kinds.get('person', 0) }} people</span></div>
+    <div class="foot">{% if (r.c.status or 'active') == 'archived' %}{{ chip('neutral','Archived') }}{% endif %}<a class="btn sm" href="/companies/{{ r.c.id }}">Open company</a><a class="btn secondary sm" href="/tenders?company={{ r.c.id }}">View tenders</a></div>
+  </div>
+{% else %}
+  <div class="panel" style="grid-column:1/-1"><div class="empty"><b>{{ 'No archived companies' if archived else 'No companies yet' }}</b>Add the legal company you bid as. Start with its registered name — upload a company profile, individual documents, or both, now or later.</div></div>
+{% endfor %}
+</div>
+{% if dups %}<div class="panel" style="margin-top:20px"><div class="panel-head"><h2>Possible duplicate companies</h2><span class="sub">Decided by registration number, not by name — nothing is merged automatically</span></div>
+{% for d in dups %}<div class="list-item"><div class="grow"><div class="t">{{ d.title }}</div><div class="s">{{ d.basis }}</div><div class="small" style="margin-top:4px">{% for u, l in d.links %}<a href="{{ u }}">{{ l }}</a>{{ ' · ' if not loop.last }}{% endfor %}</div></div></div>{% endfor %}</div>{% endif %}
+<dialog id="addco" class="card" style="width:min(560px,92vw);padding:24px;border-radius:16px">
+  <form method="post" action="/companies" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:12px">
+    <h2 style="margin:0">Add a company</h2>
+    <label class="small">Registered name<input type="text" name="name" required placeholder="e.g. PAVICON (K) LIMITED"></label>
+    <label class="small">Registration number (optional — it is how Studio tells companies apart)<input type="text" name="registration" placeholder="e.g. PVT-AB1234"></label>
+    <label class="small">Documents (optional): a company profile, individual certificates, CVs, accounts — or both<input type="file" name="files" multiple></label>
+    <p class="small muted" style="margin:0">Studio reads what you upload, organises it by category and then asks only the reusable questions it cannot answer.</p>
+    <div class="row" style="justify-content:flex-end"><button type="button" class="btn secondary" onclick="this.closest('dialog').close()">Cancel</button><button>Add company</button></div>
+  </form></dialog>
+{% endblock %}

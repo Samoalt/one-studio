@@ -1,72 +1,76 @@
 {% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
 {% set refresh = busy %}
-{% block title %}{{c.name}}{% endblock %}
+{% set tab = request.query_params.get('tab', 'overview') %}
+{% set q = request.query_params.get('q', '') %}
+{% set pg = (request.query_params.get('p', '1')|int) %}
+{% block title %}Company Master · {{c.name}}{% endblock %}
+{% block width %}wide{% endblock %}
+{% block crumbs %}<a href="/companies">My companies</a> / <a href="/companies/{{ c.id }}">{{ c.name }}</a> / <b>Company Master</b>{% endblock %}
+{% macro src(f) -%}{% if f.document_id %}<a href="/documents/{{ f.document_id }}/source" data-view data-page="{{ f.page or 1 }}" data-hl="{{ (f.excerpt or f.value)[:90] }}" data-title="{{ doc_names.get(f.document_id, 'Source') }}" data-sub="{{ f.entity_name }} · {{ f.attribute }}" data-context="/view/context/fact/{{ f.id }}">{{ doc_names.get(f.document_id, 'source')[:38] }}{% if f.page %} · p{{ f.page }}{% endif %}</a>{% else %}<a href="#" onclick="Viewer&&0;return false" class="muted">{{ f.method.replace('_',' ') }}</a>{% endif %}{%- endmacro %}
 {% block body %}
-<p class="small"><a href="/office">← Office</a></p>
-<h1>{{c.name}}</h1>
-<p class="muted">Company Master v{{c.master_version}}: everything Studio knows about this company, organised by what it is about, whatever documents it came from.
-{{ cm.nentities }} entities · {{ nfacts }} facts · {{ cm.nrels }} relationships · {{ cm.originals }} original documents on file.</p>
-{% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
-{% if err %}<div class="err">{{err}}</div>{% endif %}
-<div class="tabs"><a href="/companies/{{c.id}}" class="on">Company Master</a><a href="/companies/{{c.id}}/vault">Evidence library</a><a href="/companies/{{c.id}}/people">Personnel &amp; CVs</a><a href="/companies/{{c.id}}/execution">Stamps &amp; signatures</a></div>
-
-<div class="grid">
-<div class="card"><h2 style="margin-top:0">Add documents</h2>
-  <form method="post" action="/companies/{{c.id}}/documents" enctype="multipart/form-data">
-    <input type="file" name="files" multiple accept=".pdf,.docx,.txt,.jpg,.png"> <button>Upload</button>
-    <p class="small muted">Upload whatever you have, in any order: a company profile, or the documents one by one (CR12, KRA PIN, tax compliance, NCA, CVs, accounts, logbooks, contracts), or both over time.
-    Studio reads only the new files, recognises the people, projects and certificates it already knows, keeps renewed certificates alongside the old ones, and shows what is missing.</p>
-  </form>
-  {% for t in tasks %}<div class="row small"><span class="status s-{{t.status}}">{{t.status}}</span> {{t.progress or ''}}</div>{% if t.error and t.status!='completed' %}<div class="err">{{t.error[:600]}}</div>{% endif %}{% endfor %}
+<div class="page-head"><div><div class="eyebrow">Intelligence inspector</div><h1>Company Master</h1><p>v{{c.master_version}} · {{ cm.nentities }} entities · {{ nfacts }} facts · {{ cm.nrels }} relationships · {{ cm.originals }} original documents. Every fact keeps its source page; nothing is overwritten.</p></div>
+  <div class="acts"><a class="btn secondary" href="/companies/{{ c.id }}">{{ ic('back','sm') }} Company profile</a></div></div>
+{% if msg %}<div class="notice ok">{{msg}}</div>{% endif %}{% if err %}<div class="notice bad">{{err}}</div>{% endif %}
+<div class="tabbar">
+  <a href="?tab=overview" class="{{ 'on' if tab == 'overview' }}">Overview</a>
+  {% for sec in cm.sections %}<a href="?tab={{ sec.kind }}" class="{{ 'on' if tab == sec.kind }}">{{ sec.title }} <span class="count">{{ sec.rows|length }}</span></a>{% endfor %}
+  <a href="?tab=conflicts" class="{{ 'on' if tab == 'conflicts' }}">Conflicts <span class="count">{{ cm.conflicts|length }}</span></a>
+  <a href="?tab=facts" class="{{ 'on' if tab == 'facts' }}">All facts <span class="count">{{ nfacts }}</span></a>
+  <a href="?tab=sources" class="{{ 'on' if tab == 'sources' }}">Sources <span class="count">{{ docs|length }}</span></a>
 </div>
-<div class="card"><h2 style="margin-top:0">Gaps {% if cm.gaps %}<span class="small muted">({{ cm.gaps|length }})</span>{% endif %}</h2>
-  {% for g in cm.gaps %}<div class="small">• {{ g }}</div>{% else %}<p class="small muted">Nothing missing from the core record.</p>{% endfor %}
-  {% if cm.renewals %}<p class="small muted" style="margin-top:8px">{{ cm.renewals|length }} earlier certificate(s) kept as history after a renewal.</p>{% endif %}
-  {% if cm.duplicates %}<p class="small muted">{{ cm.duplicates|length }} document(s) found in more than one file: kept once, with every source.</p>{% endif %}
+{% if tab == 'overview' %}
+<div class="cols even">
+<div class="panel"><div class="panel-head"><h2>Coverage — what is missing</h2><span class="sub">{{ cm.gaps|length }}</span></div><div class="panel-body small">
+  {% for g in cm.gaps %}<div style="margin-bottom:4px">{{ chip('missing','') }} {{ g }}</div>{% else %}<span class="muted">Nothing missing from the core record.</span>{% endfor %}
+  {% if cm.renewals %}<p class="muted">{{ cm.renewals|length }} earlier certificate(s) kept as history after a renewal.</p>{% endif %}
+  {% if cm.duplicates %}<p class="muted">{{ cm.duplicates|length }} document(s) found in more than one file: kept once, with every source.</p>{% endif %}</div></div>
+<div>
+<div class="panel"><div class="panel-head"><h2>Add documents</h2></div><div class="panel-body">
+  <form method="post" action="/companies/{{c.id}}/documents" enctype="multipart/form-data" class="row"><input type="hidden" name="next" value="/companies/{{ c.id }}/master"><input type="file" name="files" multiple> <button>Upload</button></form>
+  {% for t in tasks %}<div class="row small" style="margin-top:6px"><span class="status s-{{t.status}}">{{t.status}}</span> {{t.progress or ''}}</div>{% if t.error and t.status!='completed' %}<div class="notice bad small">Processing problem: {{t.error[:300]}}</div>{% endif %}{% endfor %}</div></div>
+{% if cm.maybe_same %}<div class="panel"><div class="panel-head"><h2>Possibly the same person</h2></div><div class="panel-body small">
+<p class="muted" style="margin-top:0">Confirm once and Studio treats them as one; both keep their facts and history. This can be undone.</p>
+{% for p in cm.maybe_same %}<form method="post" action="/companies/{{c.id}}/entities/merge" class="row" style="gap:6px;margin:6px 0"><b>{{ p.a.name }}</b> and <b>{{ p.b.name }}</b> <span class="muted">({{ p.why }})</span>
+<input type="hidden" name="keep_id" value="{{ p.a.id }}"><input type="hidden" name="merge_id" value="{{ p.b.id }}"><input type="hidden" name="reason" value="Same person: {{ p.why }}"><button class="btn secondary sm">Same person</button></form>{% endfor %}</div></div>{% endif %}
 </div></div>
-
-{% if cm.maybe_same %}<div class="card"><h2 style="margin-top:0">Possibly the same person</h2>
-<p class="small muted">Found in different documents with nearly the same name. Confirm once and Studio treats them as one; both keep their facts and history.</p>
-{% for p in cm.maybe_same %}<form method="post" action="/companies/{{c.id}}/entities/merge" class="row small" style="gap:6px;margin:4px 0">
-<b>{{ p.a.name }}</b> and <b>{{ p.b.name }}</b> <span class="muted">({{ p.why }})</span>
-<input type="hidden" name="keep_id" value="{{ p.a.id }}"><input type="hidden" name="merge_id" value="{{ p.b.id }}">
-<input type="text" name="reason" value="Same person: {{ p.why }}" style="width:260px"><button class="secondary">Same person</button></form>{% endfor %}</div>{% endif %}
-{% if cm.conflicts %}<div class="card"><h2 style="margin-top:0">Where the documents disagree</h2>
-<p class="small muted">Nothing is overwritten. The suggested value follows source authority: your confirmation first, then the issuing document itself, then a profile's narrative. Verify the right value below.</p>
-<table><tr><th>About</th><th>Attribute</th><th>Values and their sources</th><th>Suggested</th></tr>
-{% for k in cm.conflicts %}<tr class="small"><td>{{ k.entity }}</td><td class="tag">{{ k.attribute }}</td>
-<td>{% for o in k.options %}<div><b>{{ o.value }}</b> — {{ o.why }}: {% for d, fn, pg in o.sources %}{{ fn }}{% if pg %} p{{pg}}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}
-  <form method="post" action="/facts/{{ o.fact_ids[0] }}/verify" style="display:inline"><button class="link small">this one</button></form></div>{% endfor %}</td>
-<td>{{ k.note }}</td></tr>{% endfor %}</table></div>{% endif %}
-
-{% for sec in cm.sections %}
-<div class="card"><h2 style="margin-top:0">{{ sec.title }} <span class="small muted">({{ sec.rows|length }})</span></h2>
-<table><tr><th style="width:24%">{{ 'Item' }}</th><th>What is known</th><th style="width:26%">Original documents</th></tr>
-{% for it in sec.rows %}<tr><td>{% if it.entity %}<b>{{ it.entity.name }}</b>{% else %}<b>{{ it.label }}</b><div class="small muted">read from the page</div>{% endif %}
-  {% for lab, val, oid in it.links %}<div class="small"><span class="muted">{{ lab }}:</span> {{ val }}</div>{% endfor %}</td>
-<td class="small">{% for f in it.facts %}<div id="fact-{{f.id}}"><span class="tag">{{ f.attribute }}</span> {{ f.value }}
-  <span class="muted" title="{{ f.excerpt or '' }}">· {{ doc_names.get(f.document_id, '') }}{% if f.page %} p{{f.page}}{% endif %}</span>
-  {% if f.review_status == 'verified' %}<span class="q-ok">verified</span>{% elif f.review_status == 'conflicting' %}<span class="q-review">conflicting</span>{% endif %}</div>{% endfor %}</td>
-<td class="small">{% for u in it.units %}<div>{% if u.holding == 'original' %}<span class="q-ok">●</span>{% else %}<span class="q-review">○</span>{% endif %}
-  {{ types.get(u.doc_type,(u.doc_type,))[0] }}{% if u.document_id and u.holding == 'original' %} — <a href="/documents/{{u.document_id}}/source{% if u.page_from %}#page={{u.page_from}}{% endif %}" target="_blank">{{ doc_names.get(u.document_id,'?') }}{% if u.page_from %} p{{u.page_from}}{% endif %}</a>{% endif %}
-  {% if u.holding == 'claim' %}<span class="muted">claim only</span>{% endif %}{% if u.certified %} · certified{% endif %}{% if u.expires_on %} · expires {{ u.expires_on }}{% endif %}{% if u.historical %} · <span class="muted">historical</span>{% endif %}{% if u.confirmed %} · <span class="q-ok">confirmed</span>{% endif %}</div>{% else %}<span class="muted">—</span>{% endfor %}</td></tr>
-{% endfor %}</table>
-{% set named = sec.rows|selectattr('entity')|list %}{% if sec.kind in ('person','project','equipment','organisation') and named|length > 1 %}
-<details class="small"><summary class="muted">Two of these are the same {{ sec.kind }}?</summary>
-<form method="post" action="/companies/{{c.id}}/entities/merge" class="row" style="gap:6px">
-<select name="merge_id">{% for it in named %}<option value="{{ it.entity.id }}">{{ it.entity.name }}</option>{% endfor %}</select> is the same as
-<select name="keep_id">{% for it in named %}<option value="{{ it.entity.id }}">{{ it.entity.name }}</option>{% endfor %}</select>
-<input type="text" name="reason" placeholder="how you know (e.g. same ID number on the CV and CR12)" required style="width:280px"><button class="secondary">Record</button></form>
-<span class="muted">Both keep their facts and history; Studio treats them as one from now on. This can be undone.</span></details>{% endif %}</div>
+{% elif tab == 'conflicts' %}
+<div class="panel"><div class="panel-head"><h2>Where the documents disagree</h2><span class="sub">Source precedence: your confirmation, then the issuing document, then narrative</span></div>
+<table class="facts"><thead><tr><th>About</th><th>Detail</th><th>Values and their sources</th><th>Suggested</th></tr></thead><tbody>
+{% for k in cm.conflicts %}<tr><td class="k">{{ k.entity }}</td><td class="tag">{{ k.attribute }}</td>
+<td>{% for o in k.options %}<div><b>{{ o.value }}</b> — {{ o.why }}: {% for d, fn, pg in o.sources %}<a href="/documents/{{ d }}/source" data-view data-page="{{ pg or 1 }}" data-hl="{{ o.value[:60] }}" data-title="{{ fn }}">{{ fn }}{% if pg %} p{{pg}}{% endif %}</a>{% if not loop.last %}; {% endif %}{% endfor %}
+  <form method="post" action="/facts/{{ o.fact_ids[0] }}/verify" style="display:inline"><button class="linkish small">use this one</button></form></div>{% endfor %}</td><td class="small">{{ k.note }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">No conflicting facts.</td></tr>{% endfor %}</tbody></table></div>
+{% elif tab == 'facts' %}
+{% set ns = namespace(rows=[]) %}{% for etype, ents in grouped.items() %}{% for name, facts in ents.items() %}{% for f in facts %}{% if not q or q|lower in (name ~ ' ' ~ f.attribute ~ ' ' ~ f.value)|lower %}{% set ns.rows = ns.rows + [f] %}{% endif %}{% endfor %}{% endfor %}{% endfor %}
+{% set per = 50 %}{% set pages = ((ns.rows|length + per - 1) // per) or 1 %}
+<form class="toolbar" method="get"><input type="hidden" name="tab" value="facts"><div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search {{ nfacts }} facts"></div><span class="small muted">{{ ns.rows|length }} match{{ '' if ns.rows|length == 1 else 'es' }}</span></form>
+<div class="panel"><table class="facts"><thead><tr><th>About</th><th>Detail</th><th>Value</th><th>Source</th><th>Review</th></tr></thead><tbody>
+{% for f in ns.rows[(pg-1)*per:pg*per] %}<tr id="fact-{{f.id}}"><td class="k">{{ f.entity_name }} <span class="muted small">{{ f.entity_type.replace('_',' ') }}</span></td><td class="tag">{{ f.attribute }}</td><td>{{ f.value[:200] }}</td><td class="small">{{ src(f) }}</td>
+<td><span class="status s-{{f.review_status}}">{{f.review_status}}</span></td></tr>{% endfor %}</tbody></table>
+<div class="pager">Page {{ pg }} of {{ pages }}{% if pg > 1 %}<a class="btn secondary sm" href="?tab=facts&q={{ q|urlencode }}&p={{ pg-1 }}">Previous</a>{% endif %}{% if pg < pages %}<a class="btn secondary sm" href="?tab=facts&q={{ q|urlencode }}&p={{ pg+1 }}">Next</a>{% endif %}</div></div>
+{% elif tab == 'sources' %}
+<div class="panel"><table class="facts"><thead><tr><th>File</th><th>Pages</th><th>Status</th></tr></thead><tbody>{% for d in docs %}<tr><td><a href="/documents/{{d.id}}/source" data-view data-title="{{ d.filename }}" data-context="/view/context/document/{{ d.id }}">{{d.filename}}</a></td><td class="mono small">{{d.page_count}}</td><td><span class="status s-{{ 'completed' if d.status=='facts_extracted' else d.status }}">{{d.status.replace('_',' ')}}</span></td></tr>{% endfor %}</tbody></table></div>
+{% else %}
+{% for sec in cm.sections if sec.kind == tab %}
+<form class="toolbar" method="get"><input type="hidden" name="tab" value="{{ tab }}"><div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search {{ sec.title|lower }}"></div></form>
+{% set rows = sec.rows|selectattr('entity')|list if not q else [] %}
+<div class="panel">
+{% for it in sec.rows if not q or q|lower in ((it.entity.name if it.entity else it.label) ~ ' ' ~ it.facts|map(attribute='value')|join(' '))|lower %}
+<details class="list-item" style="display:block" {{ 'open' if loop.length < 6 }}><summary style="display:flex;gap:12px;align-items:center;font-weight:600"><span class="grow">{{ it.entity.name if it.entity else it.label }}</span><span class="small muted" style="font-weight:400">{{ it.facts|length }} facts · {{ it.originals }} original{{ '' if it.originals == 1 else 's' }}{% if it.verified %} · {{ it.verified }} verified{% endif %}</span></summary>
+<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr) minmax(0,1.2fr);gap:18px;margin-top:10px" class="small">
+  <div>{% for lab, val, oid in it.links %}<div><span class="muted">{{ lab }}:</span> {{ val }}</div>{% else %}<span class="muted">No relationships</span>{% endfor %}</div>
+  <div>{% for f in it.facts %}<div id="fact-{{f.id}}" style="margin-bottom:3px"><span class="tag">{{ f.attribute }}</span> {{ f.value[:160] }} <span class="muted">· {{ src(f) }}</span>{% if f.review_status == 'verified' %} {{ chip('pass','verified') }}{% elif f.review_status == 'conflicting' %} {{ chip('review','conflicting') }}{% endif %}</div>{% endfor %}</div>
+  <div>{% for u in it.units %}<div>{% if u.document_id and u.holding == 'original' %}<a href="/documents/{{u.document_id}}/source" data-view data-page="{{ u.page_from or 1 }}" data-title="{{ types.get(u.doc_type,(u.doc_type,))[0] }}">{{ ic('file','sm') }} {{ types.get(u.doc_type,(u.doc_type,))[0] }}{% if u.page_from %} p{{u.page_from}}{% endif %}</a>{% else %}{{ chip('missing', types.get(u.doc_type,(u.doc_type,))[0] ~ ' · claim only') }}{% endif %}{% if u.certified %} · certified{% endif %}{% if u.expires_on %} · expires {{ u.expires_on }}{% endif %}{% if u.historical %} · <span class="muted">historical</span>{% endif %}</div>{% else %}<span class="muted">No original document</span>{% endfor %}</div>
+</div></details>
 {% endfor %}
-
-<details class="card"><summary><b>All facts, as extracted</b> <span class="small muted">({{ nfacts }})</span></summary>
-{% for etype, ents in grouped.items() %}<h3>{{ etype.replace('_',' ')|title }}</h3>
-<table><tr><th style="width:22%">Entity</th><th style="width:18%">Attribute</th><th>Value</th><th style="width:22%">Source</th><th style="width:10%">Review</th></tr>
-{% for name, facts in ents.items() %}{% for f in facts %}<tr><td>{% if loop.first %}<b>{{name}}</b>{% endif %}</td><td class="tag">{{f.attribute}}</td><td>{{f.value}}</td>
-<td class="small muted" title="{{f.excerpt or ''}}">{{doc_names.get(f.document_id, f.method)}}{% if f.page %} · p{{f.page}}{% endif %}</td>
-<td><span class="status s-{{f.review_status}}">{{f.review_status}}</span>{% if f.review_status!='verified' %}<form method="post" action="/facts/{{f.id}}/verify"><button class="link small">verify</button></form>{% endif %}</td></tr>{% endfor %}{% endfor %}
-</table>{% endfor %}</details>
-
-<div class="card"><h2 style="margin-top:0">Source files</h2><table>{% for d in docs %}<tr><td><a href="/documents/{{d.id}}/source" target="_blank">{{d.filename}}</a></td><td class="small muted">{{d.page_count}} pages</td><td><span class="status s-{{ 'completed' if d.status=='facts_extracted' else d.status }}">{{d.status.replace('_',' ')}}</span></td></tr>{% endfor %}</table></div>
+{% set named = sec.rows|selectattr('entity')|list %}{% if sec.kind in ('person','project','equipment','organisation') and named|length > 1 %}
+<details class="list-item" style="display:block"><summary class="small">Two of these are the same {{ sec.kind }}?</summary>
+<form method="post" action="/companies/{{c.id}}/entities/merge" class="row small" style="gap:6px;margin-top:8px">
+<select name="merge_id" style="width:auto">{% for it in named %}<option value="{{ it.entity.id }}">{{ it.entity.name }}</option>{% endfor %}</select> is the same as
+<select name="keep_id" style="width:auto">{% for it in named %}<option value="{{ it.entity.id }}">{{ it.entity.name }}</option>{% endfor %}</select>
+<input type="text" name="reason" placeholder="how you know (e.g. same ID number on the CV and CR12)" required style="width:300px"><button class="btn secondary sm">Record</button></form></details>{% endif %}
+</div>
+{% endfor %}
+{% endif %}
 {% endblock %}

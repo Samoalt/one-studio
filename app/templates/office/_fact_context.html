@@ -1,0 +1,19 @@
+<h4>Detail</h4>
+<div class="dv-kv"><div><span>About</span>{{ f.entity_name }} <span class="muted">({{ f.entity_type.replace('_',' ') }})</span></div>
+<div><span>{{ f.attribute.replace('_',' ')|capitalize }}</span><b>{{ f.value }}</b></div>
+<div><span>Source</span>{% if d %}{{ d.filename }}{% if f.page %}, page {{ f.page }} <a href="#" data-goto="{{ f.page }}" data-hl="{{ (f.excerpt or f.value)[:90] }}">show</a>{% endif %}{% else %}Entered in Studio{% endif %}</div>
+<div><span>How it was established</span>{{ {'llm_extraction':'Read from the document (quote verified on the page)','manual':'Entered by a person','manual_correction':'Corrected by a person','tender_response':'From a tender answer'}.get(f.method, f.method) }} · {{ f.review_status }}</div>
+{% if f.excerpt %}<div><span>Wording on the page</span><i>“{{ f.excerpt[:300] }}”</i></div>{% endif %}</div>
+{% if me.role != 'viewer' %}
+<h4>Correct the record</h4>
+<form method="post" action="/facts/{{ f.id }}/correct" data-ajax data-reload>
+  <label>Correct value<textarea name="value" rows="3">{{ f.value }}</textarea></label>
+  <label>Why (optional)<input type="text" name="note" placeholder="e.g. as printed on the certificate"></label>
+  <button>Save correction</button></form>
+{% if f.review_status != 'verified' %}<form method="post" action="/facts/{{ f.id }}/confirm" data-ajax data-reload><button class="btn secondary sm">This is correct</button></form>{% endif %}
+{% endif %}
+<h4>History</h4>
+<ul class="timeline small">{% for h in history|reverse %}<li class="{{ 'ok' if not h.superseded_in else '' }}">{{ h.value[:80] }} <span class="muted">· {{ 'current' if not h.superseded_in else 'replaced in v%s'|format(h.superseded_in) }} · {{ h.method.replace('_',' ') }}</span></li>{% endfor %}</ul>
+<h4>Used in</h4>
+<div class="small">{% for jid, title in used %}<div><a href="/jobs/{{ jid }}/forms" target="_top">{{ title }}</a> — tender forms</div>{% else %}<span class="muted">Not used in a prepared tender answer yet.</span>{% endfor %}
+<div class="muted" style="margin-top:6px">Standard CVs and company documents read this record directly.</div></div>

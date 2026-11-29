@@ -26,7 +26,7 @@ from .models import Company, CompanyFact, Job, Membership, Organisation, Task, T
 
 COOKIE = "studio_session"
 SESSION_SECONDS = 12 * 3600
-OPEN = re.compile(r"^/($|login|logout|setup|health|api/version|static/|api/v2/(signup|login|session)$)")
+OPEN = re.compile(r"^/($|login|logout|setup|health|api/version|static/|invite/|api/v2/(signup|login|session)$)")
 ROLES = ("owner", "admin", "member", "viewer")
 
 
@@ -119,6 +119,7 @@ _OWNED = [
     (re.compile(r"^/(?:api/)?companies/(\d+)"), "company"), (re.compile(r"^/tenders/(\d+)"), "tender"),
     (re.compile(r"^/(?:api/)?jobs/(\d+)"), "job"), (re.compile(r"^/facts/(\d+)"), "fact"), (re.compile(r"^/tasks/(\d+)"), "task"),
     (re.compile(r"^/rate-books/(\d+)"), "rate_book"), (re.compile(r"^/documents/(\d+)"), "document"),
+    (re.compile(r"^/api/v2/projects/(\d+)"), "project"), (re.compile(r"^/opportunities/(\d+)"), "tender"),
 ]
 
 
@@ -146,6 +147,10 @@ def owner_org(s, kind: str, oid: int) -> int | None:
         from .models import RateBook
         rb = s.get(RateBook, oid)
         return rb.org_id if rb else None
+    if kind == "project":
+        from .models import Project
+        p = s.get(Project, oid)
+        return p.org_id if p else None
     if kind == "task":
         t = s.get(Task, oid)
         if not t:
@@ -158,6 +163,54 @@ def owner_org(s, kind: str, oid: int) -> int | None:
         if p.get("tender_id"):
             return owner_org(s, "tender", p["tender_id"])
     return None
+
+
+def scope_allows(s, scope: dict, kind: str, oid: int) -> bool:
+    """Build 7: a member limited to assigned companies and bids (Membership.scope) reaches only those records and the
+    documents, facts, tasks and tenders under them. Enforced here, server-side, for every route."""
+    if not scope or not (scope.get("companies") or scope.get("jobs")):
+        return True
+    from .models import Document, Project
+    companies = set(scope.get("companies") or [])
+    jobs = [s.get(Job, j) for j in scope.get("jobs") or []]
+    jobs = [j for j in jobs if j]
+    job_companies = {j.company_id for j in jobs}
+    job_tenders = {j.tender_id for j in jobs}
+    if kind == "company":
+        return oid in companies or oid in job_companies
+    if kind == "job":
+        j = s.get(Job, oid)
+        return bool(j) and (oid in {x.id for x in jobs} or j.company_id in companies)
+    if kind == "tender":
+        if oid in job_tenders:
+            return True
+        return s.query(Job).filter(Job.tender_id == oid, Job.company_id.in_(companies or [0])).first() is not None
+    if kind == "fact":
+        f = s.get(CompanyFact, oid)
+        return bool(f) and scope_allows(s, scope, "company", f.company_id)
+    if kind == "document":
+        d = s.get(Document, oid)
+        if not d:
+            return False
+        if d.owner_type in ("company", "company_section"):
+            return scope_allows(s, scope, "company", d.owner_id)
+        return scope_allows(s, scope, "tender", d.owner_id)
+    if kind == "project":
+        p = s.get(Project, oid)
+        return bool(p) and (scope_allows(s, scope, "job", p.job_id) if p.job_id else scope_allows(s, scope, "company", p.company_id))
+    if kind == "task":
+        t = s.get(Task, oid)
+        if not t:
+            return False
+        if t.job_id:
+            return scope_allows(s, scope, "job", t.job_id)
+        pl = t.payload or {}
+        if pl.get("company_id"):
+            return scope_allows(s, scope, "company", pl["company_id"])
+        if pl.get("tender_id"):
+            return scope_allows(s, scope, "tender", pl["tender_id"])
+        return False
+    return True
 
 
 async def guard(request: Request, call_next):
@@ -177,12 +230,16 @@ async def guard(request: Request, call_next):
         if not u or not m:
             return RedirectResponse("/login", status_code=303)
         request.state.user_id, request.state.org_id, request.state.role = u.id, m.org_id, m.role
+        request.state.scope = (m.scope or {}) if m.role not in ("owner", "admin") else {}
         request.state.user_name, request.state.user_email = u.name, u.email
         request.state.org_name = s.get(Organisation, m.org_id).name
         for rx, kind in _OWNED:
             mm = rx.match(path)
             if mm and owner_org(s, kind, int(mm.group(1))) != m.org_id:
                 # another organisation's record — or none: the same answer, so existence is not revealed
+                return JSONResponse({"detail": "Not found"}, status_code=404)
+            if mm and request.state.scope and not scope_allows(s, request.state.scope, kind, int(mm.group(1))):
+                # outside the member's assigned companies and bids: the same answer as a record that does not exist
                 return JSONResponse({"detail": "Not found"}, status_code=404)
     if request.method == "POST" and m.role == "viewer" and not path.startswith(("/logout",)):
         return JSONResponse({"detail": "Viewers cannot change data"}, status_code=403)

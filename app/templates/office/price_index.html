@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}Construction Price Index{% endblock %}
+{% block width %}wide{% endblock %}
+{% block crumbs %}Cost intelligence / <b>Price index</b>{% endblock %}
+{% block body %}
+<div class="page-head"><div><div class="eyebrow">Source-backed construction price intelligence</div><h1>Construction Price Index</h1><p>Explore construction costs by item, region and period. Figures are only aggregated across comparable observations: the same item and specification, unit, price basis and region. Your private prices are shown to you only and never mixed into shared figures.</p></div></div>
+<form class="toolbar" method="get"><div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Material, construction item or specification"></div>
+  <select name="basis" onchange="this.form.submit()"><option value="">Any basis</option>{% for k, v in blabels.items() %}<option value="{{ k }}" {{ 'selected' if k == basis }}>{{ v }}</option>{% endfor %}</select>
+  <select name="region" onchange="this.form.submit()"><option value="">All regions</option>{% for r in regions %}<option {{ 'selected' if r == region }}>{{ r }}</option>{% endfor %}</select>
+  {% if cats %}<select name="category" onchange="this.form.submit()" style="max-width:220px"><option value="">All categories</option>{% for c in cats %}<option {{ 'selected' if c == category }}>{{ c }}</option>{% endfor %}</select>{% endif %}<button class="btn secondary sm">Search</button></form>
+<div class="split wide-left">
+<div class="rail panel">{% for r in rows %}<a class="list-item {{ 'on' if sel and sel.id == r.id }}" href="?q={{ q|urlencode }}&basis={{ basis }}&region={{ region|urlencode }}&category={{ category|urlencode }}&item={{ r.id }}" style="padding:10px 16px"><div class="grow"><div class="t" style="font-size:13.5px">{{ r.hint[:60] }}</div><div class="s">{{ r.unit }} · {{ blabels.get(r.basis, r.basis) }}{% if r.region %} · {{ r.region }}{% endif %}{% if r.scope == 'private' %} · yours{% endif %}</div></div>
+  <div style="text-align:right"><div class="mono" style="font-weight:600">{{ '{:,.0f}'.format(r.median) }}</div>{% if r.insufficient %}<span class="small" style="color:var(--review-fg)">insufficient</span>{% else %}<span class="small muted">{{ r.n }} obs.</span>{% endif %}</div></a>
+{% else %}<div class="empty">No prices{{ ' for “%s”'|format(q) if q }}. They arrive as market searches run, catalogues are added and pricing runs are approved.</div>{% endfor %}</div>
+<div>{% if sel %}
+<div class="panel"><div class="panel-head"><div><h2>{{ sel.hint }}</h2><div class="sub">{{ sel.unit }} · {{ blabels.get(sel.basis, sel.basis) }}{% if sel.region %} · {{ sel.region }}{% endif %} · {{ 'your private prices — not in shared figures' if sel.scope == 'private' else ('verified supplier catalogue' if sel.scope == 'supplier' else 'shared market observations') }}</div></div>
+  {% if sel.insufficient %}{{ chip('review','Insufficient data') }}{% elif sel.wide %}{{ chip('review','Wide range — check comparability') }}{% else %}{{ chip('pass','Comparable group') }}{% endif %}</div>
+<div class="panel-body">
+  <div class="stats"><div class="stat-tile"><span class="l">Median (KES)</span><span class="v" style="font-size:30px">{{ '{:,.0f}'.format(sel.median) }}</span></div>
+    <div class="stat-tile"><span class="l">Range</span><span class="v" style="font-size:24px">{{ '{:,.0f}'.format(sel.low) }}–{{ '{:,.0f}'.format(sel.high) }}</span></div>
+    <div class="stat-tile"><span class="l">Observations</span><span class="v" style="font-size:30px">{{ sel.n }}</span><span class="n">{{ sel.sources }} independent source{{ '' if sel.sources == 1 else 's' }}{% if sel.dups %} · {{ sel.dups }} repeat{{ '' if sel.dups == 1 else 's' }} ignored{% endif %}</span></div>
+    <div class="stat-tile"><span class="l">Period</span><span class="v" style="font-size:18px">{{ sel.first }} → {{ sel.latest }}</span><span class="n">{% if sel.age is not none %}newest {{ sel.age }} day{{ '' if sel.age == 1 else 's' }} old{% endif %}</span></div></div>
+  {% if sel.insufficient %}<div class="notice warn">{{ ic('alert') }}<div>Fewer than three observations or a single source: shown as observed prices, not as a benchmark.</div></div>{% endif %}
+  {% if sel.wide %}<div class="notice warn">{{ ic('alert') }}<div>The highest price is more than 2.5× the lowest. A median does not correct incomparable inputs — check the specifications and units of the observations below.</div></div>{% endif %}
+  {% if sel.trend|length > 1 %}{% set mx = sel.trend|map(attribute=1)|max %}{% set mn = sel.trend|map(attribute=1)|min %}{% set rng = (mx - mn) or 1 %}{% set w = 640 %}{% set step = w / (sel.trend|length - 1) %}
+  <div class="eyebrow" style="margin:6px 0">Monthly median — same comparable group each month</div>
+  <svg class="chart" viewBox="0 0 700 200" role="img" aria-label="Monthly median price">
+    {% for i in range(5) %}<line x1="40" x2="690" y1="{{ 20 + i * 40 }}" y2="{{ 20 + i * 40 }}" stroke="var(--line)"/><text x="34" y="{{ 24 + i * 40 }}" text-anchor="end" font-size="10" fill="var(--ink-muted)">{{ '{:,.0f}'.format(mx - rng * i / 4) }}</text>{% endfor %}
+    <polyline fill="none" stroke="var(--studio-teal)" stroke-width="2.5" points="{% for m, v, c in sel.trend %}{{ 50 + loop.index0 * step }},{{ 20 + 160 * (mx - v) / rng }} {% endfor %}"/>
+    {% for m, v, c in sel.trend %}<circle cx="{{ 50 + loop.index0 * step }}" cy="{{ 20 + 160 * (mx - v) / rng }}" r="{{ 4 if c > 1 else 3 }}" fill="{{ 'var(--studio-teal)' if c > 1 else '#fff' }}" stroke="var(--studio-teal)" stroke-width="2"><title>{{ m }}: {{ '{:,.0f}'.format(v) }} ({{ c }} obs.)</title></circle><text x="{{ 50 + loop.index0 * step }}" y="196" text-anchor="middle" font-size="10" fill="var(--ink-muted)">{{ m }}</text>{% endfor %}
+  </svg><p class="small muted">Hollow points rest on a single observation: movement there may reflect one quote rather than the market.</p>
+  {% else %}<p class="small muted">Not enough periods to show a trend.</p>{% endif %}
+</div></div>
+<div class="panel"><div class="panel-head"><h3>Underlying observations</h3><span class="sub">Inspect them to judge comparability</span></div>
+<table class="facts"><thead><tr><th>Description as observed</th><th class="r">Price</th><th>Supplier / source</th><th>Date</th></tr></thead><tbody>
+{% for o in sel.obs[:60] %}<tr><td>{{ o.description[:140] }}{% if o.spec %}<div class="small muted">{% for k, v in o.spec.items() %}{{ k }} {{ v|join('/') if v is iterable and v is not string else v }} {% endfor %}</div>{% endif %}</td><td class="r mono">{{ '{:,.2f}'.format(o.price) }}</td><td class="small">{{ o.supplier or '—' }}<div class="muted">{{ labels.get(o.source, o.source) }}{{ ' · QS-approved tender rate (reference, not a market transaction)' if o.source == 'approved_tender_rate' }}</div></td><td class="small mono">{{ o.observed_on }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="panel"><div class="empty">Select an item.</div></div>{% endif %}</div></div>
+<p class="small muted">This is source-backed price intelligence, not a formal aggregate index: a published index would need a defined basket, weights and a fixed methodology.</p>
+{% endblock %}

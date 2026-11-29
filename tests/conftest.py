@@ -16,6 +16,12 @@ QS_DIR = os.path.join(ROOT, "services", "qs-boq")
 @pytest.fixture(scope="session")
 def qs_engine():
     from app.config import settings
+    if os.getenv("QS_ENGINE_URL"):  # development: reuse an engine that is already running (and keeps its jobs)
+        old = settings.boq_service_url
+        object.__setattr__(settings, "boq_service_url", os.environ["QS_ENGINE_URL"])
+        yield {"url": os.environ["QS_ENGINE_URL"], "jobs_dir": os.getenv("QS_ENGINE_JOBS", "")}
+        object.__setattr__(settings, "boq_service_url", old)
+        return
     with socket.socket() as sk:
         sk.bind(("127.0.0.1", 0))
         port = sk.getsockname()[1]

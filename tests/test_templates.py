@@ -299,7 +299,7 @@ def test_template_flow():
     client.post(f"/jobs/{jid}/verdicts", files={"file": ("b.xlsx", buf.getvalue())})
     assert _answers(jid)["ELI-1.1/tenderer_name"].verdict == "correct"
     # Evidence requests and coverage on the job page
-    page = client.get(f"/jobs/{jid}")
+    page = client.get(f"/jobs/{jid}/advanced")
     assert "Documents that would complete this tender" in page.text and "Form coverage" in page.text
 
     # Financial Examiner: current assets above total assets are flagged on both figures, never corrected silently

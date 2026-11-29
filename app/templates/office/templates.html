@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}Document templates{% endblock %}
+{% block width %}wide{% endblock %}
+{% block crumbs %}Settings / <b>Document templates</b>{% endblock %}
+{% block body %}
+{% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}
+<div class="page-head"><div><div class="eyebrow">Settings</div><h1>Document templates</h1><p>Choose how Studio presents the documents it generates. Templates style Studio's own pages — covers, letterheads, dividers, CVs, profiles — and never alter a prescribed tender form's wording or structure.</p></div></div>
+<div class="cols" style="grid-template-columns:360px minmax(0,1fr)">
+<div>
+  <div class="panel"><div class="panel-head"><h3>Default style</h3><span class="sub">style version {{ tpl_version }}</span></div><div class="panel-body">
+    <form method="post" action="/templates/theme" style="display:flex;flex-direction:column;gap:8px"><input type="hidden" name="company" value="{{ c.id if c else 0 }}">
+    {% for name, pal in themes.items() %}<label class="opt" style="display:flex;align-items:center;gap:10px;cursor:pointer;margin:0"><input type="radio" name="theme" value="{{ name }}" {{ 'checked' if name == theme }} {{ 'disabled' if me.role not in ('owner','admin') }}>
+      <span style="display:inline-block;width:28px;height:28px;border-radius:6px;background:{{ pal[0] }}"></span><span style="display:inline-block;width:14px;height:28px;border-radius:4px;background:{{ pal[1] }}"></span><b>{{ {'forest':'Professional (forest)','laterite':'Classic (laterite)','cobalt':'Corporate (cobalt)','graphite':'Minimal (graphite)'}.get(name, name|title) }}</b></label>{% endfor %}
+    {% if me.role in ('owner','admin') %}<button class="btn secondary sm" style="align-self:flex-start">Save default style</button>{% endif %}</form>
+    <p class="small muted">Each generated document records the style version it used; changing the style never rewrites earlier documents.</p></div></div>
+  {% if c %}<div class="panel"><div class="panel-head"><h3>Company identity</h3>
+    <select onchange="location.href='?company='+this.value" style="width:auto;min-height:32px">{% for x in companies %}<option value="{{ x.id }}" {{ 'selected' if x.id == c.id }}>{{ x.name }}</option>{% endfor %}</select></div><div class="panel-body">
+    <div class="ident" style="margin-bottom:12px">{% if logo %}<span class="avatar-lg logo" style="background-image:url('{{ logo }}')"></span>{% else %}<span class="avatar-lg">{{ c.name[:1] }}</span>{% endif %}<div class="small">{{ c.name }}<br><span class="muted">Logo, colours and letterhead apply to this company's documents only.</span></div></div>
+    {% if me.role in ('owner','admin') %}
+    <form method="post" action="/companies/{{ c.id }}/execution/assets" enctype="multipart/form-data" class="row small" style="margin-bottom:10px"><input type="hidden" name="kind" value="logo"><input type="file" name="file" accept=".png,.jpg" required><button class="btn secondary sm">Upload logo</button></form>
+    <form method="post" action="/templates/branding/{{ c.id }}" style="display:flex;flex-direction:column;gap:8px" class="small">
+      <div class="form-grid"><label>Primary colour<input type="color" name="primary" value="{{ (c.branding or {}).get('primary') or '#153D32' }}" style="height:40px"></label><label>Accent colour<input type="color" name="accent" value="{{ (c.branding or {}).get('accent') or '#75AB83' }}" style="height:40px"></label></div>
+      <label>Tagline under the name<input type="text" name="tagline" value="{{ (c.branding or {}).get('tagline') or '' }}"></label>
+      <label>Letterhead line<input type="text" name="letterhead" value="{{ (c.branding or {}).get('letterhead') or '' }}"></label>
+      <button class="btn secondary sm" style="align-self:flex-start">Save identity</button></form>{% else %}<p class="small muted">An administrator manages company identity.</p>{% endif %}
+  </div></div>{% endif %}
+</div>
+<div>
+  <div class="toolbar"><h2 class="grow" style="font-family:var(--font-display);font-size:22px;margin:0">Previews {{ '— ' ~ c.name if c }}</h2><span class="small muted">Rendered now from the template and representative data. Open any preview; try long content to check wrapping and page breaks.</span></div>
+  <div class="thumbs" style="grid-template-columns:repeat(auto-fill,minmax(190px,1fr))">
+  {% for k, label in previews %}{% set u = '/templates/preview/%s.pdf?company=%s'|format(k, c.id if c else 0) %}
+    <div><a class="thumb" href="{{ u }}" data-view data-title="{{ label }}" data-sub="Representative data · {{ theme }}" data-versions='[{"label":"Short content","u":"{{ u }}"},{"label":"Long content","u":"{{ u }}&long=1"}]'>
+      <span class="img"><img loading="lazy" alt="" src="/view/thumb?u={{ u|urlencode }}"></span><b>{{ label }}</b><small>Preview →</small></a></div>{% endfor %}
+  </div>
+</div></div>
+{% endblock %}

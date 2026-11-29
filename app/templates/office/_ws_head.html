@@ -1,0 +1,14 @@
+{% from "_ui.html" import ic, chip %}
+{% from "office/_bits.html" import bid_chip, deadline, stepper %}
+{% set b = ws.b %}
+<div class="ws-head" style="margin-bottom:4px">
+  <div class="crumb"><a href="/tenders">My tenders</a> / {{ b.company.name }}</div>
+  <div class="row" style="justify-content:space-between;align-items:flex-end;flex-wrap:wrap">
+    <div><h1 style="font-family:var(--font-display);font-size:30px;letter-spacing:-.02em;margin:2px 0 4px">{{ b.title }}{% if b.lot %} · {{ b.lot }}{% endif %}</h1>
+      <div class="row small" style="gap:8px;flex-wrap:wrap"><span class="muted">{{ b.company.name }}{% if b.reference %} · <span class="mono">{{ b.reference }}</span>{% endif %}</span>{{ bid_chip(b) }} {{ deadline(b) }}{% if b.revisions %}<span class="chip chip-neutral">Latest draft: revision {{ b.revisions }}</span>{% endif %}{% if b.historical %}<span class="chip chip-neutral">Historical tender</span>{% endif %}</div></div>
+    <div class="row">{% if b.project %}<a class="btn ghost sm" href="/studio-open/{{ b.project.id }}">{{ ic('spark','sm') }} AutoCompile activity</a>{% endif %}<a class="btn ghost sm" href="/jobs/{{ b.id }}/advanced">{{ ic('gear','sm') }} Advanced diagnostics</a></div>
+  </div>
+</div>
+{% if ws.stale_company %}<div class="notice warn" style="margin-top:10px">{{ ic('refresh') }}<div class="grow">The company's records changed since this tender was prepared (new documents, declarations or corrections). Refresh to use them — affected forms and outputs are marked for regeneration; your approved answers and manual edits are kept.</div>
+  <form method="post" action="/jobs/{{ b.id }}/refresh_company"><button class="btn sm">Refresh company records</button></form></div>{% endif %}
+<div class="tabbar" style="margin-top:14px">{% for key, label, suffix in ws.tabs %}<a href="/jobs/{{ b.id }}{{ suffix }}" class="{{ 'on' if ws_tab == key }}">{{ label }}</a>{% endfor %}</div>

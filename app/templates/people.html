@@ -1,23 +1,20 @@
 {% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
 {% block title %}Personnel · {{c.name}}{% endblock %}
+{% block crumbs %}<a href="/companies">My companies</a> / <a href="/companies/{{ c.id }}">{{ c.name }}</a> / <b>Personnel &amp; CVs</b>{% endblock %}
 {% block body %}
-<p class="small"><a href="/companies/{{c.id}}">← {{c.name}}</a></p>
-<h1>Personnel &amp; CVs</h1>
-<p class="muted">One record per person, linked to the documents it was read from. The standard CV below and the tender's own personnel forms (PER-1, PER-2) read the same record: correct a qualification or project once, and every output follows.</p>
-{% if msg %}<div class="warn ok-msg">{{msg}}</div>{% endif %}
-<div class="tabs"><a href="/companies/{{c.id}}">Company Master</a><a href="/companies/{{c.id}}/vault">Evidence library</a><a href="/companies/{{c.id}}/people" class="on">Personnel &amp; CVs</a><a href="/companies/{{c.id}}/execution">Stamps &amp; signatures</a></div>
-<div class="card"><table><tr><th>Person</th><th>Position</th><th>Record</th><th>Evidence to add</th><th>Standard CV</th></tr>
-{% for p in people %}<tr class="small"><td><b>{{p.name}}</b>{% if p.corporate_only %}<div class="chip-line review">Corporate officer — not a technical nominee without evidence</div>{% endif %}
-{% if p.possibly_same %}<div class="chip-line review">Possibly the same person as {{ p.possibly_same|join(', ') }} — confirm in the Company Master</div>{% endif %}</td>
-<td>{{ p.position or '—' }}</td><td>{{p.facts}} facts · {{p.projects}} project(s)</td>
-<td>{% for m in p.missing %}<div class="muted">• {{m}}</div>{% else %}<span class="muted">Complete</span>{% endfor %}</td>
-<td><a href="/companies/{{c.id}}/people/{{p.id}}/cv.pdf" target="_blank">View</a> · <a href="/companies/{{c.id}}/people/{{p.id}}/cv.pdf?download=1">Download</a></td></tr>
-{% else %}<tr><td colspan="5" class="small muted">No people in the Company Master yet. Upload CVs, a CR12 or a company profile.</td></tr>{% endfor %}</table></div>
-{% if me.role in ('owner','admin') %}<div class="card"><h2 style="margin-top:0">Document identity</h2>
-<p class="small muted">The logo and colours used on CVs and company documents. They never change the wording or structure of a prescribed tender form. Upload the logo under Stamps &amp; signatures.</p>
-<form method="post" action="/companies/{{c.id}}/branding" class="row small" style="gap:8px">
-<label>Primary colour <input name="primary" value="{{ (c.branding or {}).get('primary') or '#153D32' }}" pattern="#[0-9A-Fa-f]{6}" style="width:100px"></label>
-<label>Accent <input name="accent" value="{{ (c.branding or {}).get('accent') or '#75AB83' }}" pattern="#[0-9A-Fa-f]{6}" style="width:100px"></label>
-<label>Letterhead line <input name="letterhead" value="{{ (c.branding or {}).get('letterhead') or '' }}" style="width:320px"></label><button class="secondary">Save</button></form>
-<form method="post" action="/companies/{{c.id}}/execution/assets" enctype="multipart/form-data" class="row small" style="gap:6px;margin-top:8px"><input type="hidden" name="kind" value="logo">Logo <input type="file" name="file" accept=".png,.jpg" required><button class="secondary">Upload logo</button></form></div>{% endif %}
+{% if msg %}<div class="notice ok">{{msg}}</div>{% endif %}
+<div class="page-head"><div><div class="eyebrow">{{ c.name }}</div><h1>Personnel &amp; CVs</h1><p>One record per person, linked to the documents it was read from. The standard CV and the tender's personnel forms read the same record.</p></div>
+  <div class="acts"><a class="btn ghost" href="/templates?company={{ c.id }}">CV template &amp; branding</a></div></div>
+<div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">
+{% for p in people %}
+<div class="tile">
+  <div class="ident"><span class="avatar-lg" style="width:44px;height:44px;font-size:18px">{{ p.name[:1] }}</span><div style="min-width:0"><b style="display:block">{{ p.name }}</b><small>{{ p.position or 'Position not recorded' }}</small></div></div>
+  <div class="row small muted" style="gap:12px"><span>{{ p.facts }} details</span><span>{{ p.projects }} project{{ '' if p.projects == 1 else 's' }}</span></div>
+  <div class="row" style="gap:6px;flex-wrap:wrap">{% if p.corporate_only %}{{ chip('review','Corporate officer') }}{% endif %}{% if p.possibly_same %}{{ chip('review','Possible duplicate') }}{% endif %}{% if p.missing %}{{ chip('missing', p.missing|length|string + ' to add') }}{% else %}{{ chip('pass','Complete') }}{% endif %}</div>
+  {% if p.possibly_same %}<small>Possibly the same as {{ p.possibly_same|join(', ') }} — <a href="/companies/{{ c.id }}/master?tab=person">confirm in the Company Master</a></small>{% endif %}
+  <div class="foot"><a class="btn sm" href="/companies/{{ c.id }}/people/{{ p.id }}">Open profile</a><a class="btn secondary sm" href="/companies/{{ c.id }}/people/{{ p.id }}/cv.pdf" data-view data-title="Standard CV — {{ p.name }}">{{ ic('eye','sm') }} CV</a></div>
+</div>
+{% else %}<div class="panel" style="grid-column:1/-1"><div class="empty"><b>No people yet</b>Upload CVs, a CR12 or a company profile on the company page.</div></div>{% endfor %}
+</div>
 {% endblock %}

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip, thumb %}
+{% block title %}{{ tb.t.title }}{% endblock %}
+{% block crumbs %}{% if job %}<a href="/tenders">My tenders</a> / {{ tb.t.title }} / <b>Tender</b>{% else %}<a href="/opportunities">Opportunities</a> / <b>{{ tb.t.title }}</b>{% endif %}{% endblock %}
+{% macro srcl(f, label='source') -%}{% if f.document_id %}<a href="/documents/{{ f.document_id }}/source" data-view data-page="{{ f.page or 1 }}" data-hl="{{ (f.excerpt or f.value)[:90] }}" data-title="Tender document" data-context="/view/context/document/{{ f.document_id }}" class="small">{{ ic('file','sm') }} {{ label }}{% if f.page %} · p{{ f.page }}{% endif %}</a>{% endif %}{%- endmacro %}
+{% block body %}
+{% if not job %}<div class="page-head"><div><div class="eyebrow">Tender Master</div><h1>{{ tb.t.title }}</h1><p>What Studio understood about this procurement, each item linked to the page it came from.</p></div>
+  <div class="acts"><a class="btn ghost" href="/tenders/{{ tb.t.id }}/register">{{ ic('gear','sm') }} Technical register</a></div></div>{% endif %}
+{% if ch %}<div class="notice {{ 'info' if ch.reading else 'warn' }}">{{ ic('refresh') }}<div><b>Version {{ tb.t.version }} — addendum{{ ' (Studio is reading it; this page refreshes)' if ch.reading }}.</b>
+  {% if not ch.reading %}{{ ch.changed|length }} particular{{ '' if ch.changed|length == 1 else 's' }} changed, {{ ch.added|length }} criteria added, {{ ch.removed|length }} removed compared with <a href="/tenders/{{ ch.prev.id }}">version {{ ch.prev.version }}</a> (kept unchanged).
+  {% for k, a, b2 in ch.changed[:6] %}<div class="small">• {{ k.replace('_',' ')|capitalize }}: <s>{{ (a or '—')[:80] }}</s> → <b>{{ (b2 or '—')[:80] }}</b></div>{% endfor %}
+  {% for c in ch.added[:4] %}<div class="small">+ {{ c[0] }}: {{ c[1][:120] }}</div>{% endfor %}{% for c in ch.removed[:4] %}<div class="small">− {{ c[0] }}: {{ c[1][:120] }}</div>{% endfor %}
+  {% if ch.affected %}<div class="small" style="margin-top:6px"><b>Affected bids</b> (prepared on version {{ ch.prev.version }}): {% for b in ch.affected %}<a href="/jobs/{{ b.id }}">{{ b.company.name }}</a>{{ ', ' if not loop.last }}{% endfor %} — their forms, pricing and submission need preparing on this version.</div>{% endif %}{% endif %}</div></div>{% endif %}
+<div class="panel"><div class="panel-head"><h2>About this tender</h2>{% if job %}<a class="small" href="/tenders/{{ tb.t.id }}/register">Technical register (advanced) →</a>{% endif %}</div><div class="panel-body"><div class="kvs">
+  <div><span>Tender reference</span><b class="mono">{{ tb.t.reference or (tb.facts.tender_reference.value if tb.facts.tender_reference else '—') }}</b></div>
+  <div><span>Procuring entity</span><b>{{ tb.facts.procuring_entity.value if tb.facts.procuring_entity else '—' }}</b></div>
+  <div><span>Closing date</span><b>{{ tb.closing_text or 'Not found' }}</b></div>
+  <div><span>Status</span><b>{{ 'Historical tender' if tb.historical else ('Open' if tb.closing else 'Closing date not found') }} · version {{ tb.t.version }}</b></div>
+</div></div></div>
+<div class="cols">
+<div>
+{% for sec in tb.sections %}{% if sec.facts or sec.key in ('eligibility','submission') %}
+<details class="panel" {{ 'open' if loop.index <= 3 }}><summary class="panel-head" style="cursor:pointer;list-style:none"><div><h2>{{ sec.title }}</h2><div class="sub">{{ sec.sub }}</div></div><span class="chip chip-neutral">{{ sec.facts|length }}</span></summary>
+  <table class="facts"><tbody>{% for f in sec.facts %}<tr><td class="k">{{ f.key.replace('_',' ')|capitalize }}</td><td style="white-space:pre-line">{{ f.value[:900] }}</td><td style="width:110px">{{ srcl(f, 'page') }}</td></tr>{% endfor %}
+  {% if sec.key == 'submission' %}{% for k, v in tb.ins.items() if v and k != 'two_envelope' %}<tr><td class="k">{{ k.replace('_',' ')|capitalize }}</td><td>{{ v }}</td><td class="small muted">read from the text</td></tr>{% endfor %}
+  {% if tb.ins.two_envelope %}<tr><td class="k">Envelopes</td><td>Separate technical and financial envelopes</td><td></td></tr>{% endif %}{% endif %}
+  {% if not sec.facts and not (sec.key == 'submission' and tb.ins) %}<tr><td colspan="3" class="muted">Nothing read for this section yet.</td></tr>{% endif %}</tbody></table></details>
+{% endif %}{% endfor %}
+<div class="panel"><div class="panel-head"><h2>Qualification criteria</h2><span class="sub">{{ tb.criteria|length }} testable criteria, each linked to its clause</span></div>
+  <table class="facts"><thead><tr><th>Category</th><th>Requirement</th><th>Clause</th></tr></thead><tbody>
+  {% for c in tb.criteria %}<tr><td class="k">{{ c.category|capitalize }} · {{ c.subject }}</td><td>{{ c.requirement[:400] }}</td><td>{% if c.document_id %}<a href="/documents/{{ c.document_id }}/source" data-view data-page="{{ c.page or 1 }}" data-hl="{{ (c.excerpt or c.requirement)[:90] }}" data-title="Tender clause" class="small">{{ ic('file','sm') }} p{{ c.page }}</a>{% endif %}</td></tr>
+  {% else %}<tr><td colspan="3" class="muted">No machine-testable criteria extracted{{ ' (none found)' if tb.t.criteria_status == 'none_found' }}.</td></tr>{% endfor %}</tbody></table></div>
+</div>
+<div>
+<div class="panel"><div class="panel-head"><h2>Documents and addenda</h2></div><div class="panel-body">
+  <div class="thumbs" style="grid-template-columns:repeat(2,1fr)">{% for d in tb.docs %}{{ thumb('/documents/%s/source'|format(d.id), d.filename, (d.page_count or 0)|string ~ ' pages · version ' ~ tb.t.version) }}{% else %}<span class="muted small">No documents.</span>{% endfor %}</div>
+  {% if me.role != 'viewer' %}<form method="post" action="/tenders/{{ tb.t.id }}/addendum" enctype="multipart/form-data" style="margin-top:14px" class="small">
+    <b>Received an addendum?</b> <p class="muted" style="margin:4px 0 8px">Upload it as a new version: the earlier version and its requirements are kept, and Studio lists what changed and which outputs are affected.</p>
+    <input type="file" name="files" multiple required> <button class="btn secondary sm">Add addendum</button></form>{% endif %}</div></div>
+<div class="panel"><div class="panel-head"><h3>Prescribed forms</h3><span class="sub">{{ tb.forms|length }}</span></div>
+  {% for f in tb.forms[:30] %}<div class="list-item"><div class="grow"><div class="t" style="font-weight:500;font-size:13.5px">{{ f.code }} · {{ f.title[:70] }}</div><div class="s">{{ f.status }}{% if f.status_reason %} — {{ f.status_reason[:80] }}{% endif %}</div></div>
+    {% if f.document_id %}<a href="/documents/{{ f.document_id }}/source" data-view data-page="{{ f.page_start }}" data-title="{{ f.code }} — original form" class="btn ghost sm">{{ ic('eye','sm') }}</a>{% endif %}</div>{% endfor %}</div>
+{% if jobs %}<div class="panel"><div class="panel-head"><h3>Bids on this tender</h3></div>{% for b in jobs %}<a class="list-item" href="/jobs/{{ b.id }}"><div class="grow"><div class="t">{{ b.company.name }}</div><div class="s">{{ b.label }}</div></div></a>{% endfor %}</div>{% endif %}
+</div></div>
+{% endblock %}

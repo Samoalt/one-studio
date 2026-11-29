@@ -384,12 +384,14 @@ def _letterhead(s, job) -> dict:
             "telephone": get("telephone", "phone"), "email": get("email")}
 
 
-def forms_docx(job_id: int, mode: str = "clean") -> bytes:
+def forms_docx(job_id: int, mode: str = "clean", form_id: int | None = None) -> bytes:
     with session_scope() as s:
         job = s.get(Job, job_id)
         tender = s.get(Tender, job.tender_id)
         from .preparation import job_forms
         forms = job_forms(s, job).order_by(Form.document_id, Form.page_start, Form.id).all()
+        if form_id:
+            forms = [f for f in forms if f.id == form_id]
         answers = {a.field_id: a for a in s.query(Answer).filter_by(job_id=job_id).all()}
         lh = _letterhead(s, job)
         R = Renderer(mode)

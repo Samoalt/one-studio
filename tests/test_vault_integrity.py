@@ -304,4 +304,4 @@ def test_possible_duplicate_people_are_suggested():
     assert pairs[frozenset(("Alexander Kimani Kanyi", "Alexander Kimani Kangi"))] == "one name differs by a letter"
     assert pairs[frozenset(("David Kiarie Mwangi", "David Mwangi Kiarie"))] == "same names in a different order"
     assert len(pairs) == 2
-    assert "Possibly the same person" in client.get(f"/companies/{cid}").text
+    assert "Possibly the same person" in client.get(f"/companies/{cid}/master").text

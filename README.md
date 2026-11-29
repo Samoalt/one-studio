@@ -175,6 +175,16 @@ cd services/qs-boq && pytest -q                                         # QS eng
 
 ---
 
+## 4g. What build 7 contains (1.8.0): Your Office and the Universal Document Viewer
+
+Your Office is reorganised around the work: Overview, Opportunities, My tenders, My companies, Action centre;
+Cost intelligence (Rate books, Price library, Price index); Settings (Document templates, Organisation & team).
+Each tender opens on its working output (the tender workstation) with Tender, Requirements, Forms, Commercial,
+Technical, Documents, Submission and Instructions; the engineering diagnostics moved to `/jobs/{id}/advanced`.
+Every internal document opens inside Studio in one viewer (thumbnails, zoom, rotation, search, source highlighting,
+compare, versions, replace, explicit download), fetched through its own route so access rules are unchanged.
+See `docs/BUILD7_ACCEPTANCE.md` for the coverage matrix, migration, rollback and the defect register.
+
 ## 4f. What build 6 contains (1.7.0): the contractor platform
 
 The Complete Journey interface is served at `/` (public landing, sign-up, onboarding, home, wizard, AutoCompile,

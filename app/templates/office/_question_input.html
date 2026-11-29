@@ -1,0 +1,8 @@
+{% set q = x.q if x is defined and x.q else q %}
+{% if q.answer_type in ('selection','yes_no') and q.options %}<div class="opt-row">{% for o in q.options %}<label><input type="radio" name="q_{{ q.id }}" value="{{ o.value if o is mapping else o }}" {{ 'checked' if q.suggested == (o.value if o is mapping else o) }}> {{ o.label if o is mapping else o }}</label>{% endfor %}</div>
+{% elif q.answer_type == 'yes_no' %}<div class="opt-row"><label><input type="radio" name="q_{{ q.id }}" value="yes"> Yes</label><label><input type="radio" name="q_{{ q.id }}" value="no"> No</label></div>
+{% elif q.answer_type == 'multi_selection' and q.options %}<div class="opt-row">{% for o in q.options %}<label><input type="checkbox" name="q_{{ q.id }}" value="{{ o.value if o is mapping else o }}"> {{ o.label if o is mapping else o }}</label>{% endfor %}</div>
+{% elif q.answer_type == 'narrative' %}<textarea name="q_{{ q.id }}" rows="3" style="margin-top:8px">{{ q.suggested if q.suggested is string else '' }}</textarea>
+{% elif q.answer_type == 'date' %}<input type="date" name="q_{{ q.id }}" style="margin-top:8px">
+{% else %}<input type="text" name="q_{{ q.id }}" value="{{ q.suggested if q.suggested is string else '' }}" style="margin-top:8px">{% endif %}
+{% if q.suggested and q.suggestion_reason %}<div class="small muted" style="margin-top:4px">Studio suggests this because {{ q.suggestion_reason[:200] }} — check it.</div>{% endif %}

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% from "office/_bits.html" import kind_chip %}
+{% block title %}Action centre{% endblock %}
+{% block crumbs %}Your office / <b>Action centre</b>{% endblock %}
+{% block body %}
+<div class="page-head"><div><div class="eyebrow">Work coordination</div><h1>Action centre</h1><p>Everything Studio needs from you and your team — across every company and tender. Checks Studio could complete itself are not listed.</p></div></div>
+<div class="tabbar">
+  {% for k, label in kinds %}<a href="/actions?kind={{ k }}{{ '&company=%s'|format(company) if company }}{{ '&mine=1' if mine }}" class="{{ 'on' if kind == k }}">{{ label }} <span class="count">{{ counts.get(k, 0) }}</span></a>{% endfor %}
+</div>
+<form class="toolbar" method="get"><input type="hidden" name="kind" value="{{ kind }}">
+  <select name="company" onchange="this.form.submit()"><option value="0">All companies</option>{% for c in companies %}<option value="{{ c.id }}" {{ 'selected' if c.id == company }}>{{ c.name }}</option>{% endfor %}</select>
+  <label class="row small" style="gap:6px"><input type="checkbox" name="mine" value="1" {{ 'checked' if mine }} onchange="this.form.submit()"> Assigned to me</label>
+</form>
+<div class="cols" style="grid-template-columns:minmax(0,1fr) 300px">
+<div class="panel">
+  {% for a in rows %}
+  <div class="list-item" id="a-{{ a.key }}" style="align-items:flex-start">
+    <div class="grow">
+      <div class="row" style="gap:8px;flex-wrap:wrap">{{ kind_chip(a.kind) }}{% if a.work != 'open' %}{{ chip('blue', a.work.replace('_',' ')) }}{% endif %}{% if a.due %}<span class="chip chip-neutral">Due {{ a.due }}</span>{% endif %}{% if a.labels %}<span class="tag">{{ a.labels|join(', ') }}</span>{% endif %}</div>
+      <div class="t" style="margin-top:6px">{{ a.title }}</div>
+      <div class="s">{{ a.where }}{% if a.reason %} · {{ a.reason }}{% endif %}</div>
+      {% if a.kind == 'mandatory' %}<div class="s" style="color:var(--fail-fg)">A mandatory requirement: it stays here until the record that answers it changes.</div>{% endif %}
+      {% if a.kind == 'problem' %}<div class="s">This is Studio's processing failure, not missing information from you. Retry it from the workspace's diagnostics.</div>{% endif %}
+      {% if a.history %}<details class="small" style="margin-top:6px"><summary>History ({{ a.history|length }})</summary><ul class="timeline" style="margin-top:8px">{% for h in a.history|reverse %}<li>{{ h.at }} · {{ h.by }} — {% for k, v in h.items() if k not in ('at','by') %}{{ k }}: {{ v }}{{ '; ' if not loop.last }}{% endfor %}</li>{% endfor %}</ul></details>{% endif %}
+      {% if a.kind != 'problem' %}
+      <form method="post" action="/actions/{{ a.key }}" class="row small" style="margin-top:8px;gap:6px"><input type="hidden" name="back" value="/actions?kind={{ kind }}#a-{{ a.key }}">
+        <select name="assignee" style="width:auto;min-height:32px"><option value="">Unassigned</option>{% for m in members %}<option {{ 'selected' if m == a.assignee }}>{{ m }}</option>{% endfor %}</select>
+        <input type="date" name="due" value="{{ a.due or '' }}" style="width:auto;min-height:32px">
+        <select name="status" style="width:auto;min-height:32px">{% for s in ['open','in_progress','waiting'] %}<option value="{{ s }}" {{ 'selected' if s == a.work }}>{{ s.replace('_',' ') }}</option>{% endfor %}</select>
+        <button class="btn secondary sm">Save</button></form>{% endif %}
+    </div>
+    <div class="row">{% if a.doc_url %}<a class="btn ghost sm" href="{{ a.doc_url }}" data-view data-title="{{ a.title }}">{{ ic('eye','sm') }} View</a>{% endif %}<a class="btn sm" href="{{ a.url }}">Resolve {{ ic('arrow','sm') }}</a></div>
+  </div>
+  {% else %}
+  <div class="empty"><b>Nothing here</b>{{ 'Studio has everything it needs for now.' if kind == 'all' else 'No actions of this kind.' }}</div>
+  {% endfor %}
+</div>
+<div>
+  <div class="panel"><div class="panel-head"><h3>Studio is working</h3></div><div class="panel-body small">
+    {% for p in running %}<div style="margin-bottom:8px">{{ chip('working','Running') }} <a href="/studio-open/{{ p.id }}">{{ p.title }}</a></div>{% else %}<span class="muted">No AutoCompile session is running.</span>{% endfor %}
+    <p class="muted" style="margin:10px 0 0">Processing activity is managed separately from your tasks. When Studio finishes a step that needs you, it appears in this list.</p></div></div>
+  <div class="notice">{{ ic('alert') }}<div>Resolving an action happens in its own workspace — uploading the document, answering or approving there updates the records and re-checks every affected tender.</div></div>
+</div>
+</div>
+{% endblock %}

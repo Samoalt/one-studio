@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip, thumb %}
+{% block title %}Documents · {{ c.name }}{% endblock %}
+{% block crumbs %}<a href="/companies">My companies</a> / <a href="/companies/{{ c.id }}">{{ c.name }}</a> / <b>Documents</b>{% endblock %}
+{% block body %}
+<div class="page-head"><div><div class="eyebrow">{{ c.name }}</div><h1>Document library</h1><p>Every original document on file. Documents found inside a bundle (a profile carrying its certificates) are listed at their own pages. Originals are never altered.</p></div>
+  <div class="acts"><a class="btn ghost" href="/companies/{{ c.id }}/vault">Evidence library (advanced)</a></div></div>
+<form class="toolbar" method="get"><div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search documents"></div>
+  <select name="t" onchange="this.form.submit()"><option value="">All types</option>{% for k, v in types.items() %}<option value="{{ k }}" {{ 'selected' if k == t }}>{{ v[0] }}</option>{% endfor %}</select></form>
+<div class="panel"><div class="panel-body">
+<div class="thumbs" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">
+{% for d in docs %}<div>
+  <a class="thumb" href="{{ d.url }}" data-view data-title="{{ d.title }}" data-sub="{{ c.name }}" data-page="{{ d.page }}" data-context="/view/context/document/{{ d.doc.id }}" id="doc-{{ d.doc.id }}">
+    <span class="img"><img loading="lazy" alt="" src="/view/thumb?u={{ d.url|urlencode }}&n={{ d.page }}"><span class="badge">{{ chip(d.chip, d.label) }}</span></span><b>{{ d.title }}</b><small>{{ d.note }}</small></a></div>
+{% else %}<div class="empty" style="grid-column:1/-1"><b>No documents</b>Upload documents from the company page.</div>{% endfor %}
+</div></div></div>
+{% if open_doc %}<script>document.addEventListener('DOMContentLoaded',()=>{const a=document.getElementById('doc-{{ open_doc }}');if(a)a.click();});</script>{% endif %}
+{% endblock %}

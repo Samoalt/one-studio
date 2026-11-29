@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}Requirements · {{ tender.title }}{% endblock %}
+{% block width %}wide{% endblock %}
+{% block crumbs %}<a href="/tenders">My tenders</a> / {{ tender.title }} / <b>Requirements</b>{% endblock %}
+{% macro st(status) -%}
+{%- set m = {'established':('pass','Established'),'verified':('pass','Verified'),'accepted':('pass','Accepted'),'met':('pass','Met'),'not_applicable':('neutral','Not applicable'),'routed':('blue','Handled elsewhere'),'missing':('missing','Missing'),'not_in_master':('missing','Missing'),'claim_only':('review','Claim only — document needed'),'expired':('fail','Expired'),'expiring':('review','Expires before closing'),'category_mismatch':('fail','Wrong category'),'too_old':('fail','Too old'),'not_met':('fail','Not met'),'review':('review','Needs assessment'),'partial':('review','Partly evidenced'),'conflicting':('fail','Conflicting'),'not_established':('review','Not established')} -%}
+{%- set x = m.get(status, ('review', status.replace('_',' ')|capitalize)) -%}{{ chip(x[0], x[1]) }}
+{%- endmacro %}
+{% block body %}
+{% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}{% if err %}<div class="notice bad">{{ err }}</div>{% endif %}
+{% set L = a.levels %}
+<div class="toolbar"><div class="grow"><h2 style="font-family:var(--font-display);font-size:22px;margin:0">Requirements</h2>
+  <span class="small muted">{{ L[1] }} established automatically · {{ L[2] }} resolved by matching · <b style="color:var(--review-fg)">{{ L[3] }} need you</b> · {{ L[4] }} to authorise · judged on the closing date {{ a.closing.strftime('%d %b %Y') if a.closing else '—' }}</span></div>
+  <a class="btn ghost sm" href="?view=register">{{ ic('list','sm') }} Detailed register</a></div>
+<div class="tabbar">{% for k, l in [('mandatory','Mandatory'),('technical','Technical qualification'),('financial','Financial qualification'),('all','All requirements')] %}<a href="?f={{ k }}" class="{{ 'on' if f == k }}">{{ l }}</a>{% endfor %}</div>
+<div class="split wide-left">
+<div class="rail panel">
+{% for r in shown %}<a class="list-item {{ 'on' if sel and sel.key == r.key }}" href="?f={{ f }}&ob={{ r.key }}" style="padding:11px 16px"><div class="grow"><div class="t" style="font-size:13.5px">{{ r.label }}</div><div class="s">{{ r.text[:70] }}{{ '…' if r.text|length > 70 }}</div></div>{{ st(r.status) }}</a>
+{% else %}<div class="empty">No requirements in this view.</div>{% endfor %}
+</div>
+<div>
+{% if sel %}{% set r = sel %}
+<div class="panel"><div class="panel-head"><div><div class="eyebrow">{{ r.stage|capitalize }} · {{ r.label }}</div><h2 style="margin-top:4px;font-size:18px">{{ r.text[:160] }}{{ '…' if r.text|length > 160 }}</h2></div>{{ st(r.status) }}</div>
+<div class="panel-body">
+  <div class="cols even" style="gap:16px">
+  <div>
+    <div class="eyebrow" style="margin-bottom:6px">Original clause</div>
+    <p style="margin:0;white-space:pre-line">{{ r.text }}</p>
+    {% if r.document_id %}<p class="small" style="margin:8px 0 0"><a href="/documents/{{ r.document_id }}/source" data-view data-page="{{ r.page or 1 }}" data-hl="{{ r.text[:70] }}" data-title="{{ tdocs.get(r.document_id, 'Tender') }}" data-sub="{{ r.label }}">{{ ic('file','sm') }} View original tender requirement · page {{ r.page }}</a></p>{% endif %}
+    <div class="eyebrow" style="margin:16px 0 6px">The rule Studio applies</div>
+    {% set cl = r.clause or {} %}<ul class="small" style="margin:0;padding-left:18px">
+      {% for comp in cl.components or [] %}<li>{% for t in comp.types or [] %}{{ types.get(t,(t,))[0] }}{{ ' or ' if not loop.last }}{% else %}Evidence{% endfor %}{% if comp.alternatives %} (any one){% endif %}</li>{% endfor %}
+      {% if cl.categories %}<li>Category: {{ cl.categories|join(', ') }}</li>{% endif %}{% if cl.certified %}<li>Certified copies (e.g. Commissioner for Oaths)</li>{% endif %}
+      {% if cl.recency_months %}<li>Issued within {{ cl.recency_months }} months</li>{% endif %}{% if cl.condition %}<li>Applies {{ cl.condition }}</li>{% endif %}
+      {% for ch in r.checks[:6] %}<li>{{ ch.criterion }} — <b>{{ ch.result.replace('_',' ') }}</b>{% if ch.detail %}: {{ ch.detail[:160] }}{% endif %}</li>{% endfor %}
+      {% if not cl.components and not r.checks %}<li>{{ r.note or 'Assessed against the company records' }}</li>{% endif %}</ul>
+    <div class="eyebrow" style="margin:16px 0 6px">Current assessment</div>
+    <p class="small" style="margin:0">{{ r.note }}</p>
+    {% if r.status in ('established','verified') %}<p class="small muted">Established deterministically from the original pages — no confirmation needed. A document existing is not the same as meeting the requirement: dates, category and certification were checked.</p>{% endif %}
+  </div>
+  <div>
+    <div class="eyebrow" style="margin-bottom:8px">Supporting evidence</div>
+    {% set ns = namespace(first=None) %}
+    {% for comp in r.components %}{% set u = comp.best %}
+      <div class="list-item" style="padding:8px 0;border-top:1px solid var(--line)"><div class="grow"><div class="t" style="font-size:13.5px">{% for t in comp.types or [] %}{{ types.get(t,(t,))[0] }}{{ ' / ' if not loop.last }}{% else %}Evidence{% endfor %}{% if comp.entity %} — {{ comp.entity }}{% endif %}</div>
+        <div class="s">{{ comp.note[:160] }}</div>
+        {% if u and u.document_id and u.holding == 'original' %}{% if not ns.first %}{% set ns.first = u %}{% endif %}<a class="small" href="/documents/{{ u.document_id }}/source" data-view data-page="{{ u.page_from or 1 }}" data-title="{{ types.get(u.doc_type,(u.doc_type,))[0] }}" data-context="/view/context/document/{{ u.document_id }}">{{ ic('file','sm') }} {{ files.get(u.document_id, 'document') }}{% if u.page_from %} · p{{ u.page_from }}{% endif %}</a>{% if u.reference %} · {{ u.reference }}{% endif %}{% if u.expires_on %} · expires {{ u.expires_on }}{% endif %}{% if u.certified %} · certified{% endif %}{% endif %}</div>
+        {{ st(comp.status) }}</div>
+    {% else %}{% if r.status == 'routed' %}<p class="small muted">Answered by another part of the response: {{ r.note }}</p>{% else %}<p class="small muted">No supporting document identified.</p>{% endif %}{% endfor %}
+    {% if ns.first %}<div data-viewer-inline="/documents/{{ ns.first.document_id }}/source" data-page="{{ ns.first.page_from or 1 }}" data-title="Evidence" style="--dv-h:420px;margin-top:10px"></div>{% endif %}
+  </div></div>
+</div></div>
+
+{% if r.status not in ('established','verified','not_applicable') and me.role != 'viewer' %}
+<div class="panel"><div class="panel-head"><h3>What to do</h3></div><div class="panel-body">
+  {% if r.status == 'routed' %}<p class="small" style="margin-top:0">{{ r.note }} {% if 'security' in (r.note or '')|lower %}<a href="/jobs/{{ job.id }}/submission?panel=release#security">Request or upload the tender security</a>{% elif 'form' in (r.note or '')|lower %}<a href="/jobs/{{ job.id }}/forms">Open the forms</a>{% endif %}</p>
+  {% else %}
+  <div class="cols even">
+    <form method="post" action="/companies/{{ company.id }}/documents" enctype="multipart/form-data" class="small"><input type="hidden" name="next" value="/jobs/{{ job.id }}/evidence?f={{ f }}&ob={{ r.key }}&msg=Uploaded+—+Studio+is+reading+it+and+will+reassess+this+requirement">
+      <b>Upload or replace the document</b><p class="muted" style="margin:4px 0 8px">It goes into {{ company.name }}'s records, so every tender of this company benefits.</p>
+      <input type="file" name="files" multiple required> <button class="btn sm">Upload</button></form>
+    <div class="small"><b>Choose from company documents</b><p class="muted" style="margin:4px 0 8px">Open a document, confirm its type and dates in the panel beside it; the requirement is reassessed.</p>
+      <select onchange="if(this.value){const a=document.createElement('a');a.href='/documents/'+this.value+'/source';a.dataset.view='';a.dataset.context='/view/context/document/'+this.value;a.dataset.title=this.selectedOptions[0].text;document.body.appendChild(a);a.click();a.remove();}"><option value="">Select a document…</option>{% for d in cdocs %}<option value="{{ d.id }}">{{ types.get(d.doc_type,(d.filename,))[0] }}{{ ' — ' ~ d.filename if d.doc_type }}</option>{% endfor %}</select></div>
+  </div>
+  <details class="small" style="margin-top:14px"><summary>Record a reviewed decision</summary>
+    <form method="post" action="/jobs/{{ job.id }}/evidence/decide" style="display:flex;flex-direction:column;gap:6px;margin-top:8px"><input type="hidden" name="key" value="{{ r.key }}">
+      <select name="decision" style="width:auto">{% if r.stage != 'mandatory' or r.status in ('review','partial','claim_only','not_established') %}<option value="accepted">Accept the evidence shown after review</option>{% endif %}<option value="not_applicable">Not applicable to this bid</option></select>
+      <input type="text" name="note" required placeholder="Why — a decision without its reason cannot be relied on">
+      <button class="btn secondary sm" style="align-self:flex-start">Record</button>
+      {% if r.stage == 'mandatory' and r.status in ('missing','not_met','expired','category_mismatch','too_old') %}<span class="muted">A failed mandatory requirement cannot be accepted by marking it reviewed — provide the evidence, or record why it does not apply.</span>{% endif %}</form></details>
+  {% endif %}
+</div></div>{% endif %}
+{% else %}<div class="panel"><div class="empty">Select a requirement.</div></div>{% endif %}
+</div></div>
+{% endblock %}

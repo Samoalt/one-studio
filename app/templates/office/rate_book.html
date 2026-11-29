@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}{{ b.name }}{% endblock %}
+{% block width %}wide{% endblock %}
+{% block crumbs %}<a href="/rate-books">Rate books</a> / <b>{{ b.name }}</b>{% endblock %}
+{% block body %}
+<div class="page-head"><div><div class="eyebrow">Rate book</div><h1>{{ b.name }}</h1><p>{{ b.filename }} · {{ '{:,}'.format(total) }} rate{{ '' if total == 1 else 's' }}{{ ' matching' if q or cat or region }}{% if cols|length > 1 %} · {{ cols|length }} rate columns{% endif %}</p></div>
+  <div class="acts"><a class="btn secondary" href="/rate-books/{{ b.id }}/file" data-noview download>{{ ic('download') }} Original workbook</a></div></div>
+{% if error %}<div class="notice bad">{{ error }}</div>{% endif %}
+<form class="toolbar" method="get"><div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search description, item code, unit or category"></div>
+  {% if cats %}<select name="cat" onchange="this.form.submit()" style="max-width:260px"><option value="">All categories</option>{% for c in cats %}<option {{ 'selected' if c == cat }}>{{ c }}</option>{% endfor %}</select>{% endif %}
+  {% if cols|length > 1 %}<select name="region" onchange="this.form.submit()"><option value="">All regions / columns</option>{% for c in cols %}<option {{ 'selected' if c == region }}>{{ c }}</option>{% endfor %}</select>
+  <label class="small row" style="gap:6px"><input type="checkbox" name="compare" value="1" {{ 'checked' if compare }} onchange="this.form.submit()"> Compare regions</label>{% endif %}
+  <button class="btn secondary sm">Search</button></form>
+<div class="sheet-wrap"><table class="sheet"><thead><tr><th class="gut">Row</th><th>Code</th><th style="min-width:340px">Description</th><th>Unit</th>
+  {% set show = cols if (compare or cols|length <= 3) else ([region] if region else cols[:1]) %}{% for c in show %}<th class="r">{{ c }}</th>{% endfor %}{% if compare and cols|length > 1 %}<th class="r">Spread</th>{% endif %}<th>Source</th></tr></thead><tbody>
+{% for e in rows %}<tr id="r{{ e[1] }}" class="{{ 'changed' if q and q|lower == e[2]|lower }}"><td class="gut">{{ e[1] }}</td><td class="m small">{{ e[2] }}</td>
+  <td>{{ e[4] }}{% if e[3] != e[4] %}<div class="small muted">Written as “{{ e[3] }}” — resolved from the line above</div>{% endif %}{% if e[7] %}<div class="small muted">{{ e[7] }}</div>{% endif %}</td><td>{{ e[5] }}</td>
+  {% for c in show %}<td class="r m">{{ '{:,.2f}'.format(e[6][c]) if c in e[6] else '' }}</td>{% endfor %}
+  {% if compare and cols|length > 1 %}{% set vals = e[6].values()|list %}<td class="r m small">{% if vals|length > 1 and vals|min > 0 %}{{ '%.0f'|format(100 * (vals|max - vals|min) / vals|min) }}%{% endif %}</td>{% endif %}
+  <td class="small muted">{{ e[0] }} · row {{ e[1] }}</td></tr>
+{% else %}<tr><td colspan="8" class="muted">No rates match.</td></tr>{% endfor %}</tbody></table>
+<div class="pager">Page {{ p }} of {{ pages }}{% if p > 1 %}<a class="btn secondary sm" href="?q={{ q|urlencode }}&cat={{ cat|urlencode }}&region={{ region|urlencode }}&compare={{ compare }}&p={{ p-1 }}">Previous</a>{% endif %}{% if p < pages %}<a class="btn secondary sm" href="?q={{ q|urlencode }}&cat={{ cat|urlencode }}&region={{ region|urlencode }}&compare={{ compare }}&p={{ p+1 }}">Next</a>{% endif %}</div></div>
+{% if runs %}<div class="panel" style="margin-top:18px"><div class="panel-head"><h3>Pricing runs that used this rate book</h3></div>{% for r in runs %}<a class="list-item" href="/jobs/{{ r.job_id }}/qs"><div class="grow"><div class="t" style="font-weight:500">Run {{ r.id }} · bid {{ r.job_id }}{% if r.region %} · {{ r.region }}{% endif %}</div><div class="s">{{ r.status }}{% if r.total %} · KES {{ '{:,.2f}'.format(r.total) }}{% endif %}{% if r.approved_at %} · approved{% endif %}</div></div></a>{% endfor %}</div>{% endif %}
+{% endblock %}

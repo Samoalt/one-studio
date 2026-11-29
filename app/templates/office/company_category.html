@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip, thumb %}
+{% block title %}{{ cat[1] }} · {{ c.name }}{% endblock %}
+{% block crumbs %}<a href="/companies">My companies</a> / <a href="/companies/{{ c.id }}">{{ c.name }}</a> / <b>{{ cat[1] }}</b>{% endblock %}
+{% block body %}
+<div class="page-head"><div><div class="eyebrow">{{ c.name }}</div><h1>{{ cat[1] }}</h1><p>Records Studio holds, each linked to the page it was read from. Click a detail to see its source and correct it.</p></div>
+  <div class="acts"><a class="btn ghost" href="/companies/{{ c.id }}/master">Company Master {{ ic('arrow','sm') }}</a></div></div>
+<div class="tabbar">{% for k, label, icon, kinds, types in cats %}<a href="/companies/{{ c.id }}/c/{{ k }}" class="{{ 'on' if k == cat[0] }}">{{ ic(icon,'sm') }} {{ label }}</a>{% endfor %}</div>
+{% if gaps %}<div class="notice warn">{{ ic('alert') }}<div><b>Not on file yet:</b> {{ gaps[:6]|join(' · ') }}</div></div>{% endif %}
+{% if docs %}<div class="panel"><div class="panel-head"><h2>Documents</h2><span class="sub">{{ docs|length }}</span></div><div class="panel-body"><div class="thumbs">
+  {% for d in docs %}{{ thumb(d.url, d.title, d.note, chip(d.chip, d.label), d.page) }}{% endfor %}</div></div></div>{% endif %}
+<form class="toolbar" method="get"><div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search {{ cat[1]|lower }}"></div></form>
+{% for sec in sections %}
+<div class="panel"><div class="panel-head"><h2>{{ sec.title }}</h2><span class="sub">{{ sec.rows|length }}</span></div>
+  {% for it in sec.rows %}
+  <div class="list-item" style="align-items:flex-start;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr);gap:18px">
+    <div><div class="t">{{ it.entity.name if it.entity else it.label }}</div>
+      {% for lab, val, oid in it.links[:6] %}<div class="s">{{ lab }}: {{ val }}</div>{% endfor %}</div>
+    <div class="small">{% for f in it.facts[:14] %}
+      <div style="margin-bottom:4px"><span class="muted">{{ f.attribute.replace('_',' ') }}:</span>
+        {% if f.document_id %}<a href="/documents/{{ f.document_id }}/source" data-view data-page="{{ f.page or 1 }}" data-hl="{{ (f.excerpt or f.value)[:90] }}" data-title="{{ docnames.get(f.document_id, 'Source') }}" data-sub="{{ it.entity.name if it.entity else '' }} · {{ f.attribute.replace('_',' ') }}" data-context="/view/context/fact/{{ f.id }}">{{ f.value[:140] }}</a>
+        {% else %}<a href="#" onclick="return false">{{ f.value[:140] }}</a> <span class="muted">({{ 'entered in Studio' if f.method.startswith('manual') else f.method.replace('_',' ') }})</span>{% endif %}
+        {% if f.review_status == 'verified' %}<span class="chip chip-pass" style="padding:0 6px"><i></i>verified</span>{% elif f.review_status == 'conflicting' %}<span class="chip chip-review" style="padding:0 6px"><i></i>conflicting</span>{% endif %}</div>
+      {% else %}<span class="muted">No details recorded.</span>{% endfor %}
+      {% if it.facts|length > 14 %}<div class="muted">+ {{ it.facts|length - 14 }} more in the Company Master</div>{% endif %}</div>
+    <div class="small">{% for u in it.units %}<div style="margin-bottom:4px">{% if u.document_id and u.holding == 'original' %}<a href="/documents/{{ u.document_id }}/source" data-view data-page="{{ u.page_from or 1 }}" data-title="{{ types.get(u.doc_type,(u.doc_type,))[0] }}">{{ ic('file','sm') }} {{ types.get(u.doc_type,(u.doc_type,))[0] }}</a>{% else %}{{ chip('missing', types.get(u.doc_type,(u.doc_type,))[0] + ' — claim only') }}{% endif %}
+      {% if u.expires_on %}<span class="muted"> · expires {{ u.expires_on }}</span>{% endif %}</div>{% else %}<span class="muted">No original document linked</span>{% endfor %}</div>
+  </div>{% endfor %}
+</div>
+{% else %}<div class="panel"><div class="empty"><b>No {{ cat[1]|lower }} records yet</b>Upload the documents, or add a record yourself below.</div></div>{% endfor %}
+{% if me.role != 'viewer' and cat[3] %}
+<div class="panel"><div class="panel-head"><h3>Add a record</h3><span class="sub">Saved to the same company records Studio extracts into</span></div><div class="panel-body">
+<form method="post" action="/companies/{{ c.id }}/facts" class="form-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));align-items:end">
+  <input type="hidden" name="next" value="/companies/{{ c.id }}/c/{{ cat[0] }}">
+  <label>Type<select name="entity_type">{% for k in cat[3] %}<option value="{{ k }}">{{ k.replace('_',' ') }}</option>{% endfor %}</select></label>
+  <label>About (name){% if cat[0] == 'corporate' %}<input type="text" name="entity_name" value="{{ c.name }}">{% else %}<input type="text" name="entity_name" required placeholder="{{ {'licences':'e.g. NCA 3 Buildings','projects':'e.g. Kitengela Market','equipment':'e.g. Excavator CAT 320','financial':'e.g. FY 2024'}.get(cat[0], '') }}">{% endif %}</label>
+  <label>Detail<input type="text" name="attribute" required placeholder="e.g. {{ {'licences':'expiry_date','projects':'contract_value','equipment':'registration_number','financial':'turnover','corporate':'physical_address'}.get(cat[0], 'value') }}"></label>
+  <label>Value<input type="text" name="value" required></label>
+  <div></div><div></div><div></div><button class="btn secondary">Add record</button></form></div></div>{% endif %}
+{% endblock %}

@@ -43,6 +43,10 @@ class Membership(Base):
     org_id: Mapped[int] = mapped_column(ForeignKey("organisations.id"), index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     role: Mapped[str] = mapped_column(String(20), default="member")  # owner | admin | member | viewer
+    # Build 7: access scope. None/{} = every company and tender of the organisation; {"companies":[ids],"jobs":[ids]}
+    # limits a member or reviewer to assigned companies and bids (enforced in auth.guard, not by hiding links)
+    scope: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)
+    title: Mapped[str | None] = mapped_column(String(80), nullable=True)  # e.g. Tender preparer, Reviewer
 
 
 class Company(Base):
@@ -53,6 +57,8 @@ class Company(Base):
     master_version: Mapped[int] = mapped_column(Integer, default=0)
     # Build 6: document identity — logo asset, brand colours, letterhead lines (never procurement content)
     branding: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Build 7: active | archived (archiving never deletes tender history)
+    status: Mapped[str | None] = mapped_column(String(20), nullable=True, default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     facts: Mapped[list["CompanyFact"]] = relationship(back_populates="company")
 
@@ -68,6 +74,8 @@ class Tender(Base):
     # Document structure: [{document_id, page_start, page_end, section_type, title}]
     sections: Mapped[list] = mapped_column(JSON, default=list)
     criteria_status: Mapped[str | None] = mapped_column(String(30), nullable=True)  # 2.4: extracted | none_found
+    # Build 7 office metadata: {shortlisted, sector, procuring_entity, closing_date, source_url, notice}
+    office: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -220,6 +228,8 @@ class Job(Base):
     status: Mapped[str] = mapped_column(String(40), default="awaiting_instructions")
     spend_limit_usd: Mapped[float] = mapped_column(Float)
     spent_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    # Build 7 bid project: {assignee, outcome:{state, at, by, note, value}, archived, lot}
+    office: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -836,3 +846,62 @@ class Project(Base):
     created_by: Mapped[str] = mapped_column(String(300), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+# ---------------------------------------------------------------- Build 7: office coordination
+
+class ActionState(Base):
+    """Assignment, due date and resolution history of one Action Centre item. The action itself is always derived
+    from the real question, evidence gap, decision or approval (key = its stable identity)."""
+    __tablename__ = "action_states"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    key: Mapped[str] = mapped_column(String(200), index=True)
+    assignee: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    due: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="open")  # open | in_progress | waiting (resolution comes from the record)
+    history: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class AuditLog(Base):
+    """Permission, invitation, access and document-viewing events of an organisation (append-only)."""
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    actor: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    kind: Mapped[str] = mapped_column(String(60))
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Invitation(Base):
+    __tablename__ = "invitations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    email: Mapped[str] = mapped_column(String(300))
+    role: Mapped[str] = mapped_column(String(20), default="member")
+    title: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    scope: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)
+    token_hash: Mapped[str] = mapped_column(String(64), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Declaration(Base):
+    """A reusable company declaration (litigation, debarment, insolvency …): scoped, dated and versioned. Unknown is
+    recorded as unknown — never defaulted to No. A new answer supersedes the previous one (kept for audit)."""
+    __tablename__ = "company_declarations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(Integer, index=True)
+    key: Mapped[str] = mapped_column(String(60))
+    answer: Mapped[str] = mapped_column(String(20))  # yes | no | unsure
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    period: Mapped[str | None] = mapped_column(String(60), nullable=True)  # the period the answer covers, e.g. "last 5 years"
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    answered_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    answered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

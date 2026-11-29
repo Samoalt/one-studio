@@ -1,9 +1,7 @@
 {% extends "base.html" %}{% block title %}Technical proposal · Job #{{job.id}}{% endblock %}
-{% block body %}
+{% from "_ui.html" import ic, chip %}{% block body %}
 {% set c = st.context %}{% set m = st.model %}{% set r = st.result %}
-<p class="small"><a href="/jobs/{{job.id}}">← Workspace #{{job.id}}</a> · {{ c.tender }} · {{ c.company }}</p>
-<h1>Technical proposal</h1>
-<div class="tabs"><a href="/jobs/{{job.id}}?tab=prepare">Prepare</a><a href="/jobs/{{job.id}}/evidence">Evidence</a><a href="/jobs/{{job.id}}/qs">Pricing (QS)</a><a href="/jobs/{{job.id}}/technical" class="on">Technical proposal</a><a href="/jobs/{{job.id}}/submission">Submission Studio</a></div>
+
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
 {% for t in st.tasks if t.status in ('pending','running') %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Technical Agent: {{ t.progress or 'queued' }} — this page refreshes itself.</div>{% endfor %}
@@ -24,7 +22,7 @@
 <div class="card row" style="gap:10px;flex-wrap:wrap">
   <form method="post" action="/jobs/{{job.id}}/technical/generate"><input type="hidden" name="revision" value="{{ st.revision or '' }}">
     <button {{ 'disabled' if not c.boq }}>{{ 'Draft with the Technical Agent' if not st.revision else 'Redraft what you have not edited' }}</button></form>
-  <a class="btn secondary" href="/jobs/{{job.id}}/technical/proposal" target="_blank">Open the proposal document</a>
+  <a class="btn secondary" href="/jobs/{{job.id}}/technical/proposal">Open the proposal document</a>
   <a class="btn secondary" href="/jobs/{{job.id}}/technical/proposal.pdf" target="_blank">Proposal (PDF)</a> · <a href="/jobs/{{job.id}}/technical/programme.xlsx">Programme (Excel)</a> · <a href="/jobs/{{job.id}}/technical/export">Full pack (.zip)</a>
   <span class="small muted">{% if not c.boq %}Price the bill first (Pricing tab): the work packages come from it.{% else %}Bill: QS run {{ c.qs.run_id }}{{ ' (approved)' if c.qs.approved else ' (not approved yet)' }} · contract period: {{ c.completion_period or 'not read from the tender' }}{% endif %}</span>
 </div>
@@ -46,14 +44,32 @@
 {% endif %}
 
 {% if tab == 'programme' %}
-<div class="card"><h2 style="margin-top:0">Programme {% if r.working_days %}<span class="small muted">{{ r.working_days }} working days{% if m.start_date %} from {{ m.start_date }}{% endif %}</span>{% endif %}</h2>
-{% if r.schedule %}{% set T = r.working_days %}
-<table><tr><th style="width:26%">Work package</th><th class="n">Days</th><th>How the duration was set</th><th class="n">Float</th><th>{% if m.start_date %}Dates{% else %}Working days{% endif %}</th><th style="width:34%"></th></tr>
-{% for x in r.schedule %}<tr class="small"><td>{{ x.id }} {{ x.title[:60] }}{% if x.qty %}<div class="muted">{{ '{:,.0f}'.format(x.qty) }} {{ x.unit }}{% if x.implied_output %} · {{ x.implied_output }} {{ x.unit }}/day{% endif %}</div>{% endif %}</td><td style="text-align:right">{{ x.duration }}</td><td class="muted">{{ x.duration_basis }}</td><td style="text-align:right">{{ x.float }}</td>
-<td>{% if x.start %}{{ x.start }} → {{ x.finish }}{% else %}{{ x.early_start + 1 }}–{{ x.early_finish }}{% endif %}</td>
-<td><div style="position:relative;height:10px;background:var(--surface-muted)"><div style="position:absolute;left:{{ 100 * x.early_start / T }}%;width:{{ [100 * x.duration / T, 0.8]|max }}%;height:10px;background:{{ 'var(--bad)' if x.critical else 'var(--studio-teal)' }}"></div></div></td></tr>{% endfor %}</table>
-<p class="small muted">Red: critical (no float). Cost phasing by period: {% for k, v in r.phased_cost.items() %}{{ k }} KES {{ '{:,.0f}'.format(v|float) }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
-{% else %}<p class="muted">The programme is calculated once every work package has a duration: draft with the Technical Agent, or enter durations under Work packages.</p>{% endif %}</div>
+{% set acts = {} %}{% for a in m.activities %}{% set _ = acts.update({a.id: a}) %}{% endfor %}
+<div class="stats" style="margin-bottom:14px">
+  <div class="stat-tile"><span class="l">Contract period (tender)</span><span class="v" style="font-size:28px">{{ r.contract.period if r.contract and r.contract.period else '—' }}</span><span class="n">{% if r.contract and r.contract.workdays %}{{ r.contract.workdays }} working days{% else %}as read from the tender{% endif %}</span></div>
+  <div class="stat-tile"><span class="l">Programme duration (calculated)</span><span class="v" style="font-size:28px">{{ r.working_days or '—' }}{% if r.working_days %}<small style="font-size:15px;color:var(--ink-muted)"> working days</small>{% endif %}</span><span class="n">{% if r.contract and r.contract.workdays and r.working_days %}{{ 'Within' if r.working_days <= r.contract.workdays else 'Exceeds' }} the contract period{% else %}critical path method{% endif %}</span></div>
+  <div class="stat-tile"><span class="l">Work packages</span><span class="v" style="font-size:28px">{{ m.activities|length }}</span><span class="n">{{ r.schedule|selectattr('critical')|list|length }} on the critical path</span></div>
+</div>
+{% if r.schedule %}{% set T = r.working_days or 1 %}
+<form method="post" action="/jobs/{{job.id}}/technical/save" class="panel" id="gantt"><input type="hidden" name="revision" value="{{ st.revision or '' }}"><input type="hidden" name="tab" value="programme">
+<div class="panel-head"><h2>Programme</h2><div class="row small"><span class="chip chip-fail"><i></i>Critical</span><span class="chip chip-blue"><i></i>Has float</span>
+  <a class="btn ghost sm" href="/jobs/{{job.id}}/technical/programme.xlsx" data-view data-title="Programme workbook">{{ ic('table','sm') }} Programme (Excel)</a><a class="btn ghost sm" href="/jobs/{{job.id}}/technical/proposal.pdf" data-view data-title="Technical proposal">{{ ic('file','sm') }} Proposal (PDF)</a></div></div>
+<div class="sheet-wrap" style="border:0;border-radius:0;max-height:70vh"><table class="gantt">
+<thead><tr><th style="min-width:260px">Work package</th><th>Duration (days)</th><th>Logic (predecessors)</th><th class="r">Start–finish</th><th class="r">Float</th><th style="width:48%"><div class="weeks">{% set W = ((T + 4) // 5) %}{% set step = ((W + 19) // 20) or 1 %}{% for w in range(0, W, step) %}<span>W{{ w + 1 }}</span>{% endfor %}</div></th></tr></thead><tbody>
+{% for x in r.schedule %}{% set a = acts.get(x.id) %}<tr>
+  <td><b>{{ x.id }}</b> {{ x.title[:56] }}{% if a and a.edited %} {{ chip('blue','your edit') }}{% endif %}<div class="small muted">{{ (x.duration_basis or '')[:70] }}</div></td>
+  <td><span class="row" style="gap:4px;flex-wrap:nowrap"><button type="button" class="btn ghost sm" onclick="step('{{x.id}}',-1)">−</button><input type="number" min="0" name="d_{{x.id}}" id="d_{{x.id}}" value="{{ a.duration_days if a and a.duration_days is not none else x.duration }}" data-orig="{{ a.duration_days if a and a.duration_days is not none else x.duration }}" oninput="dirty()"><button type="button" class="btn ghost sm" onclick="step('{{x.id}}',1)">+</button></span></td>
+  <td><input class="preds" type="text" name="pred_{{x.id}}" value="{% if a %}{% for p in a.predecessors %}{{ p.id }}{% if p.type != 'FS' or p.lag %} {{ p.type }}{{ '%+d'|format(p.lag) if p.lag }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}" oninput="dirty()" {{ 'disabled' if not a }}></td>
+  <td class="r small mono">{% if x.start %}{{ x.start }} → {{ x.finish }}{% else %}{{ x.early_start + 1 }}–{{ x.early_finish }}{% endif %}</td>
+  <td class="r mono small">{{ x.float }}</td>
+  <td class="g"><div class="track">{% if x.float and not x.critical %}<div class="gb float" style="left:{{ 100 * x.early_finish / T }}%;width:{{ 100 * x.float / T }}%"></div>{% endif %}<div class="gb {{ 'crit' if x.critical }}" style="left:{{ 100 * x.early_start / T }}%;width:{{ [100 * x.duration / T, 0.8]|max }}%" title="{{ x.id }} · {{ x.duration }} days"></div></div></td>
+</tr>{% endfor %}</tbody></table></div>
+<div class="toolbar" style="padding:12px 16px"><button id="recalc">{{ ic('refresh','sm') }} Recalculate programme</button><span class="small muted" id="dmsg">Change durations or logic (e.g. <code>WP002, WP003 SS+2</code>); Studio recalculates the critical path with its scheduling engine. Packages you change stay yours when the Technical Agent redrafts.</span></div>
+{% if r.phased_cost %}<div class="small muted" style="padding:0 16px 14px">Cost phasing: {% for k, v in r.phased_cost.items() %}{{ k }} KES {{ '{:,.0f}'.format(v|float) }}{% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
+</form>
+<script>function dirty(){let n=0;document.querySelectorAll('#gantt input[name^="d_"]').forEach(i=>{if(i.value!==i.dataset.orig)n++;});document.getElementById('dmsg').innerHTML='<b>'+n+' duration change(s) not yet calculated.</b> Recalculate to update the critical path, float and cost phasing.';}
+function step(id,d){const i=document.getElementById('d_'+id);i.value=Math.max(0,(+i.value||0)+d);dirty();}</script>
+{% else %}<div class="panel"><div class="empty"><b>No programme yet</b>The programme is calculated once every work package has a duration: draft with the Technical Agent, or enter durations under Work packages.</div></div>{% endif %}
 {% endif %}
 
 {% if tab == 'packages' %}

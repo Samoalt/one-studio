@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip, thumb %}
+{% from "office/_bits.html" import stepper %}
+{% block title %}{{ b.title }}{% endblock %}
+{% block crumbs %}<a href="/tenders">My tenders</a> / <b>{{ b.title }}</b>{% endblock %}
+{% block body %}
+{{ stepper(b.stage) }}
+{% if latest %}
+<div class="hero"><div class="grow"><h2>{% if b.stage >= 3 %}Your tender is being executed.{% elif sev.blocking %}Your working tender is ready to review.{% else %}Your working tender is ready for final review.{% endif %}</h2>
+  <p>{% if sev.blocking %}{{ sev.blocking }} mandatory item{{ '' if sev.blocking == 1 else 's' }} and {{ sev.exception or 0 }} other point{{ '' if sev.exception == 1 else 's' }} still need attention before you can sign. A working draft is not a submission.{% else %}Revision {{ b.revisions }} assembled {{ latest.completed_at.strftime('%d %b %Y, %H:%M') if latest.completed_at else '' }}. Review it, then approve and sign.{% endif %}</p></div>
+  <a class="btn" href="/jobs/{{ b.id }}/submission">{{ ic('layers') }} Open working tender</a>{% if sev.blocking or sev.exception %}<a class="btn secondary" href="#missing">What is missing?</a>{% endif %}</div>
+{% elif b.building %}
+<div class="hero"><div class="grow"><h2>Studio is assembling your working tender.</h2><p>The forms, evidence, priced BoQ and technical proposal are being placed in the tender's order. This page refreshes itself.</p></div>{{ chip('working','Assembling') }}</div>
+{% else %}
+<div class="hero"><div class="grow"><h2>{% if running %}Studio is preparing this tender.{% elif open_q %}Studio needs a few answers from you.{% else %}Prepare the components, then assemble the working tender.{% endif %}</h2>
+  <p>{% if running %}{{ running|length }} task{{ '' if running|length == 1 else 's' }} in progress: {{ (running[0].progress or running[0].kind.replace('_',' '))[:120] }}. Outputs appear below as they become available.{% elif open_q %}{{ open_q }} question{{ '' if open_q == 1 else 's' }} only you can answer.{% else %}The forms, requirements, pricing and technical proposal feed the assembled document.{% endif %}</p></div>
+  {% if open_q %}<a class="btn" href="/jobs/{{ b.id }}/questions">Answer {{ open_q }} question{{ '' if open_q == 1 else 's' }}</a>{% endif %}<a class="btn {{ 'secondary' if open_q }}" href="/jobs/{{ b.id }}/submission">{{ ic('layers') }} Submission Studio</a></div>
+{% endif %}
+{% if failed %}<div class="notice bad">{{ ic('alert') }}<div><b>Studio processing problem</b> — not missing information from you: {% for t in failed[:2] %}{{ t.kind.replace('_',' ') }} ({{ (t.error or '')[:120] }}){{ '; ' if not loop.last }}{% endfor %}. <a href="/jobs/{{ b.id }}/advanced?tab=usage">Retry in diagnostics</a>.</div></div>{% endif %}
+
+<div class="section-title">Work on your response</div>
+<div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(250px,1fr))">
+  <a class="tile" href="/jobs/{{ b.id }}/evidence"><span class="ti">{{ ic('check') }}</span><b>Requirements &amp; evidence</b>
+    <small>{% if latest %}{{ comp.requirements.blocking }} mandatory gap{{ '' if comp.requirements.blocking == 1 else 's' }} · {{ comp.requirements.review }} to review{% else %}Each requirement, its clause and the evidence for it{% endif %}</small>
+    <div class="foot">{% if latest %}{{ chip('fail' if comp.requirements.blocking else 'pass', 'Mandatory gaps' if comp.requirements.blocking else 'No mandatory gaps') }}{% endif %}</div></a>
+  <a class="tile" href="/jobs/{{ b.id }}/forms"><span class="ti">{{ ic('file') }}</span><b>Tender forms</b>
+    <small>{{ comp.forms.prepared }} of {{ comp.forms.total - comp.forms.signature - comp.forms.na }} fields prepared · {{ comp.forms.signature }} for signing</small>
+    <div class="foot">{% set need = comp.forms.missing + comp.forms.decisions + comp.forms.conflicting %}{% if not comp.forms.total %}{{ chip('missing','Not started') }}{% else %}{{ chip('review' if need else 'pass', '%s need information'|format(need) if need else 'Prepared') }}{% endif %}</div></a>
+  <a class="tile" href="/jobs/{{ b.id }}/qs"><span class="ti">{{ ic('coins') }}</span><b>Commercial (BoQ)</b>
+    <small>{% if comp.commercial.run %}{{ 'KES {:,.2f}'.format(comp.commercial.run.total) if comp.commercial.run.total else 'Pricing ' ~ comp.commercial.run.status }}{% if comp.commercial.unpriced %} · {{ comp.commercial.unpriced }} lines unpriced{% endif %}{% else %}Not priced yet{% endif %}</small>
+    <div class="foot">{% if comp.commercial.approved %}{{ chip('pass','Approved') }}{% elif comp.commercial.run %}{{ chip('review','Awaiting approval') }}{% else %}{{ chip('missing','Not started') }}{% endif %}</div></a>
+  <a class="tile" href="/jobs/{{ b.id }}/technical"><span class="ti">{{ ic('calendar') }}</span><b>Technical proposal</b>
+    <small>{% if comp.technical.rev %}Revision {{ comp.technical.rev.revision }}{% if comp.technical.days %} · {{ comp.technical.days }} working days{% endif %}{% else %}Programme, method, resources{% endif %}</small>
+    <div class="foot">{% if comp.technical.rev and comp.technical.rev.state == 'approved' %}{{ chip('pass','Approved') }}{% elif comp.technical.rev %}{{ chip('review','Draft') }}{% else %}{{ chip('missing','Not started') }}{% endif %}</div></a>
+  <a class="tile" href="/jobs/{{ b.id }}/submission#security"><span class="ti">{{ ic('shield') }}</span><b>Tender security</b>
+    <small>{{ comp.security.source or 'From your bank or insurer (external provider)' }}</small>
+    <div class="foot">{% if comp.security.document %}{{ chip('pass','Attached') }}{% elif latest %}{{ chip('missing','To obtain') }}{% endif %}</div></a>
+  <a class="tile" href="/jobs/{{ b.id }}/questions"><span class="ti">{{ ic('chat') }}</span><b>Instructions &amp; questions</b>
+    <small>{{ open_q }} open question{{ '' if open_q == 1 else 's' }}{% if proj and proj.messages %} · {{ proj.messages|length }} instruction{{ '' if proj.messages|length == 1 else 's' }}{% endif %}</small>
+    <div class="foot">{{ chip('review' if open_q else 'pass', 'Needs you' if open_q else 'Nothing open') }}</div></a>
+</div>
+
+{% if by_domain %}
+<div class="panel" id="missing" style="margin-top:20px"><div class="panel-head"><h2>What is missing</h2><span class="sub">From the Independent Examiner · revision {{ b.revisions }}</span></div>
+  {% for dom, fs in by_domain.items() %}<div class="list-item" style="align-items:flex-start"><div class="grow"><div class="t">{{ {'evidence':'Requirements and evidence','forms':'Tender forms','pricing':'Commercial','technical':'Technical','security':'Tender security','execution':'Execution','register':'Document register'}.get(dom, dom|capitalize) }}</div>
+    {% for f in fs[:5] %}<div class="s">{{ chip('fail' if f.severity == 'blocking' else 'review', 'Mandatory' if f.severity == 'blocking' else 'Review') }} {{ f.message[:200] }}</div>{% endfor %}{% if fs|length > 5 %}<div class="s">+ {{ fs|length - 5 }} more</div>{% endif %}</div>
+    <a class="btn secondary sm" href="/jobs/{{ b.id }}{{ {'evidence':'/evidence','forms':'/forms','pricing':'/qs','technical':'/technical','security':'/submission#security','execution':'/submission','register':'/evidence'}.get(dom, '/submission') }}">Resolve</a></div>{% endfor %}
+</div>{% endif %}
+
+<div class="cols" style="margin-top:20px">
+<div class="panel"><div class="panel-head"><h2>AutoCompile activity</h2>{% if proj %}<a class="small" href="/studio-open/{{ proj.id }}">Open in Studio →</a>{% endif %}</div><div class="panel-body">
+  {% if proj and proj.steps %}<ul class="timeline">{% for k, v in proj.steps.items() %}<li class="{{ 'ok' if v.status == 'done' else ('run' if v.status == 'running' else '') }}"><b>{{ v.title or k|capitalize }}</b> — {{ (v.detail or v.status)[:160] }}</li>{% endfor %}</ul>
+  {% else %}<ul class="timeline">{% for t in tasks[:8] %}<li class="{{ 'ok' if t.status == 'completed' else ('run' if t.status in ('pending','running') else '') }}">{{ {'qs_price':'Pricing the bill of quantities','technical_propose':'Drafting the technical proposal','submission_compile':'Assembling the working tender','prepare_initial':'Preparing the forms','prepare_followup':'Refreshing forms after your answers','ingest_tender':'Reading the tender','ingest_company':'Reading company documents'}.get(t.kind, t.kind.replace('_',' ')|capitalize) }} — {{ {'completed':'done','failed':'Studio could not finish (processing problem)','pending':'queued','running':'in progress'}.get(t.status, t.status) }}{% if t.progress and t.status in ('running','pending') and not t.progress.startswith('{') %} · {{ t.progress[:80] }}{% endif %}</li>{% else %}<li>No activity yet.</li>{% endfor %}</ul>{% endif %}
+</div></div>
+<div><div class="panel"><div class="panel-head"><h3>Bid details</h3></div><div class="panel-body small"><div class="kvs" style="grid-template-columns:1fr 1fr">
+  <div><span>Bidding company</span><b><a href="/companies/{{ b.company.id }}">{{ b.company.name }}</a></b></div><div><span>Procuring entity</span><b>{{ b.entity or '—' }}</b></div>
+  <div><span>Closing</span><b>{{ b.closing_text or 'Not found' }}</b></div><div><span>Latest revision</span><b>{{ b.revisions or '—' }}</b></div>
+  <div><span>Assigned to</span><b>{{ b.assignee or 'Nobody' }}</b></div><div><span>Outcome</span><b>{{ b.outcome_label or 'Not recorded' }}</b></div></div></div></div>
+  <div class="adv">{{ ic('gear') }}<div class="grow">Field coverage register, Knowledge Inspector, accuracy, acceptance gates, scorecard, runs and AI spend.</div><a href="/jobs/{{ b.id }}/advanced" class="btn ghost sm">Advanced diagnostics</a></div></div>
+</div>
+{% endblock %}

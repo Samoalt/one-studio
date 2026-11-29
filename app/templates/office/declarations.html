@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}Declarations · {{ c.name }}{% endblock %}
+{% block crumbs %}<a href="/companies">My companies</a> / <a href="/companies/{{ c.id }}">{{ c.name }}</a> / <b>Declarations</b>{% endblock %}
+{% block body %}
+{% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}
+<div class="page-head"><div><div class="eyebrow">Company readiness</div><h1>About your company</h1><p>Answer recurring tender questions once. Studio reuses an answer only where a tender asks the same thing for the same period — and never treats “not sure” as No.</p></div></div>
+<div class="split" style="grid-template-columns:300px minmax(0,1fr)">
+<div class="rail panel">{% for d in decls %}{% set a = cur.get(d.key) %}<a class="list-item {{ 'on' if loop.index0 == step }}" href="?step={{ loop.index0 }}"><div class="grow"><div class="t" style="font-size:13.5px;font-weight:500">{{ d.title }}</div></div>
+  {% if not a %}{{ chip('missing','To answer') }}{% elif a.answer == 'unsure' %}{{ chip('review','Not sure') }}{% elif a.answer == 'yes' %}{{ chip('review','Yes') }}{% else %}{{ chip('pass', 'Stated' if a.answer == 'stated' else 'No') }}{% endif %}</a>{% endfor %}
+  <a class="list-item {{ 'on' if step >= decls|length }}" href="?step={{ decls|length }}"><div class="t" style="font-size:13.5px">Summary &amp; history</div></a></div>
+<div>
+{% if step < decls|length %}{% set d = decls[step] %}{% set a = cur.get(d.key) %}
+<div class="panel"><div class="panel-body" style="padding:32px">
+  <div class="eyebrow">About your company · {{ step + 1 }} of {{ decls|length }}</div>
+  <h2 style="font-family:var(--font-display);font-size:28px;margin:8px 0">{{ d.title }}</h2>
+  <p class="muted" style="margin:0 0 18px">{{ d.help }}</p>
+  <form method="post" action="/companies/{{ c.id }}/declarations/{{ d.key }}">
+    <input type="hidden" name="step" value="{{ step }}">
+    {% if d.text %}<textarea name="detail" rows="4" placeholder="Your answer">{{ a.detail if a else '' }}</textarea><input type="hidden" name="answer" value="stated">
+    {% else %}<div class="opt-row">{% for v, l in [('no','No'),('yes','Yes'),('unsure',"I'm not sure")] %}<label><input type="radio" name="answer" value="{{ v }}" {{ 'checked' if a and a.answer == v }} required> {{ l }}</label>{% endfor %}</div>
+    <label class="small" style="display:block;margin-top:14px">Details (required for Yes)<textarea name="detail" rows="3">{{ a.detail if a and a.detail else '' }}</textarea></label>{% endif %}
+    <p class="small muted">Period this answer covers: <b>{{ d.period }}</b>. {% if d.reuse %}We'll reuse it in tenders that ask this question for the same period.{% else %}Kept for reference; tenders that word this differently ask it in the tender.{% endif %}</p>
+    <details class="small" style="margin:10px 0"><summary>Original legal wording</summary><p style="margin:8px 0 0">{{ d.legal }}</p></details>
+    {% if a %}<p class="small muted">Current answer v{{ a.version }} by {{ a.answered_by }} on {{ a.answered_at.strftime('%d %b %Y') }}.</p>{% endif %}
+    <div class="row"><button name="go" value="next">Save and continue</button><button class="btn secondary" name="go" value="later">Save and continue later</button>{% if step > 0 %}<a class="btn ghost" href="?step={{ step - 1 }}">Back</a>{% endif %}</div>
+  </form></div></div>
+{% else %}
+<div class="panel"><div class="panel-head"><h2>Your declarations</h2></div><table class="facts"><thead><tr><th>Question</th><th>Answer</th><th>Period</th><th>Version</th></tr></thead><tbody>
+{% for d in decls %}{% set a = cur.get(d.key) %}<tr><td class="k">{{ d.title }}</td><td>{% if a %}{{ {'yes':'Yes','no':'No','unsure':'Not sure','stated':''}.get(a.answer) }} {{ a.detail or '' }}{% else %}<span class="muted">Not answered</span>{% endif %}</td><td class="small">{{ d.period }}</td><td class="mono small">{{ 'v%s'|format(a.version) if a else '' }}</td></tr>{% endfor %}</tbody></table></div>
+{% if hist %}<div class="panel"><div class="panel-head"><h3>Earlier answers (kept for audit)</h3></div><table class="facts"><tbody>{% for h in hist %}<tr class="small"><td>{{ h.key.replace('_',' ') }}</td><td>{{ h.answer }} {{ h.detail or '' }}</td><td>v{{ h.version }} · {{ h.answered_by }} · replaced {{ h.superseded_at.strftime('%d %b %Y') }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<div class="notice">Tender-specific decisions — joint venture participation, discounts, equipment commitments and proposed personnel — are made in each tender, not here.</div>
+{% endif %}
+</div></div>
+{% endblock %}

@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}Opportunities{% endblock %}
+{% block crumbs %}Your office / <b>Opportunities</b>{% endblock %}
+{% block body %}
+<div class="page-head"><div><div class="eyebrow">Procurement intelligence</div><h1>Opportunities</h1><p>Find your next tender and understand the procurement market.</p></div>
+  <div class="acts"><button class="btn" onclick="document.getElementById('add').showModal()">{{ ic('plus') }} Add an opportunity</button></div></div>
+<div class="notice info">{{ ic('alert') }}<div><b>Source coverage.</b> No national tender or award feed is connected to this installation yet, so this module shows the opportunities your office has recorded or uploaded, and the outcomes you have recorded — never invented notices, awards or rankings. Add a notice with its link; each original notice stays one click away.</div></div>
+<div class="tabbar">
+  {% for k, label in [('open','Open tenders'),('all','All recorded'),('awards','Awards'),('entities','Procuring entities'),('market','Market intelligence')] %}<a href="/opportunities?tab={{ k }}" class="{{ 'on' if tab == k }}">{{ label }}</a>{% endfor %}
+</div>
+
+{% if tab in ('open','all') %}
+<div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr));margin-bottom:16px">
+  {% for k, label, _ in sectors %}<a class="tile" style="min-height:0" href="/opportunities?tab={{ tab }}&sector={{ '' if sector == k else k }}"><span class="ti">{{ ic({'building':'building','roads':'flow','ict':'grid','goods':'truck','services':'briefcase','energy':'bolt'}[k]) }}</span><b>{{ label }}</b><small>{{ open_by_sector.get(label, 0) }} open · {{ sector_counts.get(label, 0) }} recorded</small>{% if sector == k %}{{ chip('blue','Filtered') }}{% endif %}</a>{% endfor %}
+</div>
+<form class="toolbar" method="get"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="sector" value="{{ sector }}">
+  <div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search title, reference or procuring entity"></div>
+  <select name="entity" onchange="this.form.submit()"><option value="">Any procuring entity</option>{% for e in entities %}<option {{ 'selected' if e.name == entity }}>{{ e.name }}</option>{% endfor %}</select>
+  <select name="closing" onchange="this.form.submit()"><option value="">Any closing date</option><option value="14" {{ 'selected' if closing == '14' }}>Closing within 14 days</option></select>
+</form>
+<div class="panel">
+  {% for o in rows %}
+  <a class="bid" href="/opportunities/{{ o.tender.id }}"><div><div class="t">{{ o.tender.title }}</div>
+    <div class="s">{{ o.entity or 'Procuring entity not recorded' }}{% if o.reference %} · <span class="mono">{{ o.reference }}</span>{% endif %}</div>
+    <div class="meta">{{ chip('neutral', o.sector_label) }}{% if o.closing %}<span class="chip {{ 'chip-review' if o.days is not none and 0 <= o.days <= 7 else 'chip-neutral' }}">{{ 'Closed' if not o.open else 'Closes' }} {{ o.closing_text }}</span>{% else %}<span class="chip chip-missing"><i></i>Closing date not recorded</span>{% endif %}
+      {% if o.documents %}<span class="chip chip-neutral">{{ o.documents|length }} document{{ '' if o.documents|length == 1 else 's' }}</span>{% else %}<span class="chip chip-missing"><i></i>Notice only</span>{% endif %}
+      {% if o.jobs %}{{ chip('blue', o.jobs|length|string + ' bid' + ('' if o.jobs|length == 1 else 's')) }}{% endif %}{% if o.shortlisted %}{{ chip('pass','Shortlisted') }}{% endif %}</div></div>
+    <span class="btn secondary sm">Open {{ ic('arrow','sm') }}</span></a>
+  {% else %}<div class="empty"><b>No opportunities {{ 'open' if tab == 'open' else 'recorded' }}{{ ' in this view' if sector or entity or closing or q }}</b>Add a published notice, or bring a tender to Studio.</div>{% endfor %}
+</div>
+
+{% elif tab == 'awards' %}
+<div class="panel"><div class="panel-head"><h2>Published contract awards</h2>{{ chip('missing','Source not connected') }}</div>
+  <div class="empty"><b>No award feed is connected</b>Published awards (winning bidder, award date, value, source) will appear here once an award source is integrated. Studio does not estimate or invent award records.</div></div>
+<div class="panel"><div class="panel-head"><h2>Your recorded outcomes</h2><span class="sub">From bids your office submitted</span></div>
+  {% for b in outcomes %}<a class="list-item" href="/jobs/{{ b.id }}"><div class="grow"><div class="t">{{ b.title }}</div><div class="s">{{ b.company.name }} · {{ b.entity or 'entity not recorded' }} · recorded {{ b.job.office.outcome.at[:10] }} by {{ b.job.office.outcome.by }}{% if b.job.office.outcome.value %} · {{ b.job.office.outcome.value }}{% endif %}</div></div>{{ chip('pass' if b.outcome == 'awarded' else 'fail', b.outcome_label) }}</a>
+  {% else %}<div class="empty">No outcomes recorded yet. Record acknowledgement, award or an unsuccessful result on the tender after release.</div>{% endfor %}</div>
+
+{% elif tab == 'entities' %}
+<div class="panel"><div class="panel-head"><h2>Procuring entities</h2><span class="sub">From your recorded tenders</span></div>
+  <table class="facts"><thead><tr><th>Entity</th><th>Tenders recorded</th><th>Your bids</th><th>Awarded to you</th><th>Most recent</th></tr></thead><tbody>
+  {% for e in entities %}<tr><td class="k">{{ e.name }}</td><td class="mono">{{ e.tenders|length }}</td><td class="mono">{{ e.bids }}</td><td class="mono">{{ e.awarded }}</td>
+    <td>{% set t = e.tenders[0] %}<a href="/opportunities/{{ t.tender.id }}">{{ t.tender.title }}</a></td></tr>{% else %}<tr><td colspan="5" class="muted">No tenders recorded.</td></tr>{% endfor %}
+  </tbody></table></div>
+
+{% else %}
+<div class="stats"><div class="stat-tile"><span class="l">Tender notices recorded</span><span class="v">{{ total }}</span><span class="n">By your organisation</span></div>
+  <div class="stat-tile"><span class="l">Open now</span><span class="v">{{ open_total }}</span><span class="n">Closing date not passed or not known</span></div>
+  <div class="stat-tile"><span class="l">Contract awards</span><span class="v">—</span><span class="n">Unavailable: no award source connected</span></div>
+  <div class="stat-tile"><span class="l">Contract values</span><span class="v">—</span><span class="n">Unavailable: not published in recorded notices</span></div></div>
+<div class="panel"><div class="panel-head"><h2>Activity by sector</h2><span class="sub">Tender notices in your records — not a national market statistic</span></div><div class="panel-body">
+  {% set mx = (sector_counts.values()|list + [1])|max %}
+  {% for label, n in sector_counts.most_common() %}<div class="row" style="margin:8px 0"><span style="width:220px" class="small">{{ label }}</span><div class="bar" style="flex:1;height:10px"><i style="width:{{ (100 * n / mx)|round }}%;background:var(--studio-teal)"></i></div><span class="mono small" style="width:40px;text-align:right">{{ n }}</span></div>{% else %}<p class="muted">No tenders recorded.</p>{% endfor %}
+</div></div>
+{% endif %}
+
+<dialog id="add" class="card" style="width:min(560px,92vw);padding:24px;border-radius:16px">
+  <form method="post" action="/opportunities" style="display:flex;flex-direction:column;gap:10px">
+    <h2 style="margin:0">Add an opportunity</h2><p class="muted small" style="margin:0">From a published notice. Add the tender documents afterwards — Studio reads the tender itself.</p>
+    <label class="small">Tender title<input type="text" name="title" required></label>
+    <div class="form-grid"><label>Reference<input type="text" name="reference"></label><label>Closing date<input type="date" name="closing_date"></label></div>
+    <label class="small">Procuring entity<input type="text" name="entity"></label>
+    <label class="small">Sector<select name="sector"><option value="">Classify automatically</option>{% for k, label, _ in sectors %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></label>
+    <label class="small">Link to the original notice<input type="text" name="source_url" placeholder="https://"></label>
+    <label class="small">Notes<textarea name="notice"></textarea></label>
+    <div class="row" style="justify-content:flex-end"><button type="button" class="btn secondary" onclick="this.closest('dialog').close()">Cancel</button><button>Add and shortlist</button></div>
+  </form></dialog>
+{% endblock %}

@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip, thumb %}
+{% block title %}Documents · {{ ws.b.title }}{% endblock %}
+{% block crumbs %}<a href="/tenders">My tenders</a> / {{ ws.b.title }} / <b>Documents</b>{% endblock %}
+{% block body %}
+<div class="panel"><div class="panel-head"><h2>Prepared by Studio</h2><span class="sub">Open to view; download is a separate, explicit action</span></div>
+  {% for g in gen %}<div class="list-item"><div class="grow"><div class="t">{{ g.title }}</div><div class="s">{{ g.sub }}</div></div><a class="btn secondary sm" href="{{ g.u }}" data-view data-title="{{ g.title }}">{{ ic('eye','sm') }} View</a><a class="btn ghost sm" href="{{ g.u }}" download>{{ ic('download','sm') }}</a></div>{% else %}<div class="empty">Nothing generated yet.</div>{% endfor %}</div>
+<div class="panel"><div class="panel-head"><h2>Tender documents</h2></div><div class="panel-body"><div class="thumbs">{% for d in tdocs %}{{ thumb('/documents/%s/source'|format(d.id), d.filename, (d.page_count or 0)|string ~ ' pages') }}{% else %}<span class="muted small">None.</span>{% endfor %}</div></div></div>
+<div class="panel"><div class="panel-head"><h2>Company documents</h2><a class="small" href="/companies/{{ job.company_id }}/documents">Library →</a></div><div class="panel-body"><div class="thumbs">{% for d in cdocs %}<a class="thumb" href="{{ d.url }}" data-view data-title="{{ d.title }}" data-page="{{ d.page }}" data-context="/view/context/document/{{ d.doc.id }}"><span class="img"><img loading="lazy" alt="" src="/view/thumb?u={{ d.url|urlencode }}&n={{ d.page }}"><span class="badge">{{ chip(d.chip, d.label) }}</span></span><b>{{ d.title }}</b><small>{{ d.note }}</small></a>{% else %}<span class="muted small">None.</span>{% endfor %}</div></div></div>
+{% endblock %}

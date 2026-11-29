@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% from "office/_bits.html" import bid_chip, deadline, kind_chip %}
+{% block title %}Overview{% endblock %}
+{% block crumbs %}Your office / <b>Overview</b>{% endblock %}
+{% block body %}
+<div class="page-head"><div><div class="eyebrow">Your office · {{ me.org }}</div><h1>Your tender office</h1><p>Manage your companies, tenders and upcoming work.</p></div>
+  <div class="acts"><a class="btn secondary" href="/opportunities">{{ ic('radar') }} Find opportunities</a><a class="btn" href="/#new" target="_top">{{ ic('plus') }} New tender</a></div></div>
+
+<div class="stats">
+  <a class="stat-tile" href="/tenders?f=preparing"><span class="l">Active bids</span><span class="v">{{ stats.active }}</span><span class="n">{% if stats.historical %}+ {{ stats.historical }} past closing (historical){% else %}Being prepared{% endif %}</span></a>
+  <a class="stat-tile" href="/tenders?f=submitted"><span class="l">Submitted</span><span class="v">{{ stats.submitted }}</span><span class="n">{{ stats.awarded }} awarded · {{ stats.unsuccessful }} unsuccessful</span></a>
+  <a class="stat-tile" href="/companies"><span class="l">Companies</span><span class="v">{{ stats.companies }}</span><span class="n">Legal bidders under management</span></a>
+  <a class="stat-tile {{ 'hot' if stats.attention }}" href="/actions"><span class="l">Needs attention</span><span class="v">{{ stats.attention }}</span><span class="n">Documents, answers, decisions, approvals</span></a>
+</div>
+
+{% if running %}
+<div class="notice info" style="margin-top:16px">{{ ic('bolt') }}<div class="grow"><b>AutoCompile is working</b> on {{ running|length }} session{{ '' if running|length == 1 else 's' }}: {% for p in running %}<a href="/studio-open/{{ p.id }}">{{ p.title }}</a>{{ ', ' if not loop.last }}{% endfor %}. You can leave and come back — it carries on.</div></div>
+{% endif %}
+
+<div class="cols" style="margin-top:18px">
+  <div>
+    <div class="panel">
+      <div class="panel-head"><h2>Continue working</h2><a href="/tenders" class="small">All tenders →</a></div>
+      {% for b in bids %}
+      <a class="bid" href="{{ b.next[1] }}">
+        <div><div class="t">{{ b.title }}</div><div class="s">{{ b.company.name }}{% if b.reference %} · <span class="mono">{{ b.reference }}</span>{% endif %}{% if b.historical %} · Historical tender{% endif %}</div>
+          <div class="meta">{{ bid_chip(b) }} {{ deadline(b) }}{% if b.revisions %}<span class="chip chip-neutral">Draft revision {{ b.revisions }}</span>{% endif %}</div></div>
+        <span class="btn secondary sm">{{ b.next[0] }} {{ ic('arrow','sm') }}</span>
+      </a>
+      {% else %}
+      <div class="empty"><b>No tenders yet</b>Bring a tender and your company documents to Studio — AutoCompile reads them and prepares the response.
+        <div class="acts"><a class="btn" href="/#new" target="_top">{{ ic('plus') }} Prepare a tender</a><a class="btn secondary" href="/companies">Add a company</a></div></div>
+      {% endfor %}
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>What we have achieved</h2></div>
+      <div class="panel-body"><div class="kvs">
+        <div><span>Working tenders assembled</span><b class="mono">{{ stats.drafts }}</b></div>
+        <div><span>Submitted</span><b class="mono">{{ stats.submitted }}</b></div>
+        <div><span>Awarded</span><b class="mono">{{ stats.awarded }}</b></div>
+        <div><span>Shortlisted opportunities</span><b class="mono">{{ stats.shortlisted }}</b></div>
+      </div>{% if not stats.submitted %}<p class="muted small" style="margin:14px 0 0">Outcomes appear here once a submission is released and its result recorded on the tender.</p>{% endif %}</div>
+    </div>
+  </div>
+  <div>
+    <div class="panel">
+      <div class="panel-head"><h2>Upcoming deadlines</h2></div>
+      {% for d in deadlines %}
+      <a class="list-item" href="{{ '/jobs/%s'|format(d.id) if d.id else '/opportunities/%s'|format(d.tender.id) }}"><div class="grow"><div class="t">{{ d.title }}</div><div class="s">{{ d.company.name if d.company else d.label }}</div></div>
+        <span class="chip {{ 'chip-review' if d.days <= 7 else 'chip-neutral' }}">{% if d.days <= 7 %}<i></i>{% endif %}{{ d.closing_text }} · {{ d.days }}d</span></a>
+      {% else %}<div class="empty">No upcoming closing dates. Historical tenders are not shown here.</div>{% endfor %}
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Needs attention</h2><a href="/actions" class="small">Action centre →</a></div>
+      {% for a in attention %}
+      <a class="list-item" href="{{ a.url }}"><div class="grow"><div class="t">{{ a.title }}</div><div class="s">{{ a.where }}</div></div>{{ kind_chip(a.kind) }}</a>
+      {% else %}<div class="empty"><b>Nothing waiting for you</b>Studio will list documents, answers and approvals here when it needs them.</div>{% endfor %}
+      {% if stats.problems %}<div class="list-item"><div class="s">{{ stats.problems }} Studio processing problem{{ '' if stats.problems == 1 else 's' }} — not something you need to provide. <a href="/actions?kind=problem">See details</a></div></div>{% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

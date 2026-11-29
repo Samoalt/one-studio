@@ -1,0 +1,22 @@
+{% set a = x.a %}{% set open_ = (not a) or (a.status in ('missing_evidence','awaiting_decision','conflicting_evidence','pending','error','proposed')) %}
+<div class="fp-field {{ 'click' if me.role != 'viewer' and a and a.status not in ('reserved_for_signature','not_applicable') }}" id="a{{ a.id if a else x.f.id }}" {% if a and me.role != 'viewer' and a.status not in ('reserved_for_signature','not_applicable') %}onclick="editField({{ a.id }})"{% endif %}>
+  <div class="lab">{{ x.f.label }}</div>
+  <div>{{ status_text(a, x.f) }}
+    {% if a and a.status == 'proposed' %} {{ chip('review','Proposed — confirm') }}{% elif a and a.customer_edited %} {{ chip('blue','Your edit') }}{% elif a and a.status == 'approved' %} {{ chip('pass','Approved') }}{% endif %}
+    {% if x.sources %}<div class="src">{% for src in x.sources[:2] %}{% if src.doc %}<a href="/documents/{{ src.doc }}/source" data-view data-page="{{ src.page or 1 }}" data-hl="{{ src.hl }}" data-title="{{ src.label }}" onclick="event.stopPropagation()" {% if src.fact %}data-context="/view/context/fact/{{ src.fact }}"{% endif %}>From {{ src.label|lower }}{% if src.page %} p{{ src.page }}{% endif %}</a>{% else %}{{ src.label }}{% endif %}{{ ' · ' if not loop.last }}{% endfor %}</div>{% endif %}
+  </div>
+</div>
+{% if a and me.role != 'viewer' and a.status not in ('reserved_for_signature','not_applicable') %}
+<div class="fp-edit qbox" id="edit-{{ a.id }}" {{ '' if open_ and loop is defined and false else 'hidden' }}>
+  {% if x.q and x.q.status in ('unanswered','proposed') %}
+  <form method="post" action="/jobs/{{ job.id }}/questions/answer"><input type="hidden" name="back" value="/jobs/{{ job.id }}/forms?f={{ sel.form.id }}">
+    <div class="small" style="font-weight:600">{{ x.q.text }}</div>{% if x.q.help_text %}<div class="small muted">{{ x.q.help_text[:300] }}</div>{% endif %}
+    {% include "office/_question_input.html" %}
+    <div class="row" style="margin-top:8px"><button class="btn sm">Save answer</button><button type="button" class="btn ghost sm" onclick="this.closest('.fp-edit').hidden=true">Cancel</button></div></form>
+  {% else %}
+  <form method="post" action="/jobs/{{ job.id }}/forms/answer/{{ a.id }}"><input type="hidden" name="f" value="{{ sel.form.id }}">
+    <label class="small">{{ x.f.label[:120] }}<textarea name="value" rows="2">{{ a.value if a.value is string else '' }}</textarea></label>
+    <div class="small muted">Your edit is kept when the tender is recompiled.</div>
+    <div class="row" style="margin-top:8px"><button class="btn sm">Save</button><button type="button" class="btn ghost sm" onclick="this.closest('.fp-edit').hidden=true">Cancel</button></div></form>
+  {% endif %}
+</div>{% endif %}

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip, thumb %}
+{% from "office/_bits.html" import bid_chip %}
+{% block title %}{{ o.tender.title }}{% endblock %}
+{% block crumbs %}<a href="/opportunities">Opportunities</a> / <b>{{ o.tender.title }}</b>{% endblock %}
+{% block body %}
+{% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}
+<div class="page-head"><div><div class="eyebrow">Opportunity · {{ o.sector_label }}</div><h1>{{ o.tender.title }}</h1><p>{{ o.entity or 'Procuring entity not recorded' }}{% if o.reference %} · <span class="mono">{{ o.reference }}</span>{% endif %}</p></div>
+  <div class="acts"><form method="post" action="/opportunities/{{ o.tender.id }}/shortlist"><input type="hidden" name="on" value="{{ '0' if o.shortlisted else '1' }}"><button class="btn secondary">{{ ic('check') }} {{ 'Shortlisted' if o.shortlisted else 'Shortlist opportunity' }}</button></form>
+  {% if o.source_url %}<a class="btn ghost" href="{{ o.source_url }}" target="_blank" rel="noopener">{{ ic('ext') }} Original notice (external site)</a>{% endif %}</div></div>
+<div class="cols">
+<div>
+  <div class="panel"><div class="panel-body"><div class="kvs">
+    <div><span>Procuring entity</span><b>{{ o.entity or '—' }}</b></div>
+    <div><span>Closing date</span><b>{{ o.closing_text or 'Not recorded' }}{% if o.closing and not o.open %} · closed{% endif %}</b></div>
+    <div><span>Contract period</span><b>{{ o.period or 'Not found in the documents' }}</b></div>
+    <div><span>Tender security</span><b>{{ o.security or 'Not found in the documents' }}</b></div>
+  </div></div></div>
+  <div class="panel"><div class="panel-head"><h2>What this tender requires</h2>{% if o.documents %}<a href="/tenders/{{ o.tender.id }}" class="small">Full tender brief →</a>{% endif %}</div><div class="panel-body">
+    {% if requirement_text %}<p style="white-space:pre-line;margin:0">{{ requirement_text[:1400] }}</p>{% set f = o.facts.get('mandatory_requirements') %}{% if f and f.document_id %}<p class="small" style="margin:10px 0 0"><a href="/documents/{{ f.document_id }}/source" data-view data-page="{{ f.page or 1 }}" data-hl="{{ (f.excerpt or '')[:80] }}" data-title="Tender document">{{ ic('file','sm') }} See it in the tender, page {{ f.page }}</a></p>{% endif %}
+    {% elif o.documents %}<p class="muted" style="margin:0">Studio has not read the requirements yet. Assess the tender for a company to analyse it.</p>
+    {% else %}<p class="muted" style="margin:0">This opportunity is a notice only. Add the tender documents to see what it requires.</p>{% endif %}
+    {% if o.notice %}<p class="small muted" style="margin:12px 0 0;white-space:pre-line">{{ o.notice }}</p>{% endif %}
+  </div></div>
+  <div class="panel"><div class="panel-head"><h2>Original tender documents</h2></div><div class="panel-body">
+    {% if o.documents %}<div class="thumbs">{% for d in o.documents %}{{ thumb('/documents/%s/source'|format(d.id), d.filename, (d.page_count or 0)|string + ' pages') }}{% endfor %}</div>
+    {% else %}<form method="post" action="/tenders/{{ o.tender.id }}/documents" enctype="multipart/form-data" class="row"><input type="file" name="files" multiple required><button>Upload tender documents</button></form>{% endif %}
+  </div></div>
+</div>
+<div>
+  <div class="panel"><div class="panel-head"><h2>Assess this opportunity</h2></div><div class="panel-body">
+    <p class="small muted" style="margin-top:0">Choose the bidding company. Each company is assessed independently — eligibility established, evidence missing, gaps you can solve, and any failed mandatory criteria.</p>
+    {% if companies %}
+    <form method="post" action="/opportunities/{{ o.tender.id }}/prepare" style="display:flex;flex-direction:column;gap:10px">
+      <label class="small">Which company would you like to assess?<select name="company_id" required>{% for c in companies %}<option value="{{ c.id }}">{{ c.name }}{{ ' — already assessed' if c.id in bids }}</option>{% endfor %}</select></label>
+      <label class="small">What should Studio do?<select name="scope"><option value="qualify">Assess eligibility and prepare the forms</option><option value="complete">Prepare the complete tender</option></select></label>
+      <button {{ 'disabled' if not o.documents }}>{{ ic('bolt') }} Assess with AutoCompile</button>
+      {% if not o.documents %}<span class="small muted">Add the tender documents first.</span>{% endif %}
+    </form>{% else %}<div class="empty" style="padding:10px"><a class="btn" href="/companies">Add a company first</a></div>{% endif %}
+  </div></div>
+  {% if bids %}<div class="panel"><div class="panel-head"><h3>Bids on this tender</h3></div>
+    {% for cid, b in bids.items() %}<a class="list-item" href="{{ b.next[1] }}"><div class="grow"><div class="t">{{ b.company.name }}</div><div class="s">{{ b.stage_name }}</div></div>{{ bid_chip(b) }}</a>{% endfor %}</div>{% endif %}
+</div>
+</div>
+{% endblock %}
