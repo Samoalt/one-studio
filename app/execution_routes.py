@@ -150,10 +150,12 @@ def people_api(request: Request, cid: int):
 
 
 @router.get("/companies/{cid}/people/{eid}/cv.pdf")
-def cv_pdf(request: Request, cid: int, eid: int, download: bool = False):
+def cv_pdf(request: Request, cid: int, eid: int, download: bool = False, review: int = 0):
     org, _, _ = who(request)
     try:
-        raw, name = cvmod.render(cid, eid, org)
+        raw, name = cvmod.render(cid, eid, org, review=bool(review))
+        if review:
+            name = name.replace(".pdf", "-review.pdf")
     except LookupError as e:
         raise fail(e)
     return Response(raw, media_type="application/pdf", headers={"Content-Disposition": f'{"attachment" if download else "inline"}; filename="{name}"',

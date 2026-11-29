@@ -21,7 +21,7 @@
   };
   const svg = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${IC[k]}</svg>`;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const DOC_RX = /^\/(documents\/\d+\/source|.+\/(download|files)\/[^/]+|.+\.(pdf|docx?|xlsx?|csv|png|jpe?g|webp|gif)(\?|$)|.+\/specimen\.png)/i;
+  const DOC_RX = /^\/(documents\/\d+\/(source|original)|.+\/(download|files)\/[^/]+|.+\.(pdf|docx?|xlsx?|csv|png|jpe?g|webp|gif)(\?|$)|.+\/specimen\.png)/i;
   const NOT_DOC = /^\/(static|view)\//;
   const fmtBytes = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 
@@ -203,7 +203,7 @@
         if (p.m && p.m.kind === 'sheet') return p.sheet(p.sheetName, 0, q);
         if (q === p.lastQ && p.hits.length) p.nextHit(e.shiftKey ? -1 : 1); else { p.lastQ = q; p.find(q); }
       });
-      const ver = this.$('[data-a="ver"]'); if (ver) ver.onchange = () => this.swap(this.o.versions[+ver.value].u);
+      const ver = this.$('[data-a="ver"]'); if (ver) ver.onchange = () => { const v = this.o.versions[+ver.value]; this.swap(v.u, v.page); };
       this.addPane(o);
       if (o.context) this.loadContext();
     }
@@ -214,7 +214,7 @@
       host.appendChild(box); this.$('.dv-panes').appendChild(host);
       const s = new Surface(box, opts, this); s.wrap = host; this.panes.push(s); s.load(); return s;
     }
-    swap(u) { const p = this.panes[0]; p.o = Object.assign({}, p.o, { u, hl: '' }); p.zoom = 0; p.load(); }
+    swap(u, page) { const p = this.panes[0]; p.o = Object.assign({}, p.o, { u, hl: '', page: page || 1 }); p.zoom = 0; p.load(); }
     meta(s, m) {
       if (s !== this.panes[0]) return;
       const sub = this.$('[data-r="sub"]');

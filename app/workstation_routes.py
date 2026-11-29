@@ -357,7 +357,9 @@ def bid_documents(request: Request, jid: int):
     with session_scope() as s:
         j = job_or_404(s, jid)
         tdocs = s.query(Document).filter_by(owner_type="tender", owner_id=j.tender_id).order_by(Document.id).all()
-        cdocs = [doc_view(d) for d in ev.vault_docs(s, j.company_id)]
+        from .company_routes import active_closings
+        cl = active_closings(s, j.company_id)
+        cdocs = [doc_view(d, closings=cl) for d in ev.vault_docs(s, j.company_id)]
         revs = s.query(SubmissionRevision).filter_by(job_id=jid, status="compiled").order_by(SubmissionRevision.id.desc()).all()
         gen = [dict(title="Prepared forms (clean)", u=f"/jobs/{jid}/forms.docx", sub="Word · all applicable forms"),
                dict(title="Prepared forms (review copy)", u=f"/jobs/{jid}/forms-review.docx", sub="Word · highlights what needs action")]

@@ -2,7 +2,7 @@
 {% from "_ui.html" import ic %}
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}Your office{% endblock %} · AutoBonds Studio</title>
-<link rel="icon" href="/static/studio/logo.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/studio/favicon-32.png"><link rel="icon" type="image/png" sizes="256x256" href="/static/studio/favicon.png"><link rel="apple-touch-icon" href="/static/studio/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/design/tokens.css">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -25,7 +25,8 @@
 <aside class="o-side" aria-label="Your office">
   <a href="/" target="_top" class="o-lockup"><img src="/static/studio/logo.png" alt="AutoBonds"><span>Studio</span></a>
   <div class="o-lab" style="margin-top:0">Your office</div>
-  <div class="o-org"><span class="mark">{{ (me.org or 'O')[:1]|upper }}</span><div><b>{{ me.org }}</b><small>Organisation workspace</small></div></div>
+  {% set OC = oc or {} %}
+  <a class="o-org" href="/organisation" title="Your office — the workspace your team works in. Companies are the bidders inside it."><span class="mark">{{ (me.org or 'O')[:1]|upper }}</span><div style="min-width:0"><b>{{ me.org }}</b><small>Office · {{ (OC.companies or [])|length }} compan{{ 'y' if (OC.companies or [])|length == 1 else 'ies' }}</small></div></a>
   <nav class="o-nav">
     {{ item('/office', 'dash', 'Overview', cur_path == '/office') }}
     {{ item('/opportunities', 'radar', 'Opportunities', cur_path.startswith('/opportunities')) }}
@@ -48,6 +49,11 @@
 </aside>
 <div class="o-main">
   <header class="o-top"><div class="o-crumbs">{% block crumbs %}Your office{% endblock %}</div>
+    {% if (oc or {}).companies and cur_path in ('/office', '/tenders', '/actions') %}
+    <form class="o-cofilter" method="post" action="/office/company" title="Show one company or all of them. This filter never changes your office.">
+      <input type="hidden" name="back" value="{{ cur_path }}">
+      <label>{{ ic('building','sm') }}<select name="company" onchange="this.form.submit()" aria-label="Company filter"><option value="0">All companies</option>{% for cid, cname in oc.companies %}<option value="{{ cid }}" {{ 'selected' if cid == oc.co }}>{{ cname }}</option>{% endfor %}</select></label>
+    </form>{% endif %}
     <div class="o-switch" role="group" aria-label="Workspace"><a href="/" target="_top">✦ Studio</a><a href="/office" class="on">Your office</a></div></header>
   <div class="o-content {% block width %}{% endblock %}">
   {% if ws %}{% include "office/_ws_head.html" %}{% endif %}

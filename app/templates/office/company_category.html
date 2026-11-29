@@ -8,7 +8,31 @@
 <div class="tabbar">{% for k, label, icon, kinds, types in cats %}<a href="/companies/{{ c.id }}/c/{{ k }}" class="{{ 'on' if k == cat[0] }}">{{ ic(icon,'sm') }} {{ label }}</a>{% endfor %}</div>
 {% if gaps %}<div class="notice warn">{{ ic('alert') }}<div><b>Not on file yet:</b> {{ gaps[:6]|join(' · ') }}</div></div>{% endif %}
 {% if docs %}<div class="panel"><div class="panel-head"><h2>Documents</h2><span class="sub">{{ docs|length }}</span></div><div class="panel-body"><div class="thumbs">
-  {% for d in docs %}{{ thumb(d.url, d.title, d.note, chip(d.chip, d.label), d.page) }}{% endfor %}</div></div></div>{% endif %}
+  {% for d in docs %}{{ thumb(d.url, d.title, d.today if d.today else d.note, chip(d.chip, d.label), d.page, d.versions) }}{% endfor %}</div></div></div>{% endif %}
+{% if info %}
+<div class="panel"><div class="panel-head"><h2>Company information</h2><span class="sub">{% if info.flags %}{{ info.flags }} detail{{ '' if info.flags == 1 else 's' }} to check{% else %}From your documents and entries{% endif %}</span></div><div class="panel-body">
+<div class="info-grid">
+  {% for sec in info.sections %}
+  <div class="info-sec"><h3>{{ sec.title }}</h3>
+    {% for r in sec.rows %}<div class="info-row"><span>{{ r.label }}</span><div>
+      {% if r.fact.document_id %}<a href="/documents/{{ r.fact.document_id }}/source" data-view data-page="{{ r.fact.page or 1 }}" data-hl="{{ (r.fact.excerpt or r.fact.value)[:90] }}" data-title="{{ docnames.get(r.fact.document_id, 'Source') }}" data-sub="{{ r.label }}" data-context="/view/context/fact/{{ r.fact.id }}">{{ r.value[:200] }}</a>{% else %}{{ r.value[:200] }}{% endif %}
+      {% if r.masked %}<span class="small muted"> (visible to administrators)</span>{% endif %}
+      {% if r.flag %}<span class="flag">{{ ic('alert','sm') }} {{ r.flag }}</span>{% endif %}</div></div>
+    {% else %}<div class="small muted">Not on record yet.</div>{% endfor %}
+    {% if sec.key == 'legal' %}{% endif %}
+  </div>
+  {% if sec.key == 'addresses' %}
+  <div class="info-sec"><h3>Directors and ownership</h3>
+    {% for p in info.officers %}<div class="info-row"><span>{{ p.roles|join(', ') or 'Shareholder' }}</span><div><b>{{ p.name }}</b>{% if p.shares %}<span class="small muted"> · {{ p.shares }} shares</span>{% endif %}</div></div>
+    {% else %}<div class="small muted">No directors or shareholders on record yet — upload the CR12.</div>{% endfor %}
+  </div>{% endif %}
+  {% endfor %}
+</div>
+{% if info.other %}<details style="margin-top:14px"><summary class="small">Other details ({{ info.other|length }})</summary>
+  {% for r in info.other %}<div class="info-row"><span>{{ r.label }}</span><div>{% if r.fact.document_id %}<a href="/documents/{{ r.fact.document_id }}/source" data-view data-page="{{ r.fact.page or 1 }}" data-title="Source" data-context="/view/context/fact/{{ r.fact.id }}">{{ r.value[:200] }}</a>{% else %}{{ r.value[:200] }}{% endif %}{% if r.flag %}<span class="flag">{{ ic('alert','sm') }} {{ r.flag }}</span>{% endif %}</div></div>{% endfor %}
+</details>{% endif %}
+</div></div>
+{% endif %}
 <form class="toolbar" method="get"><div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search {{ cat[1]|lower }}"></div></form>
 {% for sec in sections %}
 <div class="panel"><div class="panel-head"><h2>{{ sec.title }}</h2><span class="sub">{{ sec.rows|length }}</span></div>

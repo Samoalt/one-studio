@@ -69,7 +69,7 @@ advanceEntry = async function () {
   enterApp(); afterEntry();
 };
 function afterEntry() {
-  if (entryJob === 'Add my company') { companyList(); addCompany(); return; }
+  if (entryJob === 'Add my company' || entryJob === 'Add my first company') { companyList(); addCompany(); return; }
   if (entryJob === 'Find opportunities' || entryIntent === 'Find opportunities') { opportunities(); return; }
   if (entryIntent || entryFileObjs.length || entryJob === 'Prepare a tender') {
     startWizard(entryIntent); draft.files = entryFiles.slice(); draft._files = { files: entryFileObjs.slice(), companyFiles: [] };
@@ -112,7 +112,8 @@ portfolio = function () {
 
 /* ---------------------------------------------------------------- the preparation wizard (real files) */
 startWizard = function (intent = '') {
-  w = 0; draft = { title: '', company: companies[0] || 'New company', mode: 'Independent', signatory: '', partner: '', files: [], companyFiles: [], _files: { files: [], companyFiles: [] }, instructions: intent, scope: 'Complete tender response', declaration: 'Unknown' };
+  // 1.8.1: an office may hold several companies — the bidder is chosen, never assumed (one company: preselected)
+  w = 0; draft = { title: '', company: companies.length === 1 ? companies[0] : (companies.length ? '' : 'New company'), mode: 'Independent', signatory: '', partner: '', files: [], companyFiles: [], _files: { files: [], companyFiles: [] }, instructions: intent, scope: 'Complete tender response', declaration: 'Unknown' };
   wizard();
 };
 fileAdd = function (k, el) { draft._files[k].push(...el.files); draft[k].push(...Array.from(el.files, f => f.name)); wizard(); };
@@ -124,12 +125,19 @@ fileAdd = function (k, el) { draft._files[k].push(...el.files); draft[k].push(..
     document.querySelectorAll('#app .wizard button').forEach(b => { if (/historical/i.test(b.textContent)) b.remove(); });
     document.querySelectorAll('#app .wizard p.muted').forEach(p => { if (/demonstration/i.test(p.textContent)) p.textContent = 'Studio reads the tender and your records, prepares what it can, asks you only what it cannot know, and builds a working tender you can inspect page by page.'; });
     const sel = document.querySelector('#app .wizard select'); if (sel && w === 1 && !companies.length) sel.value = 'New company';
+    if (w === 1) {
+      const h = document.querySelector('#app .wizard h1'); if (h) h.textContent = 'Which company is bidding?';
+      const m = document.querySelector('#app .wizard h1 + p.muted');
+      if (m) m.textContent = `Your office${typeof org !== 'undefined' && org ? ' (' + org + ')' : ''} can bid through any of its companies. Choose the legal bidder for this tender, or add a new company. The bid, its forms and its evidence belong to that company.`;
+      if (sel && !draft.company && companies.length) { sel.insertAdjacentHTML('afterbegin', '<option value="" selected disabled>Choose the bidding company</option>'); sel.value = ''; }
+    }
   };
 }
 const SCOPE = { 'Complete tender response': 'complete', 'Check whether we qualify': 'qualify', 'Price the BoQ': 'price', 'Prepare the technical proposal': 'technical' };
 nextWizard = async function () {
   if (w === 0 && !draft.title.trim()) { toast('Enter a tender name', true); return; }
   if (w === 0 && !draft._files.files.length) { toast('Add the tender documents: Studio reads the tender itself', true); return; }
+  if (w === 1 && !draft.company) { toast('Choose which company is bidding', true); return; }
   if (w === 1 && draft.company === 'New company' && !draft.newName?.trim()) { toast('Enter the legal company name', true); return; }
   if (w < 4) { w++; wizard(); return; }
   const fd = new FormData();

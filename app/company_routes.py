@@ -87,16 +87,68 @@ def doc_url(d: Document) -> str:
     return f"/documents/{d.id}/source"
 
 
-def doc_view(d: Document, closing=None) -> dict:
+def doc_view(d: Document, closing=None, closings=None) -> dict:
+    """A company document as the customer sees it. A certificate found inside a bundled PDF opens as its own document
+    (its pages only, cut on the fly) with the whole upload one click away as 'Original source'. Validity is told three
+    ways: today, at the closing date of each active tender, and whether renewal is needed."""
+    import json as _json
     state, note = ev.validity(d, closing) if d.doc_type else ("check", "type not confirmed")
     label = ev.TYPES.get(d.doc_type, (None,))[0] if d.doc_type else None
-    return dict(doc=d, url=doc_url(d), page=d.page_from or 1, title=label or d.filename, sub=d.filename if label else f"{d.page_count or 0} pages",
+    section = d.owner_type == "company_section" and bool(d.page_from)
+    url = f"/documents/{d.id}/selected.pdf" if section else doc_url(d)
+    versions = None
+    if section:
+        pr = f"pages {d.page_from}–{d.page_to}" if d.page_to and d.page_to != d.page_from else f"page {d.page_from}"
+        versions = _json.dumps([dict(label="Selected document", u=url, page=1),
+                                dict(label=f"Original source · {pr}", u=f"/documents/{d.id}/original", page=d.page_from)])
+    exp = ev.parse_date(d.expires_on) if d.expires_on else None
+    today = date.today()
+    at_close = []
+    for c in closings or []:
+        if c and c >= today:
+            at_close.append(bool(exp is None or exp >= c))
+    if exp:
+        today_txt = f"Valid today · to {exp:%d %b %Y}" if exp >= today else f"Expired on {exp:%d %b %Y}"
+    elif state == "permanent":
+        today_txt = "Does not expire"
+    else:
+        today_txt = "Expiry date not found on the document — confirm it"
+    close_txt = ""
+    if at_close and exp:
+        n_ok = sum(at_close)
+        close_txt = (f"Valid at closing of all {len(at_close)} active tender{'s' if len(at_close) != 1 else ''}" if n_ok == len(at_close)
+                     else f"Expires before closing of {len(at_close) - n_ok} of {len(at_close)} active tenders — renew")
+    renew = bool(exp and (exp < today or (exp - today).days <= 45 or (at_close and not all(at_close))))
+    if renew and state == "valid":
+        state, note = "expiring", note
+    return dict(doc=d, url=url, page=1 if section else (d.page_from or 1), title=label or d.filename,
+                sub=d.filename if label else f"{d.page_count or 0} pages", section=section, versions=versions,
+                today=today_txt, at_close=close_txt, renew=renew,
                 state=state, note=note, chip={"valid": "pass", "permanent": "pass", "expiring": "review", "expired": "fail", "check": "missing"}[state],
                 label={"valid": "Available", "permanent": "Available", "expiring": "Renewal needed", "expired": "Expired", "check": "Check details"}[state])
 
 
+def active_closings(s, cid: int) -> list:
+    out = []
+    for j in s.query(Job).filter_by(company_id=cid).all():
+        if (j.office or {}).get("archived"):
+            continue
+        t = s.get(Tender, j.tender_id)
+        c = office.closing_of(s, t) if t else None
+        if c and c >= date.today():
+            out.append(c)
+    return out
+
+
 def documents_of(s, cid: int) -> list[Document]:
-    return ev.vault_docs(s, cid)
+    docs = ev.vault_docs(s, cid)
+    for d in docs:  # 1.8.1: re-read dates the earlier reader missed (e.g. a TCC "valid for 12 months up to …")
+        if d.doc_type and d.type_method != "confirmed" and (not d.expires_on or (d.owner_type == "company" and d.doc_type == "company_profile")):
+            try:
+                ev.autofill(s, d)
+            except Exception:
+                pass
+    return docs
 
 
 def logo_of(s, c: Company):
@@ -201,7 +253,8 @@ def profile(request: Request, cid: int, msg: str = "", err: str = ""):
     with session_scope() as s:
         c = company_or_404(s, request, cid)
         sm = summary(s, c)
-        docs = [doc_view(d) for d in documents_of(s, cid)]
+        cl = active_closings(s, cid)
+        docs = [doc_view(d, closings=cl) for d in documents_of(s, cid)]
         typed = {}
         for d in docs:
             if d["doc"].doc_type:
@@ -251,15 +304,21 @@ def category(request: Request, cid: int, cat: str, q: str = ""):
                 sec["rows"] = [r for r in sec["rows"] if ql in ((r["entity"].name if r["entity"] else r.get("label", "")) + " " + " ".join(f.value for f in r["facts"])).lower()]
         docs = [doc_view(d) for d in documents_of(s, cid) if d.doc_type in types]
         docnames = {d.id: d.filename for d in s.query(Document).filter(Document.owner_type.in_(["company", "company_section"]), Document.owner_id == cid).all()}
+        info = None
+        if cat == "corporate":
+            from .company_info import company_info
+            info = company_info(s, c, request.state.role)
+            sections = [sec for sec in sections if sec["kind"] != "company"]  # the company itself is shown structured above
         return render(request, "office/company_category.html", c=c, cat=CAT[cat], cats=CATEGORIES, sections=sections, docs=docs, docnames=docnames,
-                      types=ev.TYPES, q=q, gaps=[g for g in cm["gaps"]] if cat == "corporate" else [])
+                      types=ev.TYPES, q=q, gaps=[g for g in cm["gaps"]] if cat == "corporate" else [], info=info)
 
 
 @router.get("/companies/{cid}/documents")
 def library(request: Request, cid: int, q: str = "", t: str = "", doc: int = 0):
     with session_scope() as s:
         c = company_or_404(s, request, cid)
-        docs = [doc_view(d) for d in documents_of(s, cid)]
+        cl = active_closings(s, cid)
+        docs = [doc_view(d, closings=cl) for d in documents_of(s, cid)]
         if t:
             docs = [d for d in docs if (d["doc"].doc_type or "") == t]
         if q:
@@ -377,7 +436,9 @@ def document_context(request: Request, did: int):
             if d.page_from:
                 facts = [f for f in facts if not f.page or d.page_from <= f.page <= (d.page_to or d.page_from)]
             jobs = [(j.id, s.get(Tender, j.tender_id).title) for j in s.query(Job).filter_by(company_id=c.id).all()]
-            return render(request, "office/_doc_context.html", d=d, dv=doc_view(d), c=c, facts=facts[:60], jobs=jobs, types=ev.TYPES, tender=None)
+            parent = s.get(Document, d.parent_id) if d.parent_id else None
+            return render(request, "office/_doc_context.html", d=d, dv=doc_view(d, closings=active_closings(s, c.id)), c=c, facts=facts[:60], jobs=jobs,
+                          types=ev.TYPES, tender=None, parent_name=parent.filename if parent else None)
         t = s.get(Tender, d.owner_id)
         if not t or t.org_id != request.state.org_id:
             raise HTTPException(404)
@@ -471,10 +532,10 @@ def person(request: Request, cid: int, eid: int):
 
 
 @router.get("/companies/{cid}/people/{eid}/cv.docx")
-def cv_docx(request: Request, cid: int, eid: int):
+def cv_docx(request: Request, cid: int, eid: int, review: int = 0):
     from . import cv as cvmod
     try:
-        raw, name = cvmod.render_docx(cid, eid, request.state.org_id)
+        raw, name = cvmod.render_docx(cid, eid, request.state.org_id, review=bool(review))
     except LookupError as e:
         raise HTTPException(404, str(e))
     return Response(raw, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",

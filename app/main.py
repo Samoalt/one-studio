@@ -61,6 +61,9 @@ def page(request, name, **ctx):
         from . import office
         with session_scope() as _s:
             ctx["nav"] = office.nav_counts(_s, st.org_id, office.scope_of(request), getattr(st, "user_email", None))
+            oc = office.org_context(_s, st.org_id, office.scope_of(request))
+            ctx.setdefault("oc", dict(companies=[(c.id, c.name) for c in oc["companies"]], named_after=oc["named_after"].name if oc["named_after"] else None,
+                                      co=office.company_filter(request, _s, st.org_id, office.scope_of(request))))
             jid = request.path_params.get("jid") if request.url.path.startswith("/jobs/") else None
             if jid and "ws" not in ctx:
                 _j = _s.get(Job, int(jid))
@@ -869,6 +872,40 @@ def document_source(did: int):
             raise HTTPException(404, "Source file not available")
         media = "application/pdf" if d.filename.lower().endswith(".pdf") else None
         return FileResponse(d.path, media_type=media, filename=d.filename, content_disposition_type="inline")
+
+
+@app.get("/documents/{did}/selected.pdf")
+def document_selected(did: int):
+    """Build 1.8.1: a certificate found inside a bundled PDF, served as its own document — only its pages, cut on the
+    fly from the original upload (no second copy is stored). /source keeps serving the whole file with its original
+    page numbers, which evidence units and forms cite."""
+    from fastapi.responses import Response as _R
+    import fitz
+    with session_scope() as s:
+        d = s.get(Document, did)
+        if not d or not d.path or not os.path.exists(d.path):
+            raise HTTPException(404, "Source file not available")
+        if not (d.owner_type == "company_section" and d.page_from and d.path.lower().endswith(".pdf")):
+            return RedirectResponse(f"/documents/{did}/source", status_code=303)
+        path, first, last, fname = d.path, d.page_from, d.page_to or d.page_from, d.filename
+    with fitz.open(path) as src, fitz.open() as out:
+        out.insert_pdf(src, from_page=first - 1, to_page=min(last, len(src)) - 1)
+        data = out.tobytes()
+    name = re.sub(r"[^\w .()-]+", " ", fname).strip()[:120] + ".pdf"
+    return _R(data, media_type="application/pdf", headers={"Content-Disposition": f"inline; filename*=utf-8''{quote(name)}"})
+
+
+@app.get("/documents/{did}/original")
+def document_original(did: int):
+    """The whole uploaded file a section was found in (the 'Original source' view)."""
+    from fastapi.responses import FileResponse
+    with session_scope() as s:
+        d = s.get(Document, did)
+        if not d or not d.path or not os.path.exists(d.path):
+            raise HTTPException(404, "Source file not available")
+        parent = s.get(Document, d.parent_id) if d.parent_id else d
+        name = parent.filename if parent else d.filename
+        return FileResponse(d.path, media_type="application/pdf" if d.path.lower().endswith(".pdf") else None, filename=name, content_disposition_type="inline")
 
 
 @app.post("/companies/{cid}/evidence/confirm")

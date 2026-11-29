@@ -4,14 +4,19 @@
 {% block title %}Overview{% endblock %}
 {% block crumbs %}Your office / <b>Overview</b>{% endblock %}
 {% block body %}
-<div class="page-head"><div><div class="eyebrow">Your office · {{ me.org }}</div><h1>Your tender office</h1><p>Manage your companies, tenders and upcoming work.</p></div>
+{% set cname = (oc.companies|selectattr(0, 'equalto', co)|map(attribute=1)|first) if co else None %}
+<div class="page-head"><div><div class="eyebrow">{{ me.org }} · {{ cname or 'All companies' }}</div><h1>{{ cname or 'Your tender office' }}</h1><p>{% if cname %}This company's tenders and actions. Your office and its other companies are unchanged — choose “All companies” above to see everything.{% else %}Every company your office bids for, its tenders and upcoming work.{% endif %}</p></div>
   <div class="acts"><a class="btn secondary" href="/opportunities">{{ ic('radar') }} Find opportunities</a><a class="btn" href="/#new" target="_top">{{ ic('plus') }} New tender</a></div></div>
 
+{% if named_after and me.role in ('owner','admin') %}
+<div class="o-banner">{{ ic('building') }}<div><b>Your office is named “{{ me.org }}”, the same as one of its companies.</b><span class="small muted">Your office is the workspace your team works in; companies are the legal bidders inside it. Give the office its own name so the two are not confused — nothing else changes.</span></div>
+  <form method="post" action="/organisation/details"><input type="text" name="name" placeholder="e.g. {{ me.org.split()[0]|title }} Tender Office" required style="min-height:34px"><input type="hidden" name="back" value="/office"><button class="btn sm">Rename office</button></form></div>
+{% endif %}
 <div class="stats">
   <a class="stat-tile" href="/tenders?f=preparing"><span class="l">Active bids</span><span class="v">{{ stats.active }}</span><span class="n">{% if stats.historical %}+ {{ stats.historical }} past closing (historical){% else %}Being prepared{% endif %}</span></a>
   <a class="stat-tile" href="/tenders?f=submitted"><span class="l">Submitted</span><span class="v">{{ stats.submitted }}</span><span class="n">{{ stats.awarded }} awarded · {{ stats.unsuccessful }} unsuccessful</span></a>
   <a class="stat-tile" href="/companies"><span class="l">Companies</span><span class="v">{{ stats.companies }}</span><span class="n">Legal bidders under management</span></a>
-  <a class="stat-tile {{ 'hot' if stats.attention }}" href="/actions"><span class="l">Needs attention</span><span class="v">{{ stats.attention }}</span><span class="n">Documents, answers, decisions, approvals</span></a>
+  <a class="stat-tile {{ 'hot' if stats.attention }}" href="/actions"><span class="l">Needs attention</span><span class="v">{{ stats.attention }}</span><span class="n">{% if metrics.history %}{{ metrics.history }} more on past tenders, not counted{% else %}Documents, answers, decisions, approvals{% endif %}</span></a>
 </div>
 
 {% if running %}
@@ -51,6 +56,11 @@
         <span class="chip {{ 'chip-review' if d.days <= 7 else 'chip-neutral' }}">{% if d.days <= 7 %}<i></i>{% endif %}{{ d.closing_text }} · {{ d.days }}d</span></a>
       {% else %}<div class="empty">No upcoming closing dates. Historical tenders are not shown here.</div>{% endfor %}
     </div>
+    {% if per_company %}
+    <div class="panel"><div class="panel-head"><h2>Your companies</h2><a href="/companies" class="small">My companies →</a></div>
+      {% for r in per_company %}<form method="post" action="/office/company" class="list-item" style="margin:0"><input type="hidden" name="company" value="{{ r.c.id }}"><input type="hidden" name="back" value="/office">
+        <div class="grow"><div class="t">{{ r.c.name }}</div><div class="s">{{ r.active }} active · {{ r.submitted }} submitted · {{ r.actions }} action{{ '' if r.actions == 1 else 's' }}</div></div><button class="btn ghost sm">Focus</button></form>{% endfor %}
+    </div>{% endif %}
     <div class="panel">
       <div class="panel-head"><h2>Needs attention</h2><a href="/actions" class="small">Action centre →</a></div>
       {% for a in attention %}

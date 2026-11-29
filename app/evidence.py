@@ -80,7 +80,7 @@ OTHER_WORKFLOW = [  # requirements met elsewhere in ONE STUDIO, not by a company
 MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec"
 DATE = (r"(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+(?:" + MONTHS + r")[a-z]*\.?,?\s+\d{4}"
         r"|(?:" + MONTHS + r")[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})")
-EXPIRY = re.compile(r"(?:expir(?:y|es|ing)(?:\s+date)?|date\s+of\s+expiry|valid\s+(?:until|till|up\s+to|through|to)|validity\s+(?:period\s+)?(?:to|until))"
+EXPIRY = re.compile(r"(?:expir(?:y|es|ing)(?:\s+date)?|date\s+of\s+expiry|valid\s+(?:for\s+[^.;]{0,60}?\s+)?(?:until|till|up\s+to|through|to)|validity\s+(?:period\s+)?(?:to|until))"
                     r"\s*(?:on|date)?\s*[:\-]?\s*" + DATE, re.I)
 ISSUE = re.compile(r"(?:date\s+of\s+issue|issued?\s+(?:on|date)|issue\s+date|date\s+issued|dated|this\s+\d{1,2}(?:st|nd|rd|th)?\s+day\s+of)"
                    r"\s*[:\-]?\s*" + DATE, re.I)
@@ -254,6 +254,14 @@ def autofill(s, doc: Document) -> bool:
         if t:
             doc.doc_type, changed = t, True
             notes.append(f"type: {why}")
+    # a bundle (a company profile carrying certificates inside it) has no expiry of its own: the dates on its pages
+    # belong to the certificates, which are recorded as sections and expire on their own (1.8.1)
+    if doc.owner_type == "company" and (doc.doc_type == "company_profile" or
+                                        s.query(Document).filter_by(owner_type="company_section", parent_id=doc.id).first()):
+        if doc.expires_on and doc.type_method == "auto":
+            doc.expires_on, changed = None, True
+            doc.vault_note = "; ".join(filter(None, [doc.vault_note, "expiry cleared: the dates belong to the certificates inside"]))[:2000]
+        return changed
     d = read_dates(doc.pages or [])
     for f in s.query(CompanyFact).filter_by(document_id=doc.id, superseded_in=None).all():  # facts already extracted
         a = (f.attribute or "").lower()

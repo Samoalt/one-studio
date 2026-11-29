@@ -79,20 +79,64 @@ def record(s, company_id: int, entity_id: int) -> dict:
         when = next((f.value for f in fs if re.search(r"date|period|year|from|duration", f.attribute, re.I)), "")
         jobs.append(dict(name=oe.name, role=role, when=when, source=src(fs[0]) if fs else "",
                          projects=[" ".join(str(f.value).split()) for f in fs if f.attribute.lower() in PROJ][:12]))
+    cv_projects = cv_listed_projects(s, company_id, e, facts, src)
     roles = " ".join(x["value"] for x in groups["role"])
-    technical = bool(groups["qual"] or groups["reg"] or projects or jobs or groups["proj"])
-    corporate_only = bool(CORPORATE.search(roles)) and not technical
+    technical = bool(groups["qual"] or groups["reg"] or projects or jobs or groups["proj"] or cv_projects)
+    officer = bool(CORPORATE.search(roles))
+    corporate_only = officer and not technical
+    # 1.8.1: completeness depends on the role. A director, shareholder or secretary is complete with their office on
+    # record; the technical evidence list applies to technical personnel (or an officer also nominated technically).
     missing = []
-    if not groups["qual"]:
-        missing.append("Academic and professional qualifications (attach certificates)")
-    if not groups["reg"]:
-        missing.append("Professional registration, where the role requires it")
-    if not groups["employ"] and not jobs:
-        missing.append("Employment history")
-    if not projects and not groups["proj"] and not any(j["projects"] for j in jobs):
-        missing.append("Project experience naming this person")
-    return dict(entity=e, name=e.name, groups=groups, projects=projects, jobs=jobs, missing=missing, corporate_only=corporate_only,
+    if not corporate_only:
+        if not groups["qual"]:
+            missing.append("Academic and professional qualifications (attach certificates)")
+        if not groups["reg"]:
+            missing.append("Professional registration, where the role requires it")
+        if not groups["employ"] and not jobs:
+            missing.append("Employment history")
+        if not projects and not groups["proj"] and not cv_projects and not any(j["projects"] for j in jobs):
+            missing.append("Project experience naming this person")
+    n_proj = len(projects) + len(groups["proj"]) + len(cv_projects) + sum(len(j["projects"]) for j in jobs)
+    return dict(entity=e, name=e.name, groups=groups, projects=projects, cv_projects=cv_projects, jobs=jobs, missing=missing,
+                corporate_only=corporate_only, officer=officer, technical=technical, n_projects=n_proj,
+                kind="Corporate officer" if corporate_only else ("Officer and technical" if officer else "Technical personnel"),
                 facts=len(mine), position=(groups["role"][0]["value"] if groups["role"] else ""))
+
+
+def cv_listed_projects(s, company_id: int, person, facts: list, src) -> list[dict]:
+    """Projects listed on this person's own CV pages (never inferred from a company profile): a project fact read from
+    a CV document whose nearest earlier person on the same document is this person, within 12 pages."""
+    from .models import Entity
+    cv_docs = {d.id for d in s.query(Document).filter(Document.owner_type == "company", Document.owner_id == company_id, Document.doc_type == "cv").all()}
+    sec = [(d.parent_id, d.page_from, d.page_to or d.page_from) for d in s.query(Document).filter(
+        Document.owner_type == "company_section", Document.owner_id == company_id, Document.doc_type == "cv").all()]
+
+    def on_cv(doc_id, page):
+        return doc_id in cv_docs or any(p == doc_id and a <= (page or 0) <= b for p, a, b in sec)
+    by = kgraph.facts_by_entity(s, company_id, facts)
+    people = [x for x in kgraph.entities(s, company_id, "person") if is_person_name(x.name)]
+    first = {}
+    for p in people:
+        for f in by.get(p.id, []):
+            if f.document_id and f.page and on_cv(f.document_id, f.page):
+                first.setdefault((f.document_id, p.id), set()).add(f.page)
+    out = {}
+    for f in facts:
+        if f.entity_type != "project" or not f.document_id or not f.page or not on_cv(f.document_id, f.page):
+            continue
+        best = None
+        for (d, pid), pages in first.items():
+            if d != f.document_id:
+                continue
+            for pg in pages:
+                if pg <= f.page and f.page - pg <= 12 and (best is None or pg > best[0]):
+                    best = (pg, pid)
+        if best and best[1] == person.id:
+            pr = out.setdefault(f.entity_name.strip(), {"Project": f.entity_name.strip(), "source": src(f)})
+            key = {"client": "Client", "contract_value": "Value", "completion_year": "Year", "role": "Role", "year": "Year"}.get(f.attribute)
+            if key and key not in pr:
+                pr[key] = f.value.strip()
+    return list(out.values())
 
 
 def is_person_name(name: str) -> bool:
@@ -158,8 +202,8 @@ INK, MUTED, LINE = (.09, .14, .12), (.36, .41, .39), (.86, .89, .87)
 class Writer:
     """A4 page flow with a margin, a running header and footer, and text that wraps and breaks across pages."""
 
-    def __init__(self, brand, title):
-        self.doc, self.brand, self.title = fitz.open(), brand, title
+    def __init__(self, brand, title, review=True):
+        self.doc, self.brand, self.title, self.review = fitz.open(), brand, title, review
         self.new()
 
     def new(self):
@@ -174,7 +218,7 @@ class Writer:
         p.insert_textbox(fitz.Rect(300, 26, 547, 52), fold(b["name"]).upper(), fontsize=8, fontname="hebo", color=MUTED, align=2)
         p.draw_line((48, 60), (547, 60), color=LINE, width=.8)
         n = len(self.doc)
-        p.insert_text((48, 818), fold(f"{self.title} · generated from the Company Master · working document, unsigned"), fontsize=7, color=MUTED)
+        p.insert_text((48, 818), fold(f"{self.title} · generated from the Company Master · internal review copy with sources" if self.review else self.title), fontsize=7, color=MUTED)
         p.insert_text((520, 818), f"{n}", fontsize=7, color=MUTED)
         self.y = 82
 
@@ -213,7 +257,7 @@ class Writer:
         self.need(30)
         self.page.draw_circle((53, self.y + 6), 1.8, color=None, fill=_rgb(self.brand["accent"]))
         self.text(value, 10, x=62, w=485, gap=0)
-        if note:
+        if note and self.review:
             self.text(note, 7.5, color=MUTED, x=62, w=485, gap=2)
         self.y += 3
 
@@ -223,14 +267,16 @@ class Writer:
         return out
 
 
-def render(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
+def render(company_id: int, entity_id: int, org: int, review: bool = False) -> tuple[bytes, str]:
+    """The standard CV. Default: the professional CV a tender receives (no source notes, no internal review notes).
+    review=True: the internal review copy — every line with its source, the evidence still to add."""
     with session_scope() as s:
         c = s.get(Company, int(company_id))
         if not c or c.org_id != org:
             raise LookupError("Company not found")
         r = record(s, company_id, entity_id)
         b = branding(s, c)
-    w = Writer(b, f"Curriculum vitae — {r['name']}")
+    w = Writer(b, f"Curriculum vitae — {r['name']}", review=review)
     p = w.page
     p.insert_text((48, 110), fold(r["name"]), fontsize=24, fontname="hebo", color=INK)
     w.y = 120
@@ -245,7 +291,7 @@ def render(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
         keyline.append(r["groups"]["reg"][0]["value"])
     if keyline:
         w.text("  ·  ".join(keyline), 9.5, color=MUTED)
-    if r["corporate_only"]:
+    if r["corporate_only"] and review:
         w.need(46)
         box = fitz.Rect(48, w.y, 547, w.y + 38)
         w.page.draw_rect(box, color=(.85, .6, .04), fill=(1, .95, .82), width=.8)
@@ -271,7 +317,7 @@ def render(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
                 w.text(meta, 9, color=_rgb(b["primary"]), gap=1)
             for pr in j["projects"]:
                 w.item(pr)
-            if j["source"]:
+            if j["source"] and review:
                 w.text(f"Source: {j['source']}", 7.5, color=MUTED, x=62, w=485, gap=6)
     if r["groups"]["proj"]:
         w.heading("Projects")
@@ -287,11 +333,16 @@ def render(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
                 w.text(meta, 9, color=_rgb(b["primary"]), gap=1)
             if pr.get("Relevant experience"):
                 w.text(pr["Relevant experience"], 9, color=MUTED, gap=6)
-    if r["groups"]["other"]:
+    if r["cv_projects"]:
+        w.heading("Projects")
+        for pr in r["cv_projects"]:
+            meta = " · ".join(x for x in (pr.get("Client"), pr.get("Role"), pr.get("Year"), pr.get("Value")) if x)
+            w.item(pr["Project"] + (f" — {meta}" if meta else ""), f"Source: {pr['source']}")
+    if r["groups"]["other"] and review:
         w.heading("Other recorded details")
         for x in r["groups"]["other"][:20]:
             w.item(f"{x['attribute'].capitalize()}: {x['value']}", f"Source: {x['source']}")
-    if r["missing"]:
+    if r["missing"] and review:
         w.heading("Evidence to add before this CV is relied on")
         for m in r["missing"]:
             w.item(m)
@@ -320,13 +371,13 @@ def people(s, company_id: int) -> list[dict]:
             r = record(s, company_id, e.id)
         except LookupError:
             continue
-        out.append(dict(id=e.id, name=e.name, position=r["position"], facts=r["facts"], missing=r["missing"],
-                        corporate_only=r["corporate_only"], projects=len(r["projects"]) + len(r["groups"]["proj"]) + sum(len(j["projects"]) for j in r["jobs"]),
+        out.append(dict(id=e.id, name=e.name, position=r["position"], facts=r["facts"], missing=r["missing"], kind=r["kind"],
+                        corporate_only=r["corporate_only"], officer=r["officer"], technical=r["technical"], projects=r["n_projects"],
                         possibly_same=maybe.get(e.id, [])))
     return out
 
 
-def render_docx(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
+def render_docx(company_id: int, entity_id: int, org: int, review: bool = False) -> tuple[bytes, str]:
     """The same standard CV as an editable Word document (same record, same sections, same rules)."""
     import io as _io
 
@@ -384,7 +435,7 @@ def render_docx(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
         p = d.add_paragraph(style="List Bullet")
         run = p.add_run(fold(text))
         run.font.size = Pt(10.5)
-        if src:
+        if src and review:
             s2 = p.add_run("  " + fold(src))
             s2.font.size, s2.font.color.rgb = Pt(8), RGBColor(0x5B, 0x67, 0x62)
         p.paragraph_format.space_after = Pt(2)
@@ -392,7 +443,7 @@ def render_docx(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
     para(r["name"], 22, True, RGBColor(0x0F, 0x1F, 0x1A), 2)
     if r["position"]:
         para(r["position"], 12, False, primary, 2)
-    if r["corporate_only"]:
+    if r["corporate_only"] and review:
         para("Corporate officer on record (director, shareholder or secretary). Not a technical nominee unless qualifications and experience are evidenced.",
              9, False, RGBColor(0x7A, 0x50, 0x00), 6, italic=True)
     for key, label in (("qual", "Qualifications"), ("reg", "Professional registration")):
@@ -422,11 +473,16 @@ def render_docx(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
                 para(meta, 9.5, False, primary, 1)
             if pr.get("Relevant experience"):
                 para(pr["Relevant experience"], 9.5, False, RGBColor(0x3F, 0x4B, 0x45), 4)
-    if r["groups"]["other"]:
+    if r["cv_projects"]:
+        heading("Projects")
+        for pr in r["cv_projects"]:
+            meta = " · ".join(x for x in (pr.get("Client"), pr.get("Role"), pr.get("Year"), pr.get("Value")) if x)
+            item(pr["Project"] + (f" — {meta}" if meta else ""), f"Source: {pr['source']}")
+    if r["groups"]["other"] and review:
         heading("Other recorded details")
         for x in r["groups"]["other"][:20]:
             item(f"{x['attribute'].capitalize()}: {x['value']}", f"Source: {x['source']}")
-    if r["missing"]:
+    if r["missing"] and review:
         heading("Evidence to add before this CV is relied on")
         for m in r["missing"]:
             item(m)

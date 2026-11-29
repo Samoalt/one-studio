@@ -18,7 +18,7 @@
   <div class="panel" style="grid-column:1/-1"><div class="empty"><b>{{ 'No archived companies' if archived else 'No companies yet' }}</b>Add the legal company you bid as. Start with its registered name — upload a company profile, individual documents, or both, now or later.</div></div>
 {% endfor %}
 </div>
-{% if dups %}<div class="panel" style="margin-top:20px"><div class="panel-head"><h2>Possible duplicate companies</h2><span class="sub">Decided by registration number, not by name — nothing is merged automatically</span></div>
+{% if dups %}<div class="panel" style="margin-top:20px"><div class="panel-head"><h2>These records may refer to the same company</h2><span class="sub">Decided by registration number, not by name — nothing is merged automatically</span><a class="btn sm secondary" href="/reconcile">Review</a></div>
 {% for d in dups %}<div class="list-item"><div class="grow"><div class="t">{{ d.title }}</div><div class="s">{{ d.basis }}</div><div class="small" style="margin-top:4px">{% for u, l in d.links %}<a href="{{ u }}">{{ l }}</a>{{ ' · ' if not loop.last }}{% endfor %}</div></div></div>{% endfor %}</div>{% endif %}
 <dialog id="addco" class="card" style="width:min(560px,92vw);padding:24px;border-radius:16px">
   <form method="post" action="/companies" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:12px">

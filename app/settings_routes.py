@@ -191,13 +191,15 @@ def organisation(request: Request, tab: str = "team", msg: str = "", link: str =
 
 
 @router.post("/organisation/details")
-def org_details(request: Request, name: str = Form(...)):
+def org_details(request: Request, name: str = Form(...), back: str = Form("")):
     admin_only(request)
     with session_scope() as s:
         o = s.get(Organisation, request.state.org_id)
         if name.strip():
             office.audit(s, o.id, actor(request), "organisation_renamed", before=o.name, after=name.strip()[:300])
             o.name = name.strip()[:300]
+    if back in ("/office",):
+        return RedirectResponse(back, status_code=303)
     return RedirectResponse("/organisation?tab=details&msg=Saved", status_code=303)
 
 
@@ -264,7 +266,7 @@ def invite_page(request: Request, token: str):
             {'' if exists else '<label>Your name<input type="text" name="name" required></label>'}
             <label>{'Your password' if exists else 'Choose a password (at least 10 characters)'}<input type="password" name="password" minlength="10" required></label>
             <button>{'Sign in and join' if exists else 'Activate account'}</button></form>""")
-    return HTMLResponse(f"""<!doctype html><html><head><meta charset="utf-8"><title>Invitation · AutoBonds Studio</title><link rel="stylesheet" href="/static/design/tokens.css">
+    return HTMLResponse(f"""<!doctype html><html><head><meta charset="utf-8"><title>Invitation · AutoBonds Studio</title><link rel="icon" type="image/png" href="/static/studio/favicon-32.png"><link rel="stylesheet" href="/static/design/tokens.css">
       <link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/office.css"></head><body><main class="bare"><div class="card" style="width:420px;padding:28px">
       <img src="/static/studio/logo.png" style="height:24px;margin-bottom:16px" alt="AutoBonds">{body}</div></main></body></html>""")
 

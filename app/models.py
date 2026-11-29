@@ -59,6 +59,8 @@ class Company(Base):
     branding: Mapped[dict] = mapped_column(JSON, default=dict)
     # Build 7: active | archived (archiving never deletes tender history)
     status: Mapped[str | None] = mapped_column(String(20), nullable=True, default="active")
+    # 1.8.1: set when this record was consolidated into another record of the same legal company (archived, kept)
+    merged_into: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     facts: Mapped[list["CompanyFact"]] = relationship(back_populates="company")
 

@@ -55,8 +55,8 @@
 {% endif %}
 
 {% if dups %}
-<div class="panel"><div class="panel-head"><h2>Possible duplicates to reconcile</h2><span class="sub">Nothing is merged automatically</span></div>
+<div class="panel"><div class="panel-head"><h2>These records may refer to the same company or tender</h2><span class="sub">Nothing is merged automatically</span><a class="btn sm secondary" href="/reconcile">Review</a></div>
   {% for d in dups %}<div class="list-item"><div class="grow"><div class="t">{{ d.title }}</div><div class="s">{{ d.basis }}</div>
-    <div class="small" style="margin-top:6px">{% for u, l in d.links %}<a href="{{ u }}">{{ l }}</a>{{ ' · ' if not loop.last }}{% endfor %}</div></div>{{ chip('review', 'Tender' if d.kind == 'tender' else 'Company') }}</div>{% endfor %}
+    <div class="small" style="margin-top:6px">{% for u, l in d.links %}<a href="{{ u }}">{{ l }}</a>{{ ' · ' if not loop.last }}{% endfor %}</div></div>{{ chip('review', {'tender':'Tender','bid':'Bid'}.get(d.kind, 'Company')) }}</div>{% endfor %}
 </div>{% endif %}
 {% endblock %}

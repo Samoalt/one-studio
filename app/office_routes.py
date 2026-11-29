@@ -60,11 +60,27 @@ def opportunity(s, t: Tender) -> dict:
 @router.get("/office")
 def overview(request: Request):
     org, scope = request.state.org_id, office.scope_of(request)
+    if request.state.role != "viewer":
+        office.autofill_org(org, scope)
     with session_scope() as s:
+        co = office.company_filter(request, s, org, scope)
         b = office.bids(s, org, scope)
-        acts = office.actions(s, org, scope, request.state.user_email)
+        rep = office.actions_report(s, org, scope, request.state.user_email)
+        acts = rep["rows"]
+        if co:
+            b = [x for x in b if x["company"].id == co]
+            acts = [a for a in acts if a.get("company") and a["company"].id == co]
         short = office.shortlisted(s, org)
         ncomp = len(office.company_ids(s, org, scope, include_archived=False))
+        oc = office.org_context(s, org, scope)
+        per_company = []
+        if not co and len(oc["companies"]) > 1:
+            allb = office.bids(s, org, scope)
+            for c in oc["companies"]:
+                cb = [x for x in allb if x["company"].id == c.id]
+                per_company.append(dict(c=c, active=len([x for x in cb if x["group"] == "preparing" and not x["historical"]]),
+                                        submitted=len([x for x in cb if x["group"] == "submitted"]),
+                                        actions=len([a for a in rep["rows"] if a["kind"] != "problem" and a.get("company") and a["company"].id == c.id])))
         running = [p for p in s.query(Project).filter(Project.org_id == org, Project.status.in_(["running", "needs_you"])).order_by(Project.updated_at.desc()).all()
                    if any(x["id"] == p.job_id and (x["running"] or p.status == "needs_you") for x in b)]
         deadlines = sorted([x for x in b if x["closing"] and x["days"] is not None and x["days"] >= 0 and x["group"] == "preparing"]
@@ -79,15 +95,17 @@ def overview(request: Request):
                      drafts=drafts, shortlisted=len(short))
         prio = {"mandatory": 0, "approval": 1, "decision": 2, "document": 3, "question": 4, "problem": 9}
         attention = sorted([a for a in acts if a["kind"] != "problem"], key=lambda a: prio.get(a["kind"], 5))[:6]
-        return render(request, "office/overview.html", bids=b[:5], stats=stats, deadlines=deadlines, attention=attention, running=running)
+        return render(request, "office/overview.html", bids=sorted(b, key=lambda x: (x["historical"] or x["group"] != "preparing"))[:5], stats=stats, deadlines=deadlines, attention=attention, running=running,
+                      co=co, named_after=oc["named_after"], per_company=per_company, metrics=rep["metrics"], org=oc["org"])
 
 
 # ------------------------------------------------------------------ my tenders
 
 @router.get("/tenders")
-def my_tenders(request: Request, f: str = "all", company: int = 0, assignee: str = "", stage: str = "", due: str = "", q: str = ""):
+def my_tenders(request: Request, f: str = "all", assignee: str = "", stage: str = "", due: str = "", q: str = ""):
     org, scope = request.state.org_id, office.scope_of(request)
     with session_scope() as s:
+        company = office.company_filter(request, s, org, scope)
         allb = office.bids(s, org, scope, include_archived=(f == "closed"))
         short = office.shortlisted(s, org) if not scope else []
         counts = Counter(x["group"] for x in allb)
@@ -216,10 +234,66 @@ def opportunity_page(request: Request, tid: int, msg: str = ""):
             raise HTTPException(404)
         o = opportunity(s, t)
         companies = s.query(Company).filter(Company.id.in_(office.company_ids(s, org, office.scope_of(request), include_archived=False) or [0])).order_by(Company.name).all()
-        bids = {j.company_id: office.bid(s, j) for j in o["jobs"]}
+        bids = {j.company_id: office.bid(s, j) for j in o["jobs"] if not (j.office or {}).get("superseded_by")}
         req = o["facts"].get("mandatory_requirements")
-        return render(request, "office/opportunity.html", o=o, companies=companies, bids=bids, msg=msg,
+        compare = [company_fit(s, c, o, bids.get(c.id)) for c in companies] if len(companies) > 1 else []
+        return render(request, "office/opportunity.html", o=o, companies=companies, bids=bids, msg=msg, compare=compare,
                       requirement_text=req.value if req else "")
+
+
+CORE_TYPES = ["certificate_of_incorporation", "cr12", "kra_pin", "tax_compliance", "nca_registration", "nca_practising", "audited_accounts"]
+
+
+def company_fit(s, c: Company, o: dict, b: dict | None) -> dict:
+    """How one company stands against this opportunity, from its own records only — not an eligibility decision (the
+    assessment does that, per company, against the tender's criteria)."""
+    from . import evidence as ev
+    from .models import CompanyFact
+    docs = ev.vault_docs(s, c.id)
+    have, gaps = 0, []
+    for t in CORE_TYPES:
+        cands = [d for d in docs if d.doc_type == t]
+        states = [ev.validity(d, o["closing"])[0] for d in cands]
+        if any(x in ("valid", "permanent") for x in states):
+            have += 1
+        else:
+            label = ev.TYPES[t][0]
+            gaps.append(f"{label} {'expires before closing' if 'expiring' in states else 'expired' if 'expired' in states else 'not on file'}")
+    facts = s.query(CompanyFact).filter_by(company_id=c.id, superseded_in=None).all()
+    nca = next((f.value for f in facts if f.attribute in ("nca_category", "category") and re.search(r"nca|\b[1-8]\b", f.value or "", re.I)), None)
+    turnover = [(f.entity_name, f.value) for f in facts if f.entity_type == "financial_period" and f.attribute == "turnover"]
+    years = sorted({re.search(r"(20\d\d)", n or "").group(1) for n, _ in turnover if re.search(r"(20\d\d)", n or "")})
+    people = len({f.entity_name for f in facts if f.entity_type == "person" and f.attribute in ("qualification", "years_experience")})
+    projects = len({f.entity_name for f in facts if f.entity_type == "project"})
+    return dict(c=c, bid=b, core=have, core_total=len(CORE_TYPES), gaps=gaps[:4], nca=nca, years=years[-3:], people=people, projects=projects)
+
+
+@router.post("/opportunities/{tid}/assess-many")
+async def assess_many(request: Request, tid: int):
+    """Assess one opportunity for several companies at once: one independent AutoCompile session (and bid) each."""
+    from . import autocompile as ac
+    org = request.state.org_id
+    if request.state.role == "viewer":
+        raise HTTPException(403, "Viewers cannot start preparation")
+    form = await request.form()
+    ids = [int(x) for x in form.getlist("company_ids") if str(x).isdigit()]
+    if not ids:
+        return RedirectResponse(f"/opportunities/{tid}?msg=Choose+at+least+one+company", status_code=303)
+    started = 0
+    with session_scope() as s:
+        t = s.get(Tender, tid)
+        if not t or t.org_id != org:
+            raise HTTPException(404)
+        if not s.query(Document).filter_by(owner_type="tender", owner_id=tid).count():
+            return RedirectResponse(f"/opportunities/{tid}?msg=Add+the+tender+documents+first", status_code=303)
+        allowed = set(office.company_ids(s, org, office.scope_of(request), include_archived=False))
+        todo = [cid for cid in ids if cid in allowed and not s.query(Project).filter_by(org_id=org, tender_id=tid, company_id=cid).first()]
+        title = t.title
+    for cid in todo:
+        ac.create(org, actor(request), title=title, company_id=cid, tender_id=tid, scope="qualify", intake={})
+        started += 1
+    from urllib.parse import quote
+    return RedirectResponse(f"/opportunities/{tid}?msg=" + quote(f"Assessment started for {started} compan{'y' if started == 1 else 'ies'}. Each is assessed independently; results appear below as they finish."), status_code=303)
 
 
 @router.post("/opportunities/{tid}/shortlist")
@@ -268,25 +342,45 @@ def studio_open(request: Request, pid: int):
 
 # ------------------------------------------------------------------ action centre
 
-@router.get("/actions")
-def action_centre(request: Request, kind: str = "all", company: int = 0, mine: int = 0):
-    org, scope = request.state.org_id, office.scope_of(request)
+@router.post("/office/company")
+def set_company_filter(request: Request, company: int = Form(0), back: str = Form("/office")):
+    """Remember the organisation-wide company filter (0 = all companies)."""
     with session_scope() as s:
-        acts = office.actions(s, org, scope, request.state.user_email)
+        ok = company in office.company_ids(s, request.state.org_id, office.scope_of(request))
+    r = RedirectResponse(back if back in ("/office", "/tenders", "/actions") else "/office", status_code=303)
+    r.set_cookie(office.CO_COOKIE, str(company if ok else 0), httponly=True, samesite="lax", max_age=180 * 86400)
+    return r
+
+
+@router.get("/actions")
+def action_centre(request: Request, kind: str = "all", mine: int = 0, level: str = "", history: int = 0):
+    org, scope = request.state.org_id, office.scope_of(request)
+    if request.state.role != "viewer":
+        office.autofill_org(org, scope)
+    with session_scope() as s:
+        company = office.company_filter(request, s, org, scope)
+        rep = office.actions_report(s, org, scope, request.state.user_email, include_history=bool(history))
+        acts = rep["rows"]
+        if company:
+            acts = [a for a in acts if a.get("company") and a["company"].id == company]
         counts = Counter(a["kind"] for a in acts)
         counts["all"] = len([a for a in acts if a["kind"] != "problem"])
+        lv = Counter(a.get("level") for a in acts if a["kind"] != "problem")
         rows = [a for a in acts if (kind == "all" and a["kind"] != "problem") or a["kind"] == kind]
-        if company:
-            rows = [a for a in rows if a.get("company") and a["company"].id == company]
+        if level:
+            rows = [a for a in rows if a.get("level") == level]
         if mine:
             rows = [a for a in rows if a["assignee"] == request.state.user_email]
         prio = {"mandatory": 0, "approval": 1, "decision": 2, "document": 3, "question": 4, "problem": 5}
-        rows.sort(key=lambda a: (prio.get(a["kind"], 6), a["due"] or "9999", a["title"]))
+        lprio = {"organisation": 0, "company": 1, "tender": 2}
+        rows.sort(key=lambda a: (lprio.get(a.get("level"), 3), prio.get(a["kind"], 6), a["due"] or "9999", a["title"]))
         members = [u.email for _, u in office.members(s, org) if u]
-        companies = s.query(Company).filter(Company.id.in_(office.company_ids(s, org, scope) or [0])).order_by(Company.name).all()
-        running = [p for p in s.query(Project).filter(Project.org_id == org, Project.status == "running").order_by(Project.updated_at.desc()).limit(5).all()]
+        allowed = set(office.company_ids(s, org, scope))
+        running = [p for p in s.query(Project).filter(Project.org_id == org, Project.status == "running").order_by(Project.updated_at.desc()).all()
+                   if p.company_id in allowed and (not company or p.company_id == company)
+                   and (not scope or not p.job_id or office.job_allowed(s, s.get(Job, p.job_id), scope))][:5]
         return render(request, "office/actions.html", rows=rows, counts=counts, kind=kind, kinds=office.ACTION_KINDS, members=members,
-                      companies=companies, company=company, mine=mine, running=running)
+                      company=company, mine=mine, running=running, metrics=rep["metrics"], level=level, levels=lv, history=history)
 
 
 @router.post("/actions/{key}")
@@ -303,3 +397,61 @@ def action_update(request: Request, key: str, assignee: str = Form(None), due: s
     if request.headers.get("x-requested-with"):
         return JSONResponse({"ok": True})
     return RedirectResponse(back if back.startswith("/") and not back.startswith("//") else "/actions", status_code=303)
+
+
+# ------------------------------------------------------------------ 1.8.1 reconciliation
+
+@router.get("/reconcile")
+def reconcile_page(request: Request, msg: str = "", err: str = ""):
+    from . import reconcile
+    if request.state.role not in ("owner", "admin"):
+        raise HTTPException(403, "Only an administrator reconciles records")
+    with session_scope() as s:
+        cands = reconcile.candidates(s, request.state.org_id)
+        return render(request, "office/reconcile.html", cands=cands, msg=msg, err=err)
+
+
+@router.post("/reconcile/companies")
+def reconcile_companies(request: Request, keep: int = Form(...), merge: int = Form(...), registration: str = Form(""), attest: str = Form("")):
+    from urllib.parse import quote
+    from . import reconcile
+    if request.state.role not in ("owner", "admin"):
+        raise HTTPException(403)
+    try:
+        with session_scope() as s:
+            res = reconcile.consolidate_companies(s, request.state.org_id, keep, merge, actor(request), registration, attest == "1")
+        n = reconcile.merge_duplicate_entities(keep, actor(request))
+    except ValueError as e:
+        return RedirectResponse("/reconcile?err=" + quote(str(e)), status_code=303)
+    m = res["moved"]
+    note = (f"Consolidated: {m['documents']} documents, {m['facts']} recorded details ({m['duplicates_superseded']} repeated ones kept on record), "
+            f"{m['bids']} bids moved; {n} matching identities linked. The other record is archived.")
+    return RedirectResponse(f"/companies/{keep}?msg=" + quote(note), status_code=303)
+
+
+@router.post("/reconcile/tenders")
+def reconcile_tenders(request: Request, keep: int = Form(...), other: int = Form(...), relation: str = Form(...)):
+    from urllib.parse import quote
+    from . import reconcile
+    if request.state.role not in ("owner", "admin"):
+        raise HTTPException(403)
+    try:
+        with session_scope() as s:
+            reconcile.link_tenders(s, request.state.org_id, keep, other, actor(request), relation)
+    except ValueError as e:
+        return RedirectResponse("/reconcile?err=" + quote(str(e)), status_code=303)
+    return RedirectResponse("/reconcile?msg=" + quote("Linked. Both records and their history are kept."), status_code=303)
+
+
+@router.post("/reconcile/bids")
+def reconcile_bids(request: Request, keep: int = Form(...), other: int = Form(...)):
+    from urllib.parse import quote
+    from . import reconcile
+    if request.state.role not in ("owner", "admin"):
+        raise HTTPException(403)
+    try:
+        with session_scope() as s:
+            reconcile.supersede_bid(s, request.state.org_id, keep, other, actor(request))
+    except ValueError as e:
+        return RedirectResponse("/reconcile?err=" + quote(str(e)), status_code=303)
+    return RedirectResponse("/reconcile?msg=" + quote("The other bid is archived as superseded; its drafts stay on record."), status_code=303)

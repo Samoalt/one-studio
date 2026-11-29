@@ -8,10 +8,10 @@
 {% else %}<div class="empty" style="padding:16px">Nothing recorded.</div>{% endfor %}{% endmacro %}
 {% block body %}
 <div class="page-head"><div class="ident"><span class="avatar-lg">{{ r.name[:1] }}</span><div><div class="eyebrow">{{ c.name }} · Personnel</div><h1 style="font-size:30px">{{ r.name }}</h1><p>{{ r.position or 'Position not recorded' }}</p></div></div>
-  <div class="acts"><a class="btn secondary" href="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.pdf" data-view data-title="Standard CV — {{ r.name }}">{{ ic('eye') }} Preview CV</a>
+  <div class="acts"><a class="btn secondary" href="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.pdf" data-view data-title="CV — {{ r.name }}" data-versions='[{"label":"Professional CV","u":"/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.pdf","page":1},{"label":"Internal review (with sources)","u":"/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.pdf?review=1","page":1}]'>{{ ic('eye') }} Preview CV</a>
   <a class="btn secondary" href="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.docx" download>{{ ic('download') }} Word (editable)</a>
   <a class="btn" href="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.pdf?download=1" download>{{ ic('download') }} PDF</a></div></div>
-{% if r.corporate_only %}<div class="notice warn">{{ ic('alert') }}<div><b>Corporate officer on record</b> (director, shareholder or secretary). Not proposed as a technical nominee unless qualifications and experience are evidenced.</div></div>{% endif %}
+{% if r.corporate_only %}<div class="notice">{{ ic('users') }}<div><b>Corporate officer</b> — {{ r.position or 'director, shareholder or secretary' }}. This record is complete for a corporate officer. Technical evidence (qualifications, project experience) is only needed if this person is nominated as technical personnel.</div></div>{% elif r.officer %}<div class="notice">{{ ic('users') }}<div><b>Corporate officer and technical personnel.</b> One record serves both: the CR12 names the office; the CV evidences the technical role.</div></div>{% endif %}
 {% if r.missing %}<div class="notice">{{ ic('alert') }}<div><b>Evidence to add:</b> {{ r.missing|join(' · ') }}. Studio does not fill these in for you.</div></div>{% endif %}
 <div class="cols">
 <div>
@@ -20,7 +20,9 @@
   <div class="panel"><div class="panel-head"><h2>Employment history</h2></div>{{ facts_list(r.groups.employ) }}
     {% for j in r.jobs %}<div class="list-item"><div class="grow"><div class="t">{{ j.name }}</div><div class="s">{{ [j.role, j.when]|select|join(' · ') }}{% if j.source %} · {{ j.source }}{% endif %}</div>{% for p in j.projects %}<div class="small">• {{ p }}</div>{% endfor %}</div></div>{% endfor %}</div>
   <div class="panel"><div class="panel-head"><h2>Project experience</h2></div>{{ facts_list(r.groups.proj) }}
-    {% for p in r.projects %}<div class="list-item"><div class="grow"><div class="t">{{ p.Project }}</div><div class="s">{{ [p.get('Role'), p.get('Duration of involvement')]|select|join(' · ') }}</div></div></div>{% endfor %}</div>
+    {% for p in r.projects %}<div class="list-item"><div class="grow"><div class="t">{{ p.Project }}</div><div class="s">{{ [p.get('Role'), p.get('Duration of involvement')]|select|join(' · ') }}</div></div></div>{% endfor %}
+    {% for p in r.cv_projects %}<div class="list-item"><div class="grow"><div class="t">{{ p.Project }}</div><div class="s">{{ [p.get('Client'), p.get('Role'), p.get('Year'), p.get('Value')]|select|join(' · ') }} · listed on this person's CV ({{ p.source }})</div></div></div>{% endfor %}
+    {% if not r.n_projects %}<div class="empty" style="padding:16px">No linked project experience. Studio links a project only when this person's CV lists it or a project record names them — it never assumes one.</div>{% endif %}</div>
   {% if r.groups.other %}<div class="panel"><div class="panel-head"><h2>Other details</h2></div>{{ facts_list(r.groups.other[:20]) }}</div>{% endif %}
   {% if me.role != 'viewer' %}<div class="panel"><div class="panel-head"><h3>Add to this record</h3></div><div class="panel-body">
     <form method="post" action="/companies/{{ c.id }}/facts" class="form-grid" style="grid-template-columns:1fr 2fr auto;align-items:end"><input type="hidden" name="entity_type" value="person"><input type="hidden" name="entity_name" value="{{ r.name }}"><input type="hidden" name="next" value="/companies/{{ c.id }}/people/{{ r.entity.id }}">
@@ -29,7 +31,8 @@
 </div>
 <div>
   <div class="panel"><div class="panel-head"><h3>Standard CV</h3></div><div class="panel-body" style="padding:12px">
-    <div data-viewer-inline="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.pdf" data-title="Standard CV" style="--dv-h:520px"></div></div></div>
+    <div data-viewer-inline="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.pdf" data-title="Professional CV" style="--dv-h:520px"></div>
+    <p class="small muted" style="margin:8px 4px 0">The professional CV carries no source notes. <a href="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.pdf?review=1" data-view data-title="CV — internal review">Internal review copy</a> shows where each line came from · <a href="/companies/{{ c.id }}/people/{{ r.entity.id }}/cv.docx?review=1" download>Word, with sources</a></p></div></div>
   <div class="panel"><div class="panel-head"><h3>Supporting documents</h3></div><div class="panel-body">
     {% if support %}<div class="thumbs" style="grid-template-columns:repeat(2,1fr)">{% for d in support %}{{ thumb(d.url, d.title, d.doc.filename, '', d.page) }}{% endfor %}</div>{% else %}<span class="small muted">No CV or certificate naming this person is on file.</span>{% endif %}</div></div>
   <div class="panel"><div class="panel-head"><h3>Tender assignments</h3></div>

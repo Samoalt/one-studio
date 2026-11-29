@@ -84,8 +84,11 @@ def session(request: Request):
 def me(request: Request):
     org, email, role = _org(request)
     with session_scope() as s:
+        from . import office as _office
         o = s.get(Organisation, org)
-        cos = s.query(Company).filter_by(org_id=org).order_by(Company.name).all()
+        # 1.8.1: a member scoped to some companies sees only those; archived and consolidated records are not bidders
+        allowed = set(_office.company_ids(s, org, _office.scope_of(request), include_archived=False))
+        cos = [c for c in s.query(Company).filter_by(org_id=org).order_by(Company.name).all() if c.id in allowed]
         facts = {c.id: s.query(CompanyFact).filter_by(company_id=c.id, superseded_in=None).count() for c in cos}
         docs = {c.id: s.query(Document).filter_by(owner_type="company", owner_id=c.id).count() for c in cos}
         return dict(org=dict(id=o.id, name=o.name, settings=o.settings or {}), user=dict(name=request.state.user_name, email=email, role=role),
@@ -199,8 +202,12 @@ def projects(request: Request):
     with session_scope() as s:
         adopt_workspaces(s, org)
     with session_scope() as s:
+        from . import office as _office
         out = []
-        rows = s.query(Project).filter_by(org_id=org).order_by(Project.updated_at.desc()).all()
+        scope = _office.scope_of(request)
+        allowed = set(_office.company_ids(s, org, scope))
+        rows = [p for p in s.query(Project).filter_by(org_id=org).order_by(Project.updated_at.desc()).all()
+                if p.company_id in allowed and (not scope or not p.job_id or _office.job_allowed(s, s.get(Job, p.job_id), scope))]
         from collections import Counter
         twins = Counter((p.title, p.company_id) for p in rows)
         for p in rows:
@@ -488,3 +495,9 @@ def actions(request: Request):
             out.append(dict(kind="approval", project=None, job_id=r.job_id, revision=r.id, title="Signing requested",
                             item=f"Execution copy revision {r.id} — requested by {e.actor}", url=f"/jobs/{r.job_id}/submission/{r.id}/execution"))
     return out
+
+
+@router.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    from fastapi.responses import FileResponse
+    return FileResponse(os.path.join(os.path.dirname(__file__), "static", "studio", "favicon-32.png"), media_type="image/png")

@@ -5,7 +5,7 @@
 {% block body %}
 <div class="page-head"><div><div class="eyebrow">Procurement intelligence</div><h1>Opportunities</h1><p>Find your next tender and understand the procurement market.</p></div>
   <div class="acts"><button class="btn" onclick="document.getElementById('add').showModal()">{{ ic('plus') }} Add an opportunity</button></div></div>
-<div class="notice info">{{ ic('alert') }}<div><b>Source coverage.</b> No national tender or award feed is connected to this installation yet, so this module shows the opportunities your office has recorded or uploaded, and the outcomes you have recorded — never invented notices, awards or rankings. Add a notice with its link; each original notice stays one click away.</div></div>
+<div class="notice info">{{ ic('alert') }}<div><b>Source coverage.</b> No national tender or award feed is connected to this installation, so this list shows the opportunities your office has added — by uploading the tender documents or recording a notice with its link. We checked the earlier Studio for a tender feed to recover: it never had one (it showed demonstration and historical records only), so there is nothing to bring across. Studio does not list tenders it has not read from a real source.</div></div>
 <div class="tabbar">
   {% for k, label in [('open','Open tenders'),('all','All recorded'),('awards','Awards'),('entities','Procuring entities'),('market','Market intelligence')] %}<a href="/opportunities?tab={{ k }}" class="{{ 'on' if tab == k }}">{{ label }}</a>{% endfor %}
 </div>

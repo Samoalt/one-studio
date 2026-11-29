@@ -256,8 +256,9 @@ def test_standard_cv_reads_the_company_master():
         t = " ".join(p.get_text() for p in d)
     assert "EMPLOYMENT HISTORY" in t and "Adrian Kenya Ltd" in t and "KPLC Powerline Safaricom" in t
     assert mary["position"] == "Site Engineer" and not mary["corporate_only"]
-    assert peter["corporate_only"] and "Academic and professional qualifications (attach certificates)" in peter["missing"]
-    raw = client.get(f"/companies/{cid}/people/{mary['id']}/cv.pdf")
+    # 1.8.1: a corporate officer is complete with the office on record — technical evidence is not asked of them
+    assert peter["corporate_only"] and not peter["missing"]
+    raw = client.get(f"/companies/{cid}/people/{mary['id']}/cv.pdf?review=1")  # the internal review copy lists evidence to add
     assert raw.status_code == 200
     with fitz.open(stream=raw.content, filetype="pdf") as d:
         text = " ".join(p.get_text() for p in d)

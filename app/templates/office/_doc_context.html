@@ -4,10 +4,10 @@
 <div><span>Category</span>{{ types.get(d.doc_type,(d.doc_type or 'Not identified yet',))[0] }}</div>
 {% if d.doc_ref %}<div><span>Reference</span>{{ d.doc_ref }}</div>{% endif %}
 {% if d.issued_on or d.expires_on %}<div><span>Dates</span>{{ 'Issued ' + d.issued_on if d.issued_on }}{{ ' · ' if d.issued_on and d.expires_on }}{{ 'Expires ' + d.expires_on if d.expires_on }}</div>{% endif %}
-{% if dv %}<div><span>Status</span>{{ dv.label }} — {{ dv.note }}</div>{% endif %}
-{% if d.parent_id %}<div><span>Found inside</span>a bundle, pages {{ d.page_from }}–{{ d.page_to }}</div>{% endif %}
+{% if dv %}<div><span>Status</span>{{ dv.label }} — {{ dv.today }}</div>{% if dv.at_close %}<div><span>At closing</span>{{ dv.at_close }}</div>{% endif %}{% endif %}
+{% if d.parent_id %}<div><span>Found inside</span>{{ parent_name or 'a bundled upload' }}, pages {{ d.page_from }}–{{ d.page_to }} · <a href="/documents/{{ d.id }}/original" data-view data-page="{{ d.page_from }}" data-title="Original source">Original source</a></div>{% endif %}
 <div><span>File</span>{{ d.filename }} · {{ d.page_count }} page{{ '' if d.page_count == 1 else 's' }}</div></div>
-{% if facts %}<h4>What Studio read from it</h4><div class="small">{% for f in facts %}<div style="margin-bottom:5px">{% if f.page %}<a href="#" data-goto="{{ f.page }}" data-hl="{{ (f.excerpt or f.value)[:80] }}">p{{ f.page }}</a> · {% endif %}<span class="muted">{{ (f.attribute or f.key).replace('_',' ') }}:</span> {{ f.value[:120] }}</div>{% endfor %}</div>{% endif %}
+{% if facts %}<h4>What Studio read from it</h4><div class="small">{% for f in facts %}<div style="margin-bottom:5px">{% if f.page %}<a href="#" data-goto="{{ f.page - (d.page_from - 1) if d.parent_id and d.page_from else f.page }}" data-hl="{{ (f.excerpt or f.value)[:80] }}">p{{ f.page }}</a> · {% endif %}<span class="muted">{{ (f.attribute or f.key).replace('_',' ') }}:</span> {{ f.value[:120] }}</div>{% endfor %}</div>{% endif %}
 {% if c and me.role != 'viewer' %}
 <h4>Confirm the details</h4>
 <form method="post" action="/documents/{{ d.id }}/details" data-ajax>

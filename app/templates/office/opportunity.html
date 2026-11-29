@@ -22,6 +22,22 @@
     {% else %}<p class="muted" style="margin:0">This opportunity is a notice only. Add the tender documents to see what it requires.</p>{% endif %}
     {% if o.notice %}<p class="small muted" style="margin:12px 0 0;white-space:pre-line">{{ o.notice }}</p>{% endif %}
   </div></div>
+  {% if compare %}
+  <div class="panel"><div class="panel-head"><h2>How your companies compare</h2><span class="sub">From each company's own records — not an eligibility decision</span></div><div class="panel-body" style="overflow:auto">
+    <form method="post" action="/opportunities/{{ o.tender.id }}/assess-many">
+    <table class="cmp-table" style="width:100%;border-collapse:collapse">
+      <thead><tr><th></th><th>Company</th><th>Core documents valid at closing</th><th>NCA category</th><th>Financial years</th><th>Personnel · projects</th><th>This tender</th></tr></thead>
+      <tbody>{% for r in compare %}<tr>
+        <td>{% if not r.bid %}<input type="checkbox" name="company_ids" value="{{ r.c.id }}" aria-label="Assess {{ r.c.name }}">{% endif %}</td>
+        <td><a href="/companies/{{ r.c.id }}"><b>{{ r.c.name }}</b></a></td>
+        <td>{{ r.core }} of {{ r.core_total }}{% if r.gaps %}<div class="small muted">{{ r.gaps|join(' · ') }}</div>{% endif %}</td>
+        <td>{{ r.nca or '—' }}</td><td>{{ r.years|join(', ') or '—' }}</td><td>{{ r.people }} · {{ r.projects }}</td>
+        <td>{% if r.bid %}<a href="/jobs/{{ r.bid.id }}">{{ r.bid.stage_name }}</a>{% if r.bid.blocking %}<div class="small" style="color:var(--fail-fg)">{{ r.bid.blocking }} item{{ '' if r.bid.blocking == 1 else 's' }} to resolve</div>{% endif %}{% else %}<span class="muted">Not assessed</span>{% endif %}</td>
+      </tr>{% endfor %}</tbody></table>
+    <div class="row" style="margin-top:12px;gap:10px"><button class="btn sm" {{ 'disabled' if not o.documents }}>{{ ic('bolt','sm') }} Assess the selected companies</button><span class="small muted">Each company gets its own independent assessment and bid. Prices, financials and signatures never cross between companies.</span></div>
+    </form>
+  </div></div>
+  {% endif %}
   <div class="panel"><div class="panel-head"><h2>Original tender documents</h2></div><div class="panel-body">
     {% if o.documents %}<div class="thumbs">{% for d in o.documents %}{{ thumb('/documents/%s/source'|format(d.id), d.filename, (d.page_count or 0)|string + ' pages') }}{% endfor %}</div>
     {% else %}<form method="post" action="/tenders/{{ o.tender.id }}/documents" enctype="multipart/form-data" class="row"><input type="file" name="files" multiple required><button>Upload tender documents</button></form>{% endif %}

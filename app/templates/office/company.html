@@ -13,7 +13,7 @@
     <a class="btn" href="/companies/{{ c.id }}/master">Company Master {{ ic('arrow','sm') }}</a></div></div>
 {% if busy %}<div class="notice info">{{ ic('refresh') }}<div><b>Studio is reading new documents.</b> {% for t in tasks if t.status in ('pending','running') %}{{ t.progress or 'Queued' }}{% endfor %} This page refreshes itself.</div></div>{% endif %}
 {% for t in tasks if t.status == 'failed' %}<div class="notice bad">{{ ic('alert') }}<div><b>Studio could not finish reading the documents</b> (processing problem, not missing information). {{ (t.error or '')[:200] }}</div></div>{% endfor %}
-{% if dups %}<div class="notice warn">{{ ic('alert') }}<div>{% for d in dups %}<b>{{ d.title }}.</b> {{ d.basis }} {% for u, l in (d.links|rejectattr(0, 'equalto', '/companies/%s'|format(c.id))|list)[:3] %}<a href="{{ u }}">{{ l }}</a>{{ ' · ' if not loop.last }}{% endfor %}{% if d.links|length > 4 %} · <a href="/companies">{{ d.links|length - 4 }} more</a>{% endif %}<br>{% endfor %}</div></div>{% endif %}
+{% if dups %}<div class="notice warn">{{ ic('alert') }}<div>{% for d in dups %}<b>{{ d.title }}.</b> {{ d.basis }} {% for u, l in (d.links|rejectattr(0, 'equalto', '/companies/%s'|format(c.id))|list)[:3] %}<a href="{{ u }}">{{ l }}</a>{{ ' · ' if not loop.last }}{% endfor %}{% if d.links|length > 4 %} · <a href="/companies">{{ d.links|length - 4 }} more</a>{% endif %}<br>{% endfor %}<a class="btn sm secondary" style="margin-top:8px" href="/reconcile">Review these records</a></div></div>{% endif %}
 
 <div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">
 {% for key, label, icon, kinds, types in cats %}{% set n, nd = counts[key] %}
@@ -25,7 +25,7 @@
 <div class="cols" style="margin-top:20px">
 <div>
   <div class="panel"><div class="panel-head"><h2>Company documents</h2><a class="small" href="/companies/{{ c.id }}/documents">Document library ({{ docs|length }}) →</a></div><div class="panel-body">
-    {% if docs %}<div class="thumbs">{% for d in docs[:8] %}{{ thumb(d.url, d.title, d.note, chip(d.chip, d.label), d.page) }}{% endfor %}</div>
+    {% if docs %}<div class="thumbs">{% for d in docs[:8] %}{{ thumb(d.url, d.title, d.today if d.today else d.note, chip(d.chip, d.label), d.page, d.versions) }}{% endfor %}</div>
     {% else %}<div class="empty" style="padding:12px"><b>No documents yet</b>Upload a company profile or individual documents.</div>{% endif %}
     <div style="margin-top:18px"><div class="eyebrow" style="margin-bottom:8px">Core company documents</div><div class="row" style="gap:6px;flex-wrap:wrap">
     {% for k in core %}{% if k.doc %}<a href="{{ k.doc.url }}" data-view data-page="{{ k.doc.page }}" data-title="{{ k.label }}" data-context="/view/context/document/{{ k.doc.doc.id }}" style="text-decoration:none">{{ chip(k.doc.chip, k.label ~ ' · ' ~ k.doc.label) }}</a>{% else %}{{ chip('missing', k.label ~ ' · missing') }}{% endif %}{% endfor %}</div></div>

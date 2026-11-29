@@ -6,15 +6,22 @@
 {% if msg %}<div class="notice ok">{{msg}}</div>{% endif %}
 <div class="page-head"><div><div class="eyebrow">{{ c.name }}</div><h1>Personnel &amp; CVs</h1><p>One record per person, linked to the documents it was read from. The standard CV and the tender's personnel forms read the same record.</p></div>
   <div class="acts"><a class="btn ghost" href="/templates?company={{ c.id }}">CV template &amp; branding</a></div></div>
-<div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">
-{% for p in people %}
+{% set officers = people|selectattr('corporate_only')|list %}
+{% set technical = people|rejectattr('corporate_only')|list %}
+{% macro tile(p) %}
 <div class="tile">
   <div class="ident"><span class="avatar-lg" style="width:44px;height:44px;font-size:18px">{{ p.name[:1] }}</span><div style="min-width:0"><b style="display:block">{{ p.name }}</b><small>{{ p.position or 'Position not recorded' }}</small></div></div>
-  <div class="row small muted" style="gap:12px"><span>{{ p.facts }} details</span><span>{{ p.projects }} project{{ '' if p.projects == 1 else 's' }}</span></div>
-  <div class="row" style="gap:6px;flex-wrap:wrap">{% if p.corporate_only %}{{ chip('review','Corporate officer') }}{% endif %}{% if p.possibly_same %}{{ chip('review','Possible duplicate') }}{% endif %}{% if p.missing %}{{ chip('missing', p.missing|length|string + ' to add') }}{% else %}{{ chip('pass','Complete') }}{% endif %}</div>
-  {% if p.possibly_same %}<small>Possibly the same as {{ p.possibly_same|join(', ') }} — <a href="/companies/{{ c.id }}/master?tab=person">confirm in the Company Master</a></small>{% endif %}
-  <div class="foot"><a class="btn sm" href="/companies/{{ c.id }}/people/{{ p.id }}">Open profile</a><a class="btn secondary sm" href="/companies/{{ c.id }}/people/{{ p.id }}/cv.pdf" data-view data-title="Standard CV — {{ p.name }}">{{ ic('eye','sm') }} CV</a></div>
-</div>
-{% else %}<div class="panel" style="grid-column:1/-1"><div class="empty"><b>No people yet</b>Upload CVs, a CR12 or a company profile on the company page.</div></div>{% endfor %}
-</div>
+  <div class="small muted">{{ p.facts }} recorded detail{{ '' if p.facts == 1 else 's' }} · {% if p.corporate_only %}{{ p.kind }}{% elif p.projects %}{{ p.projects }} linked project{{ '' if p.projects == 1 else 's' }}{% else %}No linked project experience{% endif %}</div>
+  <div class="row" style="gap:6px;flex-wrap:wrap">{% if p.officer and not p.corporate_only %}{{ chip('blue','Also a corporate officer') }}{% endif %}{% if p.possibly_same %}{{ chip('review','May be the same person') }}{% endif %}{% if p.missing %}{{ chip('missing', p.missing|length|string + ' to add') }}{% else %}{{ chip('pass','Complete') }}{% endif %}</div>
+  {% if p.possibly_same %}<small>May be the same person as {{ p.possibly_same|join(', ') }} — <a href="/companies/{{ c.id }}/master?tab=person">confirm in the Company Master</a></small>{% endif %}
+  <div class="foot"><a class="btn sm" href="/companies/{{ c.id }}/people/{{ p.id }}">Open profile</a>{% if not p.corporate_only %}<a class="btn secondary sm" href="/companies/{{ c.id }}/people/{{ p.id }}/cv.pdf" data-view data-title="CV — {{ p.name }}">{{ ic('eye','sm') }} CV</a>{% endif %}</div>
+</div>{% endmacro %}
+<div class="panel"><div class="panel-head"><h2>Technical personnel</h2><span class="sub">{{ technical|length }} · people a tender can nominate; completeness is judged against technical evidence</span></div><div class="panel-body">
+<div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">
+{% for p in technical %}{{ tile(p) }}{% else %}<div class="empty" style="grid-column:1/-1"><b>No technical personnel yet</b>Upload CVs on the company page.</div>{% endfor %}
+</div></div></div>
+<div class="panel"><div class="panel-head"><h2>Directors, shareholders and secretary</h2><span class="sub">{{ officers|length }} · corporate officers from the CR12 and company documents</span></div><div class="panel-body">
+<div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">
+{% for p in officers %}{{ tile(p) }}{% else %}<div class="empty" style="grid-column:1/-1"><b>No corporate officers on record</b>Upload the CR12.</div>{% endfor %}
+</div></div></div>
 {% endblock %}

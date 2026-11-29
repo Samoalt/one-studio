@@ -10,8 +10,8 @@
 <div class="panel"><div class="panel-body">
 <div class="thumbs" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">
 {% for d in docs %}<div>
-  <a class="thumb" href="{{ d.url }}" data-view data-title="{{ d.title }}" data-sub="{{ c.name }}" data-page="{{ d.page }}" data-context="/view/context/document/{{ d.doc.id }}" id="doc-{{ d.doc.id }}">
-    <span class="img"><img loading="lazy" alt="" src="/view/thumb?u={{ d.url|urlencode }}&n={{ d.page }}"><span class="badge">{{ chip(d.chip, d.label) }}</span></span><b>{{ d.title }}</b><small>{{ d.note }}</small></a></div>
+  <a class="thumb" href="{{ d.url }}" data-view data-title="{{ d.title }}" data-sub="{{ c.name }}" data-page="{{ d.page }}"{% if d.versions %} data-versions="{{ d.versions }}"{% endif %} data-context="/view/context/document/{{ d.doc.id }}" id="doc-{{ d.doc.id }}">
+    <span class="img"><img loading="lazy" alt="" src="/view/thumb?u={{ d.url|urlencode }}&n={{ d.page }}"><span class="badge">{{ chip(d.chip, d.label) }}</span></span><b>{{ d.title }}</b><small>{{ d.today }}</small>{% if d.at_close %}<small style="color:{{ 'var(--fail-fg)' if d.renew else 'var(--ink-muted)' }}">{{ d.at_close }}</small>{% endif %}{% if d.section %}<small class="muted">Inside {{ d.doc.vault_note.split(',')[0].replace('found inside ','') if d.doc.vault_note else 'a bundled upload' }}</small>{% endif %}</a></div>
 {% else %}<div class="empty" style="grid-column:1/-1"><b>No documents</b>Upload documents from the company page.</div>{% endfor %}
 </div></div></div>
 {% if open_doc %}<script>document.addEventListener('DOMContentLoaded',()=>{const a=document.getElementById('doc-{{ open_doc }}');if(a)a.click();});</script>{% endif %}
