@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% from "office/_market.html" import bars, cols, trow with context %}
+{% block title %}Opportunities{% endblock %}
+{% block crumbs %}Your office / <b>Opportunities</b>{% endblock %}
+{% block body %}
+{% set base = '/opportunities?tab=' ~ tab %}
+<div class="page-head"><div><div class="eyebrow">Procurement intelligence</div><h1>Opportunities</h1>
+  <p>Tenders published on the national portal, with their documents. Watch them, check site visits, take one into your tenders.</p></div>
+  <div class="acts"><a class="btn ghost" href="/opportunities/notices">{{ ic('folder') }} Your notices{% if notices %} · {{ notices }}{% endif %}</a>
+  {% if request.state.role in ('owner','admin') %}<form method="post" action="/market/refresh"><button class="btn secondary" {{ 'disabled' if cov.pending }}>{{ ic('refresh') }} {{ 'Refreshing…' if cov.pending else 'Refresh now' }}</button></form>{% endif %}</div></div>
+
+<div class="srcbar">
+  <span>{{ ic('radar','sm') }} <b>Source:</b> AutoBonds tender feed (national portal, tenders.go.ke)</span>
+  {% if cov.tenders_good %}<span>Tenders updated {{ cov.tenders_good.finished_at.strftime('%-d %b, %H:%M') }} · {{ cov.tenders_good.fetched }} of {{ cov.tenders_good.total }} received</span>{% endif %}
+  {% if cov.awards_good %}<span>Awards updated {{ cov.awards_good.finished_at.strftime('%-d %b') }} · {{ '{:,}'.format(cov.awards_n) }} on record</span>{% endif %}
+  {% if cov.active %}<span>Documents read for {{ cov.read }} of {{ cov.active }} open tenders</span>{% endif %}
+</div>
+{% if not cov.enabled %}<div class="notice info">{{ ic('alert') }}<div>The market feed is switched off on this installation (MARKET_FEED=0).</div></div>
+{% elif not cov.tenders %}<div class="notice info">{{ ic('clock') }}<div><b>Fetching the market for the first time.</b> Studio downloads the active tenders and the published awards in the background — this page fills in within a few minutes. {% if request.state.role in ('owner','admin') %}Use <b>Refresh now</b> if nothing appears.{% endif %}</div></div>
+{% elif cov.tenders.status == 'failed' %}<div class="notice warn">{{ ic('alert') }}<div><b>The last tender update failed</b> ({{ cov.tenders.finished_at.strftime('%-d %b %H:%M') if cov.tenders.finished_at else '' }}): {{ cov.tenders.error }}. {% if cov.tenders_good %}Showing the tenders from the last successful update.{% endif %} Studio retries within the hour.</div></div>
+{% elif cov.tenders.status == 'partial' %}<div class="notice warn">{{ ic('alert') }}<div><b>Partial list.</b> {{ cov.tenders.error }}</div></div>{% endif %}
+
+<div class="tabbar">
+  {% for k, label, n in [('tenders','Open tenders', cov.active),('watch','Watchlist', watch_n),('visits','Site visits & meetings', None),('analytics','Market analytics', None),('awards','Contract awards', cov.awards_n)] %}
+  <a href="/opportunities?tab={{ k }}" class="{{ 'on' if tab == k }}">{{ label }}{% if n %} <span class="count">{{ '{:,}'.format(n) }}</span>{% endif %}</a>{% endfor %}
+</div>
+
+{% if tab in ('tenders','watch') %}
+{% if tab == 'tenders' %}
+<div class="stats" style="margin-bottom:14px">
+  <a class="stat-tile" href="/opportunities"><span class="l">Open tenders</span><span class="v">{{ live_n }}</span><span class="n">Closing date not passed</span></a>
+  <a class="stat-tile" href="/opportunities?closing=7"><span class="l">Closing within 7 days</span><span class="v">{{ closing7 }}</span><span class="n">Decide now</span></a>
+  <a class="stat-tile" href="/opportunities?has=visit"><span class="l">With a site visit</span><span class="v">{{ visit_n }}</span><span class="n">Read from the tender documents</span></a>
+  <a class="stat-tile" href="/opportunities?tab=watch"><span class="l">On your watchlist</span><span class="v">{{ watch_n }}</span><span class="n">Shared by your office</span></a>
+</div>
+{% endif %}
+<form class="toolbar" method="get"><input type="hidden" name="tab" value="{{ tab }}">
+  {% for k in ['sector','category','method','has'] %}{% if request.query_params.get(k) %}<input type="hidden" name="{{ k }}" value="{{ request.query_params.get(k) }}">{% endif %}{% endfor %}
+  <div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search title, reference or procuring entity"></div>
+  <select name="entity" onchange="this.form.submit()" style="max-width:260px"><option value="">Every procuring entity</option>{% for e in entities %}<option {{ 'selected' if e == entity }}>{{ e }}</option>{% endfor %}</select>
+  <select name="closing" onchange="this.form.submit()"><option value="">Any closing date</option>{% for d in ['3','7','14','30'] %}<option value="{{ d }}" {{ 'selected' if closing == d }}>Closing within {{ d }} days</option>{% endfor %}</select>
+  <select name="sort" onchange="this.form.submit()"><option value="closing" {{ 'selected' if sort == 'closing' }}>Closing soonest</option><option value="newest" {{ 'selected' if sort == 'newest' }}>Newest published</option><option value="fee" {{ 'selected' if sort == 'fee' }}>Highest tender fee</option></select>
+</form>
+{% macro link(k, v) -%}{% set qp = dict(request.query_params) %}{% if qp.get(k) == v %}{% set _ = qp.pop(k) %}{% else %}{% set _ = qp.update({k: v}) %}{% endif %}{% set _ = qp.pop('p', None) %}/opportunities?{{ qp|urlencode }}{%- endmacro %}
+<div class="facet"><span class="small muted" style="align-self:center;margin-right:4px">Sector</span>{% for k, label, _ in sectors + [('other','Other','')] %}{% if facets.sector.get(k) %}<a class="{{ 'on' if sector == k }}" href="{{ link('sector', k) }}">{{ label }}<small>{{ facets.sector.get(k) }}</small></a>{% endif %}{% endfor %}</div>
+<div class="facet"><span class="small muted" style="align-self:center;margin-right:4px">Category</span>{% for k, n in facets.category.most_common() %}<a class="{{ 'on' if category == k }}" href="{{ link('category', k) }}">{{ k }}<small>{{ n }}</small></a>{% endfor %}
+  <span class="small muted" style="align-self:center;margin:0 4px 0 14px">Show</span>{% for k, label in [('visit','Site visit'),('security','Tender security'),('docs','With documents'),('new','New this week')] %}<a class="{{ 'on' if has == k }}" href="{{ link('has', k) }}">{{ label }}</a>{% endfor %}</div>
+<div class="panel"><div class="panel-head"><h2>{{ '{:,}'.format(n) }} tender{{ '' if n == 1 else 's' }}{{ ' on your watchlist' if tab == 'watch' }}</h2>{% if tab == 'watch' %}<a class="small" href="/market/visits.ics">{{ ic('calendar','sm') }} Site visits to your calendar</a>{% endif %}</div>
+  {% for r in rows %}{{ trow(r, request.url.path ~ '?' ~ request.url.query) }}
+  {% else %}<div class="empty"><b>{{ 'Nothing on your watchlist yet' if tab == 'watch' and not (q or sector or category or entity or closing or has) else 'No tenders match' }}</b>{{ 'Watch a tender to follow its site visit and closing date here.' if tab == 'watch' else 'Clear a filter to see more.' }}</div>{% endfor %}
+  {% if pages > 1 %}<div class="pager">{% set qp = dict(request.query_params) %}{% if p > 1 %}{% set _ = qp.update({'p': p - 1}) %}<a class="btn ghost sm" href="/opportunities?{{ qp|urlencode }}">{{ ic('chevl','sm') }} Previous</a>{% endif %}<span class="small muted">Page {{ p }} of {{ pages }}</span>{% if p < pages %}{% set _ = qp.update({'p': p + 1}) %}<a class="btn ghost sm" href="/opportunities?{{ qp|urlencode }}">Next {{ ic('chevr','sm') }}</a>{% endif %}</div>{% endif %}
+</div>
+
+{% elif tab == 'visits' %}
+<div class="toolbar"><div class="tabbar" style="margin:0;border:0">
+  <a href="/opportunities?tab=visits" class="{{ 'on' if not watched }}">All open tenders</a><a href="/opportunities?tab=visits&watched=1" class="{{ 'on' if watched }}">Your watchlist</a></div>
+  <div class="spacer" style="flex:1"></div><a class="btn secondary sm" href="/market/visits.ics?watched={{ '1' if watched else '0' }}">{{ ic('calendar','sm') }} Add to calendar (.ics)</a></div>
+<p class="small muted" style="margin:0 0 12px">Dates are read from each tender's own notice and tender document — the portal publishes no site-visit field. Studio has read the documents of {{ live_n - unread }} of {{ live_n }} open tenders{% if unread %}; the rest are being read in the background{% endif %}. Always confirm against the document (each entry opens it at the page).</p>
+<div class="panel">
+  {% for wk, evs in weeks %}<div class="wk">Week of {{ wk.strftime('%-d %b') }}{% if wk <= today %} · this week{% endif %} · {{ evs|length }}</div>
+    {% for e in evs %}{% set t = e.t %}<div class="ev">
+      <div class="day"><small>{{ e.d.strftime('%a') }}</small><b>{{ e.d.day }}</b><small>{{ e.d.strftime('%b') }}</small></div>
+      <div><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">{{ chip('autobonds' if e.kind == 'site_visit' else 'neutral', e.label) }}{% if e.mandatory %}{{ chip('review','Mandatory') }}{% endif %}{% if e.time %}<span class="small mono">{{ e.time }}</span>{% endif %}{% if e.watched %}{{ chip('pass','Watching') }}{% endif %}</div>
+        <a href="/market/{{ t.id }}" style="font-weight:600;display:block;margin-top:5px">{{ t.title|title if t.title.isupper() else t.title }}</a>
+        <div class="small muted">{{ t.entity }}{% if t.reference %} · <span class="mono">{{ t.reference }}</span>{% endif %} · closes {{ t.closes_on and t.closes_on[8:10]|int }}/{{ t.closes_on and t.closes_on[5:7]|int }}</div>
+        <div class="q">“{{ e.text[:220] }}…”</div></div>
+      <div><a class="btn ghost sm" href="/market/{{ t.id }}/files/{{ e.doc_key }}/{{ (e.doc|replace(' ','_'))[:80] }}{{ '' if e.doc.lower().endswith(('.pdf','.docx','.doc')) else '.pdf' }}#page={{ e.page }}" data-view data-page="{{ e.page }}" data-title="{{ e.doc }}" data-hl="{{ e.label.split(' ')[0] }}">{{ ic('eye','sm') }} Page {{ e.page }}</a></div>
+    </div>{% endfor %}
+  {% else %}<div class="empty"><b>No upcoming site visits or meetings found{{ ' for your watchlist' if watched }}</b>{% if unread %}Studio is still reading {{ unread }} tender{{ '' if unread == 1 else 's' }}' documents.{% else %}None of the documents read so far states a dated site visit or pre-bid meeting.{% endif %}</div>{% endfor %}
+</div>
+{% if undated %}<div class="panel"><div class="panel-head"><h2>Site visit mentioned, date not stated</h2><span class="sub">{{ undated_n }} tender{{ '' if undated_n == 1 else 's' }} — check the document or the procuring entity</span></div>
+  {% for t in undated %}<a class="list-item" href="/market/{{ t.id }}"><div class="grow"><div class="t">{{ t.title|title if t.title.isupper() else t.title }}</div><div class="s">{{ t.entity }} · closes {{ t.closes_on }}</div></div>{{ ic('arrow','sm') }}</a>{% endfor %}</div>{% endif %}
+
+{% elif tab == 'analytics' %}
+<div class="stats">
+  <div class="stat-tile"><span class="l">Open tenders</span><span class="v">{{ live_n }}</span><span class="n">{{ new7 }} published in the last 7 days</span></div>
+  <div class="stat-tile"><span class="l">Closing within 7 days</span><span class="v">{{ closing7 }}</span><span class="n">From the published closing dates</span></div>
+  <div class="stat-tile"><span class="l">Tenders with a site visit ahead</span><span class="v">{{ visits }}</span><span class="n">Read from documents ({{ cov.read }} of {{ cov.active }} read)</span></div>
+  <div class="stat-tile"><span class="l">Contracts awarded · 12 months</span><span class="v">{{ '{:,}'.format(a12_n) }}</span><span class="n">{{ money(a12_v) }} published value</span></div>
+</div>
+<div class="split" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px">
+  <div class="panel"><div class="panel-head"><h2>Open tenders by sector</h2><span class="sub">Studio's reading of the title</span></div><div class="panel-body">{{ bars(by_sector, href='/opportunities?sector=') }}</div></div>
+  <div class="panel"><div class="panel-head"><h2>Closing in the next 8 weeks</h2><span class="sub">Open tenders by closing week</span></div><div class="panel-body">{% set cw = [] %}{% for wk, n in closing_weeks %}{% set _ = cw.append((wk.strftime('%-d %b'), n)) %}{% endfor %}{{ cols(cw) }}</div></div>
+  <div class="panel"><div class="panel-head"><h2>Who is buying</h2><span class="sub">Procuring entities with the most open tenders</span></div><div class="panel-body">{{ bars(by_entity, href='/market/entity?name=', wide=260) }}</div></div>
+  <div class="panel"><div class="panel-head"><h2>Published per week</h2><span class="sub">Open tenders by publication week, last 12 weeks</span></div><div class="panel-body">{% set pw = [] %}{% for wk, n in published_weeks %}{% set _ = pw.append((wk.strftime('%-d/%-m'), n)) %}{% endfor %}{{ cols(pw) }}</div></div>
+  <div class="panel"><div class="panel-head"><h2>Procurement category</h2></div><div class="panel-body">{{ bars(by_cat, href='/opportunities?category=') }}</div></div>
+  <div class="panel"><div class="panel-head"><h2>Procurement method</h2></div><div class="panel-body">{{ bars(by_method, wide=240) }}</div></div>
+</div>
+<h2 style="margin:26px 0 4px">Contract awards</h2><p class="muted small" style="margin:0 0 14px">Published awards from the AutoBonds award feed. Values are as published (KES); awards without a value are counted but not summed.{% if sec_n %} Median tender security among {{ sec_n }} open tenders read: {{ money(sec_median) }}.{% endif %}</p>
+<div class="split" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px">
+  <div class="panel"><div class="panel-head"><h2>Awarded value by month</h2><span class="sub">Last 12 months with awards</span></div><div class="panel-body">{% set mv = [] %}{% for m, n, v in months %}{% set _ = mv.append((m[5:7] ~ '/' ~ m[2:4], v)) %}{% endfor %}{{ cols(mv, fmt=money) }}</div></div>
+  <div class="panel"><div class="panel-head"><h2>Awarded value by financial year</h2></div><div class="panel-body">{% set fy = [] %}{% for k, n, v in by_fy %}{% set _ = fy.append((k ~ ' · ' ~ '{:,}'.format(n) ~ ' awards', v, money(v))) %}{% endfor %}{{ bars(fy, wide=210) }}</div></div>
+  <div class="panel"><div class="panel-head"><h2>Biggest buyers · 12 months</h2><span class="sub">By awarded value</span></div><div class="panel-body">{% set te = [] %}{% for e, n, v in top_entities %}{% set _ = te.append((e, v, money(v) ~ ' · ' ~ n)) %}{% endfor %}{{ bars(te, href='/market/entity?name=', wide=250) }}</div></div>
+  <div class="panel"><div class="panel-head"><h2>Top suppliers · 12 months</h2><span class="sub">By awarded value — your competition</span></div><div class="panel-body">{% set ts = [] %}{% for e, n, v in top_suppliers %}{% set _ = ts.append((e, v, money(v) ~ ' · ' ~ n)) %}{% endfor %}{{ bars(ts, href='/market/supplier?name=', wide=250) }}</div></div>
+  <div class="panel"><div class="panel-head"><h2>Awarded value by sector · 12 months</h2></div><div class="panel-body">{% set sa = [] %}{% for k, n, v in sector_awards %}{% set _ = sa.append((k, v, money(v) ~ ' · ' ~ '{:,}'.format(n))) %}{% endfor %}{{ bars(sa) }}</div></div>
+</div>
+
+{% elif tab == 'awards' %}
+<form class="toolbar" method="get"><input type="hidden" name="tab" value="awards">
+  <div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search a supplier (a competitor), an entity, a title or a reference"></div>
+  <select name="sector" onchange="this.form.submit()"><option value="">Every sector</option>{% for k, label, _ in sectors %}<option value="{{ k }}" {{ 'selected' if sector == k }}>{{ label }}</option>{% endfor %}</select>
+</form>
+<div class="panel"><div class="panel-head"><h2>{{ '{:,}'.format(n) }} award{{ '' if n == 1 else 's' }}</h2><span class="sub">{{ money(total_v) }} published value</span></div>
+  <div style="overflow-x:auto"><table class="facts" style="width:100%"><thead><tr><th>Awarded</th><th>Tender</th><th>Procuring entity</th><th>Supplier</th><th style="text-align:right">Value</th></tr></thead><tbody>
+  {% for a in awards %}<tr><td class="mono small" style="white-space:nowrap">{{ a.awarded_on or '—' }}</td><td><div style="font-weight:600">{{ (a.title or '—')[:140] }}</div><div class="small muted mono">{{ a.reference or a.clean_reference or '' }}</div></td>
+    <td><a href="/market/entity?name={{ a.entity|urlencode }}">{{ a.entity or '—' }}</a></td><td><a href="/market/supplier?name={{ a.supplier|urlencode }}">{{ a.supplier or '—' }}</a></td><td class="mono" style="text-align:right;white-space:nowrap">{{ money(a.value) }}</td></tr>
+  {% else %}<tr><td colspan="5" class="muted">{{ 'No awards match.' if q or sector else 'The award feed has not been fetched yet.' }}</td></tr>{% endfor %}</tbody></table></div>
+  {% if pages > 1 %}<div class="pager">{% set qp = dict(request.query_params) %}{% if p > 1 %}{% set _ = qp.update({'p': p - 1}) %}<a class="btn ghost sm" href="/opportunities?{{ qp|urlencode }}">{{ ic('chevl','sm') }} Previous</a>{% endif %}<span class="small muted">Page {{ p }} of {{ '{:,}'.format(pages) }}</span>{% if p < pages %}{% set _ = qp.update({'p': p + 1}) %}<a class="btn ghost sm" href="/opportunities?{{ qp|urlencode }}">Next {{ ic('chevr','sm') }}</a>{% endif %}</div>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

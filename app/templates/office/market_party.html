@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% from "office/_market.html" import bars, trow with context %}
+{% block title %}{{ party }}{% endblock %}
+{% block crumbs %}<a href="/opportunities?tab={{ 'awards' if kind == 'supplier' else 'tenders' }}">Opportunities</a> / <b>{{ party }}</b>{% endblock %}
+{% block body %}
+<div class="page-head"><div><div class="eyebrow">{{ 'Supplier · published contract awards' if kind == 'supplier' else 'Procuring entity' }}</div><h1>{{ party }}</h1>
+  <p>{{ 'Every published award won by this supplier — what it wins, from whom, and for how much.' if kind == 'supplier' else 'What this entity is buying now and who it has awarded contracts to.' }}</p></div></div>
+<div class="stats">
+  {% if kind == 'entity' %}<div class="stat-tile"><span class="l">Open tenders</span><span class="v">{{ open_t|length }}</span><span class="n">On the portal now</span></div>{% endif %}
+  <div class="stat-tile"><span class="l">Published awards</span><span class="v">{{ '{:,}'.format(n) }}</span><span class="n">In the award feed</span></div>
+  <div class="stat-tile"><span class="l">Awarded value</span><span class="v">{{ money(v) }}</span><span class="n">Awards with a published value</span></div>
+  <div class="stat-tile"><span class="l">Average award</span><span class="v">{{ money(v / n) if n and v else '—' }}</span><span class="n">Across all its awards</span></div>
+</div>
+{% if open_t %}<div class="panel"><div class="panel-head"><h2>Open tenders</h2></div>{% for r in open_t %}{{ trow(r, request.url.path ~ '?' ~ request.url.query) }}{% endfor %}</div>{% endif %}
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px">
+  <div class="panel"><div class="panel-head"><h2>{{ 'Its customers' if kind == 'supplier' else 'Its suppliers' }}</h2><span class="sub">By awarded value</span></div><div class="panel-body">
+    {% set rows = [] %}{% for e, c, x in top %}{% set _ = rows.append((e or '—', x, money(x) ~ ' · ' ~ c)) %}{% endfor %}{{ bars(rows, href=('/market/entity?name=' if kind == 'supplier' else '/market/supplier?name='), wide=250) }}</div></div>
+  <div class="panel"><div class="panel-head"><h2>By sector</h2><span class="sub">Number of awards</span></div><div class="panel-body">{% set rows = [] %}{% for k, c, x in by_sector %}{% set _ = rows.append((k, c, c|string ~ ' · ' ~ money(x))) %}{% endfor %}{{ bars(rows) }}</div></div>
+</div>
+<div class="panel"><div class="panel-head"><h2>Awards</h2><span class="sub">Most recent first</span></div>
+  <div style="overflow-x:auto"><table class="facts" style="width:100%"><thead><tr><th>Awarded</th><th>Tender</th><th>{{ 'Procuring entity' if kind == 'supplier' else 'Supplier' }}</th><th style="text-align:right">Value</th></tr></thead><tbody>
+  {% for a in recent %}<tr><td class="mono small" style="white-space:nowrap">{{ a.awarded_on or '—' }}</td><td>{{ (a.title or '—')[:140] }}<div class="small muted mono">{{ a.reference or '' }}</div></td>
+    <td>{% if kind == 'supplier' %}<a href="/market/entity?name={{ a.entity|urlencode }}">{{ a.entity }}</a>{% else %}<a href="/market/supplier?name={{ a.supplier|urlencode }}">{{ a.supplier }}</a>{% endif %}</td><td class="mono" style="text-align:right;white-space:nowrap">{{ money(a.value) }}</td></tr>
+  {% else %}<tr><td colspan="4" class="muted">No published awards.</td></tr>{% endfor %}</tbody></table></div></div>
+{% endblock %}

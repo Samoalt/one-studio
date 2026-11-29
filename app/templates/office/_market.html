@@ -1,0 +1,39 @@
+{% from "_ui.html" import ic, chip %}
+{# a single-series horizontal bar list: magnitude in one hue, values as text, each bar with a hover title; the row
+   itself is the table view #}
+{% macro bars(rows, unit="", href=None, fmt=None, wide=220) -%}{# href: a link prefix; the row's 4th item (or its label) is appended #}
+{% set mx = ((rows|map(attribute=1)|list) + [1])|max %}
+<div class="mbars">{% for r in rows %}{% set v = r[1] %}{% set shown = r[2] if r|length > 2 and r[2] is string else (fmt(v) if fmt else v) %}
+  <{{ 'a' if href else 'div' }} class="mbar"{% if href %} href="{{ href }}{{ (r[3] if r|length > 3 else r[0])|urlencode }}"{% endif %} title="{{ r[0] }}: {{ shown }}{{ unit }}">
+    <span class="l" style="width:{{ wide }}px">{{ r[0] }}</span><span class="track"><i style="width:{{ [100 * v / mx, 0.8 if v else 0]|max|round(1) }}%"></i></span><span class="v mono">{{ shown }}{{ unit }}</span></{{ 'a' if href else 'div' }}>
+{% else %}<p class="muted small">No data yet.</p>{% endfor %}</div>
+{%- endmacro %}
+
+{% macro cols(rows, fmt=None, h=120) -%}
+{% set mx = ((rows|map(attribute=1)|list) + [1])|max %}
+<div class="mcols" style="height:{{ h + 34 }}px">{% for r in rows %}{% set shown = fmt(r[1]) if fmt else r[1] %}
+  <div class="mcol" title="{{ r[0] }}: {{ shown }}"><span class="v mono">{{ shown if r[1] else '' }}</span><span class="track" style="height:{{ h }}px"><i style="height:{{ [100 * r[1] / mx, 1.5 if r[1] else 0]|max|round(1) }}%"></i></span><span class="l">{{ r[0] }}</span></div>
+{% endfor %}</div>
+{%- endmacro %}
+
+{% macro trow(r, back) -%}{% set t = r.t %}
+<div class="mrow">
+  <a class="grow" href="/market/{{ t.id }}">
+    <div class="t">{{ t.title|title if t.title.isupper() else t.title }}</div>
+    <div class="s">{{ t.entity or 'Procuring entity not stated' }}{% if t.reference %} · <span class="mono">{{ t.reference }}</span>{% endif %}</div>
+    <div class="meta">
+      {% if r.closing %}<span class="chip {{ 'chip-fail' if r.days is not none and r.days <= 3 else 'chip-review' if r.days is not none and r.days <= 7 else 'chip-neutral' }}"><i></i>Closes {{ r.closing_text }}{% if r.days is not none %} · {{ 'today' if r.days == 0 else r.days|string + 'd' }}{% endif %}</span>{% endif %}
+      {{ chip('neutral', r.sector_label) }}{% if t.category %}<span class="chip chip-neutral">{{ t.category }}</span>{% endif %}
+      {% for e in r.upcoming[:2] %}<span class="chip chip-autobonds">{{ ic('calendar','sm') }} {{ e.label }} {{ e.date[8:10]|int }}/{{ e.date[5:7]|int }}{% if e.mandatory %} · mandatory{% endif %}{% if e.differ %} · dates differ{% endif %}</span>{% endfor %}
+      {% if r.security %}<span class="chip chip-neutral">{{ ic('shield','sm') }} Security {{ money(r.security.amount) }}</span>{% elif r.declaration %}<span class="chip chip-neutral">Securing declaration</span>{% endif %}
+      <span class="chip chip-neutral">{{ ic('file','sm') }} {{ r.docs|length }}</span>
+      {% if r.mine %}{{ chip('pass','In your tenders') }}{% endif %}
+    </div>
+  </a>
+  <div class="acts">
+    {% if r.mine %}<a class="btn secondary sm" href="/opportunities/{{ r.mine }}">Open</a>
+    {% else %}<form method="post" action="/market/{{ t.id }}/watch"><input type="hidden" name="on" value="{{ '0' if r.watched else '1' }}"><input type="hidden" name="back" value="{{ back }}">
+      <button class="btn {{ 'secondary' if r.watched else 'ghost' }} sm" title="{{ 'Remove from watchlist' if r.watched else 'Add to watchlist' }}">{{ ic('check' if r.watched else 'eye','sm') }} {{ 'Watching' if r.watched else 'Watch' }}</button></form>{% endif %}
+  </div>
+</div>
+{%- endmacro %}

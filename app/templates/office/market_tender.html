@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}{{ t.title[:80] }}{% endblock %}
+{% block crumbs %}<a href="/opportunities">Opportunities</a> / <b>{{ (t.title|title if t.title.isupper() else t.title)[:70] }}</b>{% endblock %}
+{% block body %}
+{% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}
+<div class="page-head"><div><div class="eyebrow">Published tender · {{ r.sector_label }}{% if t.category %} · {{ t.category }}{% endif %}</div>
+  <h1>{{ t.title|title if t.title.isupper() else t.title }}</h1>
+  <p><a href="/market/entity?name={{ t.entity|urlencode }}">{{ t.entity or 'Procuring entity not stated' }}</a>{% if t.reference %} · <span class="mono">{{ t.reference }}</span>{% endif %}</p></div>
+  <div class="acts">
+    {% if r.mine %}<a class="btn" href="/opportunities/{{ r.mine }}">{{ ic('arrow') }} Open in your tenders</a>
+    {% elif request.state.role != 'viewer' %}<form method="post" action="/market/{{ t.id }}/adopt"><button class="btn">{{ ic('plus') }} Add to my tenders</button></form>{% endif %}
+    {% if not r.mine %}<form method="post" action="/market/{{ t.id }}/watch"><input type="hidden" name="on" value="{{ '0' if r.watched else '1' }}"><button class="btn secondary">{{ ic('check' if r.watched else 'eye') }} {{ 'On your watchlist' if r.watched else 'Watch' }}</button></form>{% endif %}
+  </div></div>
+{% if not t.active %}<div class="notice warn">{{ ic('alert') }}<div>This tender is no longer on the portal's active list (last seen {{ t.last_seen.strftime('%-d %b %Y') }}).</div></div>{% endif %}
+
+<div class="stats">
+  <div class="stat-tile"><span class="l">Closes</span><span class="v" style="font-size:24px">{{ r.closing_text or 'Not stated' }}</span><span class="n">{% if r.days is not none %}{{ 'Closed' if r.days < 0 else 'Today' if r.days == 0 else r.days|string + ' days left' }}{% endif %}{% if t.closes_raw and ':' in t.closes_raw %} · {{ t.closes_raw[-8:-3] if t.closes_raw|length > 12 else '' }}{% endif %}</span></div>
+  {% set up = r.upcoming|selectattr('kind','equalto','site_visit')|list %}{% set sv = up or (r.events|selectattr('kind','equalto','site_visit')|list) %}
+  <div class="stat-tile"><span class="l">Site visit</span><span class="v" style="font-size:24px">{% if sv and sv[0].date %}{{ sv[0].date[8:10]|int }} {{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][sv[0].date[5:7]|int] }}{% elif sv %}Mentioned{% elif t.read_status == 'read' %}None stated{% else %}Not read yet{% endif %}</span>
+    <span class="n">{% if sv %}{{ 'Mandatory · ' if sv[0].mandatory }}{{ sv[0].time ~ ' · ' if sv[0].time }}{{ sv[0].doc[:28] }} p{{ sv[0].page }}{% if up and up[0].differ %} · <b style="color:var(--review-fg)">documents give different dates</b>{% endif %}{% elif t.read_status == 'read' %}In the documents read{% else %}Studio reads the documents{% endif %}</span></div>
+  <div class="stat-tile"><span class="l">Tender security</span><span class="v" style="font-size:24px">{{ money(r.security.amount) if r.security else ('Declaration' if r.declaration else ('—' if t.read_status == 'read' else 'Not read yet')) }}</span><span class="n">{% if r.security %}{{ r.security.doc[:30] }} p{{ r.security.page }}{% elif r.declaration %}Tender-securing declaration{% elif t.read_status == 'read' %}No amount stated in the documents read{% endif %}</span></div>
+  <div class="stat-tile"><span class="l">Tender fee</span><span class="v" style="font-size:24px">{{ 'Free' if t.fee == 0 else money(t.fee) if t.fee else '—' }}</span><span class="n">{{ t.method or '' }}</span></div>
+</div>
+
+<div class="cols">
+<div>
+  <div class="panel"><div class="panel-head"><h2>Tender documents</h2><span class="sub">{{ r.docs|length }} on the portal · view inside Studio or download</span></div>
+    {% for d in r.docs %}{% set f = files.get(d.key) %}{% set u = '/market/' ~ t.id ~ '/files/' ~ d.key ~ '/' ~ fname(d) %}
+    <div class="docrow"><span class="ti">{{ ic('file') }}</span><div class="grow"><div class="t">{{ d.name }}</div><div class="s">{{ d.type }}{% if d.published %} · {{ d.published[:10] }}{% endif %}{% if f and f.size %} · {{ (f.size / 1048576)|round(1) }} MB · in Studio{% elif f and f.error %} · last fetch failed{% endif %}</div></div>
+      <a class="btn secondary sm" href="{{ u }}" data-view data-title="{{ d.name }}">{{ ic('eye','sm') }} View</a>
+      <a class="btn ghost sm" href="{{ u }}?download=1" download data-noview>{{ ic('download','sm') }} Download</a></div>
+    {% else %}<div class="empty">The portal lists no documents for this tender.</div>{% endfor %}
+    {% if r.docs %}<p class="small muted" style="margin:0;padding:10px 18px;border-top:1px solid var(--line,#eee)">The first time a document is opened, Studio fetches it from the portal and keeps a copy for your office.</p>{% endif %}
+  </div>
+
+  <div class="panel"><div class="panel-head"><h2>What Studio read in the documents</h2>
+      {% if reading %}{{ chip('working','Reading…') }}{% elif t.read_status %}<span class="sub">{{ {'read':'Read','no_document':'No document to read','unreadable':'Scanned — no text','failed':'Could not be read'}[t.read_status] }} {{ t.read_at.strftime('%-d %b %H:%M') if t.read_at }}</span>{% endif %}</div>
+    {% if t.read_status == 'read' or r.events or r.security %}
+      {% for e in r.events %}<div class="ev"><div class="day">{% if e.date %}{% set dd = e.date %}<small>{{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][dd[5:7]|int] }}</small><b>{{ dd[8:10]|int }}</b><small>{{ dd[:4] }}</small>{% else %}<small>Date</small><b>?</b><small>not stated</small>{% endif %}</div>
+        <div><div style="display:flex;gap:6px;flex-wrap:wrap">{{ chip('autobonds' if e.kind == 'site_visit' else 'neutral', e.label) }}{% if e.mandatory %}{{ chip('review','Mandatory') }}{% endif %}{% if e.time %}<span class="small mono">{{ e.time }}</span>{% endif %}</div><div class="q">“{{ e.text }}”</div></div>
+        <a class="btn ghost sm" href="/market/{{ t.id }}/files/{{ e.doc_key }}/{{ fname({'name': e.doc}) }}" data-view data-page="{{ e.page }}" data-title="{{ e.doc }}" title="{{ e.doc }}">{{ e.doc[:24] }}{{ '…' if e.doc|length > 24 }} · p{{ e.page }}</a></div>{% endfor %}
+      {% for x in (t.findings or {}).get('security') or [] %}<div class="ev"><div class="day"><small>KES</small><b style="font-size:14px">{{ '{:,.0f}'.format(x.amount) }}</b><small>security</small></div><div>{{ chip('neutral','Tender security') }}<div class="q">“{{ x.text }}”</div></div>
+        <a class="btn ghost sm" href="/market/{{ t.id }}/files/{{ x.doc_key }}/{{ fname({'name': x.doc}) }}" data-view data-page="{{ x.page }}" data-title="{{ x.doc }}" title="{{ x.doc }}">{{ x.doc[:24] }}{{ '…' if x.doc|length > 24 }} · p{{ x.page }}</a></div>{% endfor %}
+      {% if not r.events and not r.security %}<div class="empty" style="padding:16px">No site visit, pre-bid meeting or tender security amount is stated in the documents read{% if (t.findings or {}).get('read') %} ({{ (t.findings or {}).read|map(attribute='name')|join(', ') }}){% endif %}.</div>{% endif %}
+      {% for e in (t.findings or {}).get('errors') or [] %}<p class="small muted" style="margin:0;padding:6px 18px">{{ e }}</p>{% endfor %}
+    {% else %}<div class="panel-body"><p class="muted" style="margin:0 0 10px">Studio reads each open tender's notice and tender document for the site visit, pre-bid meeting and tender security. {{ 'It is queued.' if reading else 'This one has not been read yet.' }}</p>
+      {% if not reading and r.docs %}<form method="post" action="/market/{{ t.id }}/read"><button class="btn secondary sm">{{ ic('spark','sm') }} Read the documents now</button></form>{% endif %}</div>{% endif %}
+  </div>
+
+  <div class="panel"><div class="panel-head"><h2>Past awards like this one</h2><span class="sub">Published awards with similar titles{% if t.sector != 'other' %} in {{ r.sector_label }}{% endif %}</span></div>
+    {% if price %}<div class="panel-body" style="padding-bottom:4px"><div class="kvs"><div><span>Similar awards</span><b>{{ price.n }}</b></div><div><span>Median value</span><b>{{ money(price.median) }}</b></div><div><span>Range</span><b>{{ money(price.low) }} – {{ money(price.high) }}</b></div></div>
+      <p class="small muted" style="margin:8px 0 0">Values of other contracts, as published — a reference for scale, not an estimate of this tender.</p></div>{% endif %}
+    {% for a in similar %}<div class="docrow"><div class="grow"><div class="t" style="font-weight:500">{{ a.title[:150] }}</div><div class="s"><a href="/market/supplier?name={{ a.supplier|urlencode }}">{{ a.supplier }}</a> · {{ a.entity }} · {{ a.awarded_on or '' }}</div></div><span class="mono small">{{ money(a.value) }}</span></div>
+    {% else %}<div class="empty" style="padding:16px">No published award with a similar title.</div>{% endfor %}
+  </div>
+</div>
+
+<div>
+  <div class="panel"><div class="panel-head"><h2>Tender details</h2><span class="sub">As published</span></div><div class="panel-body">
+    {% for k, v in [('Reference', t.reference), ('Procuring entity', t.entity), ('Category', t.category), ('Method', t.method), ('Financial year', t.financial_year),
+                   ('Published', t.published_on), ('Closing (as published)', t.closes_raw), ('Tender validity', (t.validity_days|string + ' days') if t.validity_days else None),
+                   ('Venue', t.venue), ('Reservation', t.reservation), ('Submission', t.submission_method), ('Portal ID', t.feed_id)] %}
+    <div class="info-row"><span>{{ k }}</span><div class="{{ 'mono' if k in ('Reference','Portal ID') }}">{{ v or '—' }}</div></div>{% endfor %}
+  </div></div>
+  {% if ent %}<div class="panel"><div class="panel-head"><h2>{{ t.entity }}</h2><a class="small" href="/market/entity?name={{ t.entity|urlencode }}">Profile →</a></div><div class="panel-body">
+    <div class="kvs"><div><span>Published awards</span><b>{{ '{:,}'.format(ent.n) }}</b></div><div><span>Awarded value</span><b>{{ money(ent.v) }}</b></div><div><span>Other open tenders</span><b>{{ ent.open }}</b></div></div>
+    {% if ent.top %}<h3 style="font-size:13px;margin:16px 0 6px">Who usually wins here</h3>
+      {% for sname, n, v in ent.top %}<div class="info-row"><span><a href="/market/supplier?name={{ sname|urlencode }}">{{ sname }}</a></span><div class="mono small" style="text-align:right">{{ n }} award{{ '' if n == 1 else 's' }} · {{ money(v) }}</div></div>{% endfor %}{% endif %}
+    {% if ent.recent %}<h3 style="font-size:13px;margin:16px 0 6px">Recent awards</h3>
+      {% for a in ent.recent %}<div class="info-row" style="grid-template-columns:minmax(0,1fr) auto"><div class="small">{{ (a.title or '')[:80] }}<div class="muted">{{ a.supplier }} · {{ a.awarded_on }}</div></div><div class="mono small">{{ money(a.value) }}</div></div>{% endfor %}{% endif %}
+  </div></div>{% endif %}
+  {% if not r.mine and request.state.role != 'viewer' %}<div class="panel"><div class="panel-body"><b>Bidding for this?</b><p class="small muted" style="margin:6px 0 12px">Add it to your tenders: Studio fetches every tender document from the portal and reads it, then you choose which of your companies bids and assess each one.</p>
+    <form method="post" action="/market/{{ t.id }}/adopt"><button class="btn" style="width:100%">{{ ic('plus') }} Add to my tenders</button></form></div></div>{% endif %}
+</div>
+</div>
+{% endblock %}

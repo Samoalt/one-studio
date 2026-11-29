@@ -56,6 +56,9 @@
         <span class="chip {{ 'chip-review' if d.days <= 7 else 'chip-neutral' }}">{% if d.days <= 7 %}<i></i>{% endif %}{{ d.closing_text }} · {{ d.days }}d</span></a>
       {% else %}<div class="empty">No upcoming closing dates. Historical tenders are not shown here.</div>{% endfor %}
     </div>
+    {% if visits %}<div class="panel"><div class="panel-head"><h2>Site visits &amp; meetings</h2><a href="/opportunities?tab=visits&watched=1" class="small">All →</a></div>
+      {% for e in visits %}<a class="list-item" href="/market/{{ e.t.id }}"><div class="grow"><div class="t">{{ e.t.title|title if e.t.title.isupper() else e.t.title }}</div><div class="s">{{ e.label }}{{ ' · mandatory' if e.mandatory }}{{ ' · ' ~ e.time if e.time }} · {{ e.t.entity }}</div></div>
+        <span class="chip chip-autobonds">{{ e.d.strftime('%a %-d %b') }}</span></a>{% endfor %}</div>{% endif %}
     {% if per_company %}
     <div class="panel"><div class="panel-head"><h2>Your companies</h2><a href="/companies" class="small">My companies →</a></div>
       {% for r in per_company %}<form method="post" action="/office/company" class="list-item" style="margin:0"><input type="hidden" name="company" value="{{ r.c.id }}"><input type="hidden" name="back" value="/office">

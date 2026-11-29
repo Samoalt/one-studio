@@ -907,3 +907,98 @@ class Declaration(Base):
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     answered_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
     answered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+# ------------------------------------------------------------------ 1.8.2: the public procurement market (shared by
+# every office on the installation; read from the AutoBonds tender and award feeds — never edited by a customer)
+
+class MarketTender(Base):
+    """A tender published on the national portal, as the AutoBonds feed reports it. `findings` holds what Studio read
+    from the tender's own documents (site visits, pre-bid meetings, tender security), each with its page."""
+    __tablename__ = "market_tenders"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    feed_id: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    reference: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    title: Mapped[str] = mapped_column(String(1000))
+    entity: Mapped[str | None] = mapped_column(String(400), nullable=True, index=True)
+    category: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    method: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    financial_year: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    published_on: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    closes_on: Mapped[str | None] = mapped_column(String(10), nullable=True, index=True)
+    closes_raw: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    fee: Mapped[float | None] = mapped_column(Float, nullable=True)
+    validity_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    venue: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    reservation: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    submission_method: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    documents: Mapped[list] = mapped_column(JSON, default=list)
+    sector: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    read_status: Mapped[str | None] = mapped_column(String(30), nullable=True)  # read | no_document | unreadable | failed
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    findings: Mapped[dict] = mapped_column(JSON, default=dict)
+    raw: Mapped[dict] = mapped_column(JSON, default=dict)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class MarketAward(Base):
+    """A published contract award (winning supplier, entity, value, date) from the AutoBonds award feed."""
+    __tablename__ = "market_awards"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    reference: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    clean_reference: Mapped[str | None] = mapped_column(String(300), nullable=True, index=True)
+    title: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    entity: Mapped[str | None] = mapped_column(String(400), nullable=True, index=True)
+    supplier: Mapped[str | None] = mapped_column(String(400), nullable=True, index=True)
+    supplier_email: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    supplier_phone: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    awarded_on: Mapped[str | None] = mapped_column(String(10), nullable=True, index=True)
+    financial_year: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    contract_number: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    sector: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+
+
+class MarketWatch(Base):
+    """A tender an office is watching (shared by the office's members)."""
+    __tablename__ = "market_watch"
+    __table_args__ = (UniqueConstraint("org_id", "market_tender_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    market_tender_id: Mapped[int] = mapped_column(Integer, index=True)
+    added_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class MarketFile(Base):
+    """A tender document fetched from the portal once and kept, so it opens inside Studio (and is not fetched twice)."""
+    __tablename__ = "market_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    market_tender_id: Mapped[int] = mapped_column(Integer, index=True)
+    doc_key: Mapped[str] = mapped_column(String(80))
+    url: Mapped[str] = mapped_column(String(1200))
+    filename: Mapped[str] = mapped_column(String(400))
+    path: Mapped[str | None] = mapped_column(String(800), nullable=True)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class MarketSync(Base):
+    """One run of a feed: what was fetched, how paging worked, and any error — shown on the page as source coverage."""
+    __tablename__ = "market_syncs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20))  # tenders | awards
+    status: Mapped[str] = mapped_column(String(20), default="running")  # running | complete | partial | failed
+    fetched: Mapped[int] = mapped_column(Integer, default=0)
+    total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    added: Mapped[int] = mapped_column(Integer, default=0)
+    paging: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

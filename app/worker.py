@@ -35,7 +35,26 @@ def _handlers():
         "qs_price": lambda t, p: qs.price_task(t, p),
         "technical_propose": lambda t, p: _technical(t, p),
         "submission_compile": lambda t, p: _submission(t, p),
+        "market_sync": lambda t, p: _market_sync(t, p),
+        "market_read": lambda t, p: _market_read(t, p),
+        "market_adopt": lambda t, p: _market_adopt(t, p),
     }
+
+
+def _market_sync(t, p):
+    from . import market
+    for kind in (t.payload or {}).get("kinds") or ["tenders"]:
+        market.sync(kind, p)
+
+
+def _market_read(t, p):
+    from . import market
+    market.read_tender(int(t.payload["market_id"]))
+
+
+def _market_adopt(t, p):
+    from . import market_routes
+    market_routes.adopt_documents(int(t.payload["tender_id"]), int(t.payload["market_id"]), p)
 
 
 def _submission(t, p):
@@ -146,12 +165,22 @@ def main():
             log.info("waiting for database: %s", e)
             time.sleep(2)
     log.info("worker %s started", WORKER_ID)
+    last_market = 0.0
     while True:
         t = claim_next()
         if t:
             log.info("running task %s %s", t.id, t.kind)
             run_task(t)
         else:
+            if time.time() - last_market > 60:  # 1.8.2: keep the tender market current while idle
+                last_market = time.time()
+                try:
+                    from . import market
+                    r = market.tick()
+                    if r and r != "disabled" and not r.startswith("read 0"):
+                        log.info("market: %s", r)
+                except Exception as e:
+                    log.warning("market tick failed: %s", e)
             time.sleep(settings.worker_poll_seconds)
 
 

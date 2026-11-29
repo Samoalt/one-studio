@@ -175,6 +175,21 @@ cd services/qs-boq && pytest -q                                         # QS eng
 
 ---
 
+## 4h. What build 7.2 contains (1.8.2): Opportunities from the national tender market
+
+Opportunities now reads the two AutoBonds feeds: `https://api.autobonds.co.ke/tenders/active` (open tenders from the
+national portal, with their document links) and `https://api.autobonds.co.ke/awardees/all` (published contract awards).
+The worker refreshes tenders every 6 hours and awards daily while idle (`MARKET_SYNC_HOURS`, `MARKET_AWARD_SYNC_HOURS`);
+owners and admins can press **Refresh now**. Open tenders (search, sector, category, entity, closing window, site visit,
+security), a shared **watchlist**, **site visits & meetings** read from each tender's own notice and tender document
+(with the page; calendar export), **market analytics** (who is buying, closing calendar, awarded value by month, year,
+sector, biggest buyers and suppliers), **contract awards** with supplier and entity profiles. A tender opens with its
+documents (viewed inside Studio, or downloaded), what Studio read in them, the entity's award history and similar past
+awards; **Add to my tenders** fetches every document from the portal into the office's tender and starts reading it.
+Settings: `MARKET_FEED=0` switches it off; `MARKET_FEED_URL`; `MARKET_FEED_PAGE_PARAM` if the feed's paging parameter
+is not discovered automatically; `MARKET_DOC_HOSTS` (documents are fetched only from these hosts, over HTTPS);
+`MARKET_MAX_DOC_MB` (80). Your own recorded notices are under Opportunities → Your notices.
+
 ## 4g. What build 7 contains (1.8.0): Your Office and the Universal Document Viewer
 
 Your Office is reorganised around the work: Overview, Opportunities, My tenders, My companies, Action centre;

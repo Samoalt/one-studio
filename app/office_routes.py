@@ -39,6 +39,18 @@ def sector_of(text: str) -> tuple[str, str]:
     return "other", "Other"
 
 
+def _market_security(s, o: dict) -> str:
+    """For a tender taken from the market: the security amount Studio read from the published notice (with its page)."""
+    if not o.get("market_id"):
+        return ""
+    from .models import MarketTender
+    m = s.get(MarketTender, int(o["market_id"]))
+    sec = ((m.findings or {}).get("security") or [None])[0] if m else None
+    if sec:
+        return f"KES {sec['amount']:,.0f} — read from {sec['doc']}, page {sec['page']}"
+    return "Tender-securing declaration (read from the published documents)" if m and (m.findings or {}).get("declaration") else ""
+
+
 def opportunity(s, t: Tender) -> dict:
     facts = office.tender_facts(s, t.id)
     closing = office.closing_of(s, t, facts)
@@ -49,7 +61,7 @@ def opportunity(s, t: Tender) -> dict:
                 open=bool(closing is None or closing >= date.today()), sector=sk, sector_label=sl,
                 entity=(facts.get("procuring_entity").value if facts.get("procuring_entity") else o.get("procuring_entity")) or "",
                 reference=t.reference or (facts.get("tender_reference").value if facts.get("tender_reference") else ""),
-                security=facts.get("tender_security_amount").value if facts.get("tender_security_amount") else "",
+                security=facts.get("tender_security_amount").value if facts.get("tender_security_amount") else _market_security(s, o),
                 period=(facts.get("max_completion_period") or facts.get("contract_period")).value if (facts.get("max_completion_period") or facts.get("contract_period")) else "",
                 documents=s.query(Document).filter_by(owner_type="tender", owner_id=t.id).order_by(Document.id).all(),
                 jobs=jobs, shortlisted=bool(o.get("shortlisted")), source_url=o.get("source_url"), notice=o.get("notice"))
@@ -95,7 +107,16 @@ def overview(request: Request):
                      drafts=drafts, shortlisted=len(short))
         prio = {"mandatory": 0, "approval": 1, "decision": 2, "document": 3, "question": 4, "problem": 9}
         attention = sorted([a for a in acts if a["kind"] != "problem"], key=lambda a: prio.get(a["kind"], 5))[:6]
-        return render(request, "office/overview.html", bids=sorted(b, key=lambda x: (x["historical"] or x["group"] != "preparing"))[:5], stats=stats, deadlines=deadlines, attention=attention, running=running,
+        from . import market
+        from .models import MarketTender
+        wids = market.watched_ids(s, org) | set(market.mine_map(s, org))
+        visits = []
+        for mt in s.query(MarketTender).filter(MarketTender.id.in_(wids or {0})).all():
+            for e in market.row(mt)["upcoming"]:
+                if e["date"] <= (date.today() + __import__("datetime").timedelta(days=21)).isoformat():
+                    visits.append(dict(e, t=mt, d=office.parse_date(e["date"])))
+        visits.sort(key=lambda e: e["date"])
+        return render(request, "office/overview.html", visits=visits[:6], bids=sorted(b, key=lambda x: (x["historical"] or x["group"] != "preparing"))[:5], stats=stats, deadlines=deadlines, attention=attention, running=running,
                       co=co, named_after=oc["named_after"], per_company=per_company, metrics=rep["metrics"], org=oc["org"])
 
 
@@ -164,7 +185,7 @@ def bid_office(request: Request, jid: int, assignee: str = Form(None), outcome: 
 
 # ------------------------------------------------------------------ opportunities
 
-@router.get("/opportunities")
+@router.get("/opportunities/notices")
 def opportunities(request: Request, tab: str = "open", sector: str = "", entity: str = "", closing: str = "", q: str = ""):
     org = request.state.org_id
     with session_scope() as s:

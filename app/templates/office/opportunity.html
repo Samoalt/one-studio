@@ -5,6 +5,8 @@
 {% block crumbs %}<a href="/opportunities">Opportunities</a> / <b>{{ o.tender.title }}</b>{% endblock %}
 {% block body %}
 {% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}
+{% set mo = o.tender.office or {} %}{% if mo.market_id %}<div class="notice info">{{ ic('radar') }}<div>From the national portal ({{ mo.source or 'AutoBonds tender feed' }}) · <a href="/market/{{ mo.market_id }}">published tender, site visit and award history</a>.
+  {% if mo.fetching %}<b>Fetching the tender documents from the portal…</b> refresh in a minute.{% elif mo.fetched %}{{ mo.fetched.n }} document{{ '' if mo.fetched.n == 1 else 's' }} fetched{{ ' and being read' if o.tender.status == 'analysing' }}.{% endif %}</div></div>{% endif %}
 <div class="page-head"><div><div class="eyebrow">Opportunity · {{ o.sector_label }}</div><h1>{{ o.tender.title }}</h1><p>{{ o.entity or 'Procuring entity not recorded' }}{% if o.reference %} · <span class="mono">{{ o.reference }}</span>{% endif %}</p></div>
   <div class="acts"><form method="post" action="/opportunities/{{ o.tender.id }}/shortlist"><input type="hidden" name="on" value="{{ '0' if o.shortlisted else '1' }}"><button class="btn secondary">{{ ic('check') }} {{ 'Shortlisted' if o.shortlisted else 'Shortlist opportunity' }}</button></form>
   {% if o.source_url %}<a class="btn ghost" href="{{ o.source_url }}" target="_blank" rel="noopener">{{ ic('ext') }} Original notice (external site)</a>{% endif %}</div></div>

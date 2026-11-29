@@ -1,18 +1,18 @@
 {% extends "base.html" %}
 {% from "_ui.html" import ic, chip %}
 {% block title %}Opportunities{% endblock %}
-{% block crumbs %}Your office / <b>Opportunities</b>{% endblock %}
+{% block crumbs %}<a href="/opportunities">Opportunities</a> / <b>Your notices</b>{% endblock %}
 {% block body %}
-<div class="page-head"><div><div class="eyebrow">Procurement intelligence</div><h1>Opportunities</h1><p>Find your next tender and understand the procurement market.</p></div>
+<div class="page-head"><div><div class="eyebrow">Procurement intelligence</div><h1>Your notices</h1><p>Opportunities your office recorded itself.</p></div>
   <div class="acts"><button class="btn" onclick="document.getElementById('add').showModal()">{{ ic('plus') }} Add an opportunity</button></div></div>
-<div class="notice info">{{ ic('alert') }}<div><b>Source coverage.</b> No national tender or award feed is connected to this installation, so this list shows the opportunities your office has added — by uploading the tender documents or recording a notice with its link. We checked the earlier Studio for a tender feed to recover: it never had one (it showed demonstration and historical records only), so there is nothing to bring across. Studio does not list tenders it has not read from a real source.</div></div>
+<div class="notice info">{{ ic('alert') }}<div><b>Your notices.</b> Tenders your office recorded itself — from a notice or by uploading the documents. Published tenders from the national portal are in <a href="/opportunities">Opportunities</a>.</div></div>
 <div class="tabbar">
-  {% for k, label in [('open','Open tenders'),('all','All recorded'),('awards','Awards'),('entities','Procuring entities'),('market','Market intelligence')] %}<a href="/opportunities?tab={{ k }}" class="{{ 'on' if tab == k }}">{{ label }}</a>{% endfor %}
+  {% for k, label in [('open','Open'),('all','All recorded'),('entities','Procuring entities')] %}<a href="/opportunities/notices?tab={{ k }}" class="{{ 'on' if tab == k }}">{{ label }}</a>{% endfor %}
 </div>
 
 {% if tab in ('open','all') %}
 <div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr));margin-bottom:16px">
-  {% for k, label, _ in sectors %}<a class="tile" style="min-height:0" href="/opportunities?tab={{ tab }}&sector={{ '' if sector == k else k }}"><span class="ti">{{ ic({'building':'building','roads':'flow','ict':'grid','goods':'truck','services':'briefcase','energy':'bolt'}[k]) }}</span><b>{{ label }}</b><small>{{ open_by_sector.get(label, 0) }} open · {{ sector_counts.get(label, 0) }} recorded</small>{% if sector == k %}{{ chip('blue','Filtered') }}{% endif %}</a>{% endfor %}
+  {% for k, label, _ in sectors %}<a class="tile" style="min-height:0" href="/opportunities/notices?tab={{ tab }}&sector={{ '' if sector == k else k }}"><span class="ti">{{ ic({'building':'building','roads':'flow','ict':'grid','goods':'truck','services':'briefcase','energy':'bolt'}[k]) }}</span><b>{{ label }}</b><small>{{ open_by_sector.get(label, 0) }} open · {{ sector_counts.get(label, 0) }} recorded</small>{% if sector == k %}{{ chip('blue','Filtered') }}{% endif %}</a>{% endfor %}
 </div>
 <form class="toolbar" method="get"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="sector" value="{{ sector }}">
   <div class="search">{{ ic('search','sm') }}<input type="text" name="q" value="{{ q }}" placeholder="Search title, reference or procuring entity"></div>

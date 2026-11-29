@@ -1118,6 +1118,8 @@ app.include_router(studio_router)
 from .viewer import router as viewer_router  # noqa: E402
 app.include_router(viewer_router)
 from .office_routes import router as office_router  # noqa: E402
+from .market_routes import router as market_router  # noqa: E402
+app.include_router(market_router)
 app.include_router(office_router)
 from .company_routes import router as company_router  # noqa: E402
 app.include_router(company_router)
