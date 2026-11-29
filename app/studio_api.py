@@ -200,9 +200,12 @@ def projects(request: Request):
         adopt_workspaces(s, org)
     with session_scope() as s:
         out = []
-        for p in s.query(Project).filter_by(org_id=org).order_by(Project.updated_at.desc()).all():
+        rows = s.query(Project).filter_by(org_id=org).order_by(Project.updated_at.desc()).all()
+        from collections import Counter
+        twins = Counter((p.title, p.company_id) for p in rows)
+        for p in rows:
             c = s.get(Company, p.company_id)
-            out.append(dict(id=p.id, title=p.title, company=c.name if c else "", company_id=p.company_id, status=p.status, job_id=p.job_id,
+            out.append(dict(id=p.id, title=p.title + (f" · workspace #{p.job_id}" if twins[(p.title, p.company_id)] > 1 and p.job_id else ""), company=c.name if c else "", company_id=p.company_id, status=p.status, job_id=p.job_id,
                             needs=sum(len(v.get("needs") or []) for v in (p.steps or {}).values()),
                             updated_at=p.updated_at.isoformat() if p.updated_at else None))
         return out

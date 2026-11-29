@@ -173,6 +173,7 @@ def main():
     ap.add_argument("--password", required=True)
     ap.add_argument("--scenarios", default="A,B,C,D")
     ap.add_argument("--minutes", type=int, default=60, help="time limit per project")
+    ap.add_argument("--project", type=int, default=0, help="scenario A: use this project number")
     a = ap.parse_args()
     out = ROOT / "results" / datetime.now().strftime("%Y%m%d-%H%M")
     out.mkdir(parents=True, exist_ok=True)
@@ -192,7 +193,16 @@ def main():
         if not kaj:
             results["A"] = dict(defects=["No Kajiado workspace found in this office"], outputs=[])
         else:
-            pid = max(kaj, key=lambda p: p["job_id"] or 0)["id"]
+            def prepared(p):  # the workspace furthest along: an approved BoQ, a technical proposal, the largest working tender
+                com = owner.get(f"/api/v2/projects/{p['id']}/commercial").get("run") or {}
+                tech = owner.get(f"/api/v2/projects/{p['id']}/technical")
+                sub = owner.get(f"/api/v2/projects/{p['id']}/submission")
+                pages = sum(v["pages"] for v in sub.get("volumes") or [])
+                return (bool(com.get("approved")), bool(com), bool(tech.get("revision")), pages)
+            pick = [p for p in kaj if a.project and p["id"] == a.project] or kaj
+            best = max(pick, key=prepared)
+            pid = best["id"]
+            log(f"  {len(kaj)} Kajiado workspace(s); using project {pid} (workspace #{best['job_id']}), the one furthest along")
             v = wait(owner, pid, out / "A", 10, answer=False, log=log)
             results["A"] = collect(owner, pid, out / "A", log)
     if "B" in want:

@@ -231,11 +231,27 @@ def test_standard_cv_reads_the_company_master():
                         ("Peter Kamau Njoroge", "role", "Director")]:
             s.add(CompanyFact(company_id=cid, version=1, entity_type="person", entity_name=e, attribute=a, value=v, document_id=None, page=None,
                               excerpt="", verified_quote=False))
+        # a CV in a company profile: the person on page 4, an employer-and-role block on page 5 (read as a "person")
+        d = Document(owner_type="company", owner_id=cid, filename="profile.pdf", path="/nonexistent", sha256="0" * 64, page_count=6)
+        s.add(d)
+        s.flush()
+        for e, a, v, pg in [("Alexander Kimani Kanyi", "qualification", "BSc Civil Engineering", 4),
+                            ("Alexander Kimani Kagyi", "registration", "Registered Engineer", 2),
+                            ("Adrian Kenya Ltd BTS Rollout Project Manager", "role", "BTS Rollout Project Manager", 5),
+                            ("Adrian Kenya Ltd BTS Rollout Project Manager", "project", "KPLC Powerline Safaricom BTS Rollout (2016-2019)", 5)]:
+            s.add(CompanyFact(company_id=cid, version=1, entity_type="person", entity_name=e, attribute=a, value=v, document_id=d.id,
+                              page=pg, excerpt="", verified_quote=False))
     from app import kgraph
     kgraph.sync_entities(cid)
     with session_scope() as s:
         ppl = {p["name"]: p for p in cvmod.people(s, cid)}
     mary, peter = ppl["Mary Achieng Otieno"], ppl["Peter Kamau Njoroge"]
+    assert not any("Ltd" in n for n in ppl)  # an employer-and-role block is not a person
+    alex = ppl["Alexander Kimani Kanyi"]
+    assert "Alexander Kimani Kagyi" in alex["possibly_same"]
+    with fitz.open(stream=client.get(f"/companies/{cid}/people/{alex['id']}/cv.pdf").content, filetype="pdf") as d:
+        t = " ".join(p.get_text() for p in d)
+    assert "EMPLOYMENT HISTORY" in t and "Adrian Kenya Ltd" in t and "KPLC Powerline Safaricom" in t
     assert mary["position"] == "Site Engineer" and not mary["corporate_only"]
     assert peter["corporate_only"] and "Academic and professional qualifications (attach certificates)" in peter["missing"]
     raw = client.get(f"/companies/{cid}/people/{mary['id']}/cv.pdf")

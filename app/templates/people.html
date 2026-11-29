@@ -7,7 +7,8 @@
 {% if msg %}<div class="warn ok-msg">{{msg}}</div>{% endif %}
 <div class="tabs"><a href="/companies/{{c.id}}">Company Master</a><a href="/companies/{{c.id}}/vault">Evidence library</a><a href="/companies/{{c.id}}/people" class="on">Personnel &amp; CVs</a><a href="/companies/{{c.id}}/execution">Stamps &amp; signatures</a></div>
 <div class="card"><table><tr><th>Person</th><th>Position</th><th>Record</th><th>Evidence to add</th><th>Standard CV</th></tr>
-{% for p in people %}<tr class="small"><td><b>{{p.name}}</b>{% if p.corporate_only %}<div class="chip-line review">Corporate officer — not a technical nominee without evidence</div>{% endif %}</td>
+{% for p in people %}<tr class="small"><td><b>{{p.name}}</b>{% if p.corporate_only %}<div class="chip-line review">Corporate officer — not a technical nominee without evidence</div>{% endif %}
+{% if p.possibly_same %}<div class="chip-line review">Possibly the same person as {{ p.possibly_same|join(', ') }} — confirm in the Company Master</div>{% endif %}</td>
 <td>{{ p.position or '—' }}</td><td>{{p.facts}} facts · {{p.projects}} project(s)</td>
 <td>{% for m in p.missing %}<div class="muted">• {{m}}</div>{% else %}<span class="muted">Complete</span>{% endfor %}</td>
 <td><a href="/companies/{{c.id}}/people/{{p.id}}/cv.pdf" target="_blank">View</a> · <a href="/companies/{{c.id}}/people/{{p.id}}/cv.pdf?download=1">Download</a></td></tr>

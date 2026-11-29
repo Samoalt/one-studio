@@ -21,7 +21,13 @@ from .db import session_scope
 from .models import Company, CompanyFact, Document, ExecutionAsset
 
 ROLE = ("position", "designation", "role", "title", "proposed_position")
-QUAL = ("qualification", "qualifications", "academic_qualifications", "professional_qualifications", "education", "degree", "certification")
+QUAL = ("qualification", "qualifications", "academic_qualifications", "professional_qualifications", "education", "degree", "certification",
+        "certificate", "certificates", "training", "courses", "course")
+PROJ = ("project", "projects", "project_experience", "key_projects", "assignments")
+# a "person" whose name is an employer and a role ("Adrian Kenya Ltd BTS Rollout Project Manager") is an employment entry
+# read off someone's CV, not a person
+ORG = re.compile(r"\b(ltd|limited|plc|llc|inc|group|centre|center|company|services|enterprises?|corporation|authority|ministry|county|"
+                 r"consultants?|contractors?|holdings|agency|bank|university|college)\b", re.I)
 REG = ("registration", "registration_number", "professional_registration", "registration_body", "registration_authority", "membership",
        "professional_body", "licence", "license")
 YEARS = ("years_experience", "years_of_experience", "experience_years", "years")
@@ -45,7 +51,7 @@ def record(s, company_id: int, entity_id: int) -> dict:
         d = docs.get(f.document_id)
         return f"{d.filename}{f' p.{f.page}' if f.page else ''}" if d else "entered in Studio"
 
-    groups = {k: [] for k in ("role", "qual", "reg", "years", "employ", "nat", "other")}
+    groups = {k: [] for k in ("role", "qual", "reg", "years", "employ", "nat", "proj", "other")}
     seen = set()
     for f in sorted(mine, key=lambda f: (f.attribute, f.id)):
         v = re.sub(r"\s+", " ", str(f.value or "")).strip()
@@ -54,27 +60,65 @@ def record(s, company_id: int, entity_id: int) -> dict:
         seen.add((f.attribute, v.lower()))
         a = f.attribute.lower()
         g = ("role" if a in ROLE else "qual" if a in QUAL else "reg" if a in REG else "years" if a in YEARS else
-             "employ" if a in EMPLOY else "nat" if a in NAT else None)
+             "employ" if a in EMPLOY else "nat" if a in NAT else "proj" if a in PROJ else None)
         if g is None:
             if PRIVATE.search(a):
                 continue
             g = "other"
         groups[g].append(dict(attribute=a.replace("_", " "), value=v, source=src(f), verified=f.review_status == "verified", fact=f.id))
     projects, _ = person_projects(facts, e.name)
+    # employment entries read from this person's CV pages (see employment_entries)
+    jobs = []
+    for org_id in [k for k, v in employment_entries(s, company_id).items() if v == e.id]:
+        oe = s.get(Entity, org_id)
+        fs = kgraph.facts_by_entity(s, company_id, facts).get(org_id) or []
+        role = next((f.value for f in fs if f.attribute.lower() in ROLE), "")
+        when = next((f.value for f in fs if re.search(r"date|period|year|from|duration", f.attribute, re.I)), "")
+        jobs.append(dict(name=oe.name, role=role, when=when, source=src(fs[0]) if fs else "",
+                         projects=[" ".join(str(f.value).split()) for f in fs if f.attribute.lower() in PROJ][:12]))
     roles = " ".join(x["value"] for x in groups["role"])
-    technical = bool(groups["qual"] or groups["reg"] or projects)
+    technical = bool(groups["qual"] or groups["reg"] or projects or jobs or groups["proj"])
     corporate_only = bool(CORPORATE.search(roles)) and not technical
     missing = []
     if not groups["qual"]:
         missing.append("Academic and professional qualifications (attach certificates)")
     if not groups["reg"]:
         missing.append("Professional registration, where the role requires it")
-    if not groups["employ"]:
+    if not groups["employ"] and not jobs:
         missing.append("Employment history")
-    if not projects:
+    if not projects and not groups["proj"] and not any(j["projects"] for j in jobs):
         missing.append("Project experience naming this person")
-    return dict(entity=e, name=e.name, groups=groups, projects=projects, missing=missing, corporate_only=corporate_only,
+    return dict(entity=e, name=e.name, groups=groups, projects=projects, jobs=jobs, missing=missing, corporate_only=corporate_only,
                 facts=len(mine), position=(groups["role"][0]["value"] if groups["role"] else ""))
+
+
+def is_person_name(name: str) -> bool:
+    words = re.findall(r"[A-Za-z][A-Za-z'.-]+", name or "")
+    return len(words) >= 2 and not ORG.search(name or "") and len(words) <= 6
+
+
+def employment_entries(s, company_id: int) -> dict:
+    """{employment-entry entity id: person entity id}. An entry belongs to the person whose own facts sit on the nearest
+    earlier page of the same document (a CV runs over a few pages), within 12 pages; otherwise to nobody."""
+    from .models import Entity
+    ents = kgraph.entities(s, company_id, "person")
+    facts = [f for f in s.query(CompanyFact).filter_by(company_id=company_id, superseded_in=None) if f.review_status != "quarantined"]
+    by = kgraph.facts_by_entity(s, company_id, facts)
+    pages = {e.id: {(f.document_id, f.page) for f in by.get(e.id, []) if f.document_id and f.page} for e in ents}
+    people = [e for e in ents if is_person_name(e.name)]
+    out = {}
+    for e in ents:
+        if is_person_name(e.name) or not pages.get(e.id):
+            continue
+        best = None
+        for d, pg in pages[e.id]:
+            for p in people:
+                for d2, pg2 in pages.get(p.id, ()):
+                    if d2 == d and pg2 <= pg and pg - pg2 <= 12 and (best is None or pg2 > best[0]):
+                        best = (pg2, p.id)
+        if best:
+            out[e.id] = best[1]
+    return out
 
 
 def branding(s, company: Company) -> dict:
@@ -205,12 +249,31 @@ def render(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
         w.page.insert_textbox(box + (8, 6, -8, -4), "Corporate officer on record (director, shareholder or secretary). Not a technical nominee "
                               "unless qualifications and experience are evidenced.", fontsize=8.5, color=(.48, .31, 0))
         w.y += 46
-    for key, label in (("qual", "Qualifications"), ("reg", "Professional registration"), ("employ", "Employment history")):
+    for key, label in (("qual", "Qualifications"), ("reg", "Professional registration")):
         if r["groups"][key]:
             w.heading(label)
             for x in r["groups"][key]:
                 w.item(x["value"] if key != "employ" or x["attribute"] in ("employment", "employment history", "experience", "work experience")
                        else f"{x['attribute'].capitalize()}: {x['value']}", f"Source: {x['source']}" + (" · verified" if x["verified"] else ""))
+    if r["groups"]["employ"] or r["jobs"]:
+        w.heading("Employment history")
+        for x in r["groups"]["employ"]:
+            w.item(x["value"] if x["attribute"] in ("employment", "employment history", "experience", "work experience")
+                   else f"{x['attribute'].capitalize()}: {x['value']}", f"Source: {x['source']}" + (" · verified" if x["verified"] else ""))
+        for j in r["jobs"]:
+            w.need(40)
+            w.text(j["name"], 10.5, bold=True, gap=1)
+            meta = " · ".join(x for x in (j["role"], j["when"]) if x)
+            if meta:
+                w.text(meta, 9, color=_rgb(b["primary"]), gap=1)
+            for pr in j["projects"]:
+                w.item(pr)
+            if j["source"]:
+                w.text(f"Source: {j['source']}", 7.5, color=MUTED, x=62, w=485, gap=6)
+    if r["groups"]["proj"]:
+        w.heading("Projects")
+        for x in r["groups"]["proj"]:
+            w.item(x["value"], f"Source: {x['source']}")
     if r["projects"]:
         w.heading("Project experience")
         for pr in r["projects"]:
@@ -234,12 +297,27 @@ def render(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
 
 
 def people(s, company_id: int) -> list[dict]:
+    """The company's people (employment entries read off CVs are folded into their person), with possible duplicates
+    named so the customer can confirm them once in the Company Master."""
+    from .binding import _name_tokens
+    from .company_master import _edit1
     out = []
-    for e in kgraph.entities(s, company_id, "person"):
+    ents = [e for e in kgraph.entities(s, company_id, "person") if is_person_name(e.name)]
+    maybe = {}
+    for i, a in enumerate(ents):
+        for b in ents[i + 1:]:
+            ta, tb = _name_tokens(a.name), _name_tokens(b.name)
+            shared, rest = ta & tb, (ta | tb) - (ta & tb)
+            if (ta and ta == tb) or (len(shared) >= 2 and (not rest or (len(rest) == 2 and _edit1(*sorted(rest))))) or \
+                    (len(shared) >= 1 and len(rest) == 2 and _edit1(*sorted(rest)) and len(ta) == len(tb)):
+                maybe.setdefault(a.id, []).append(b.name)
+                maybe.setdefault(b.id, []).append(a.name)
+    for e in ents:
         try:
             r = record(s, company_id, e.id)
         except LookupError:
             continue
         out.append(dict(id=e.id, name=e.name, position=r["position"], facts=r["facts"], missing=r["missing"],
-                        corporate_only=r["corporate_only"], projects=len(r["projects"])))
+                        corporate_only=r["corporate_only"], projects=len(r["projects"]) + len(r["groups"]["proj"]) + sum(len(j["projects"]) for j in r["jobs"]),
+                        possibly_same=maybe.get(e.id, [])))
     return out
