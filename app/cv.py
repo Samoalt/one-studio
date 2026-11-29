@@ -66,6 +66,9 @@ def record(s, company_id: int, entity_id: int) -> dict:
                 continue
             g = "other"
         groups[g].append(dict(attribute=a.replace("_", " "), value=v, source=src(f), verified=f.review_status == "verified", fact=f.id))
+    # academic qualifications first, then professional certificates and training
+    rank = lambda x: 0 if re.search(r"\b(bachelor|b\.?\s?sc|master|m\.?\s?sc|phd|doctor|degree|diploma|higher national)\b", x["value"], re.I) else 1  # noqa: E731
+    groups["qual"].sort(key=rank)
     projects, _ = person_projects(facts, e.name)
     # employment entries read from this person's CV pages (see employment_entries)
     jobs = []
@@ -238,7 +241,7 @@ def render(company_id: int, entity_id: int, org: int) -> tuple[bytes, str]:
         keyline.append(f"{r['groups']['years'][0]['value']} years' experience" if re.fullmatch(r"\d+(\.\d+)?", r["groups"]["years"][0]["value"]) else r["groups"]["years"][0]["value"])
     if r["groups"]["nat"]:
         keyline.append(r["groups"]["nat"][0]["value"])
-    if r["groups"]["reg"]:
+    if r["groups"]["reg"] and r["groups"]["reg"][0]["value"].lower() != (r["position"] or "").lower():
         keyline.append(r["groups"]["reg"][0]["value"])
     if keyline:
         w.text("  ·  ".join(keyline), 9.5, color=MUTED)

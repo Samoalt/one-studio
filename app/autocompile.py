@@ -247,7 +247,7 @@ def _later_steps(s, p, j, t, c, mark, later):
         mark("pricing", "running", "Matching the bill's items to your rate book and market references.")
     elif run and run.status == "completed":
         appr = qsmod.approved_run(s, j.id)
-        txt = f"Priced: KES {qsmod.format_kes(run.total)}" if run.total is not None else "Priced"
+        txt = f"Priced: {qsmod.format_kes(run.total)}" if str(qsmod.format_kes(run.total)).startswith("KES") else f"Priced: KES {qsmod.format_kes(run.total)}" if run.total is not None else "Priced"
         if appr and appr.id == run.id:
             mark("pricing", "done", txt + " · approved.")
         else:
