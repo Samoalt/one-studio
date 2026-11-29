@@ -1112,7 +1112,7 @@ def first_role_slug(s, job, tf, responses) -> str:
     when confirmed), otherwise the first required role. Further roles get their own PER-2 instances (2.5)."""
     from .criteria import criteria_for
 
-    req = required_roles(tf, criteria_for(s, job.tender_id))
+    req = required_roles(tf, criteria_for(s, job.tender_id), job.tender_id)
     roles = _role_items(tf)
     first = req[0][0] if req else (roles[0].split(":")[0] if roles else None)
     slug = _role_slug(first) if first else "contractors_representative"
@@ -1122,13 +1122,24 @@ def first_role_slug(s, job, tf, responses) -> str:
     return slug
 
 
-def required_roles(tf, crits) -> list[tuple[str, str, dict]]:
-    """[(role, requirement, rule)] from the tender's personnel criteria (Tender Master fallback)."""
+def required_roles(tf, crits, tender_id: int | None = None) -> list[tuple[str, str, dict]]:
+    """[(role, requirement, rule)] from the tender's personnel criteria; then the Tender Master facts; then (1.9) the
+    key personnel the tender's own technical scoring lists, read deterministically (requirements.personnel)."""
     out = [(c.subject, c.requirement, c.rule or {}) for c in crits if c.category == "personnel"]
     if not out:
         for item in _role_items(tf):
             role, _, req = item.partition(":")
             out.append((role.strip(), req.strip(), {}))
+    if not out:
+        tid = tender_id or next((c.tender_id for c in crits), None) or next((getattr(f, "tender_id", None) for f in (tf or {}).values()), None)
+        if tid:
+            from . import requirements as treq
+            with session_scope() as s2:
+                reg = treq.read_tender(s2, tid)
+            lv = {"degree": "degree holder", "diploma": "diploma holder", "certificate": "certificate holder (NCA-accredited tradesman)"}
+            for p in reg["personnel"]:
+                out.append((p["role"], f"{lv.get(p['level'], p['level'])}, as listed in the tender's technical scoring (page {p['page']})",
+                            {"level": p["level"], "source": "tender_scoring", "page": p["page"]}))
     return out
 
 
@@ -2034,6 +2045,8 @@ def _refine(job_id: int, task_id: int | None = None) -> dict:
     tpl = apply_templates(tid)
     changes = refine_tender(tid)
     changes["templates"] = tpl
+    from .form_register import apply as register_forms
+    changes["form_register"] = {k: len(v) for k, v in register_forms(tid).items()}
     changes["criteria"] = ensure_criteria(tid, task_id)
     with session_scope() as s:
         bad = []

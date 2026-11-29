@@ -64,7 +64,7 @@ def required_instances(s, job: Job, tf: dict) -> dict[str, list[tuple[str, str]]
     crits = s.query(Criterion).filter_by(tender_id=job.tender_id).order_by(Criterion.id).all()
     responses = latest_responses(s, job.id)
     roles: list = []
-    for role, _req, _rule in required_roles(tf, crits):
+    for role, _req, _rule in required_roles(tf, crits, job.tender_id):
         roles.append((f"key_personnel:{_role_slug(role)}", role.strip()))
     for k, r in responses.items():
         if k.startswith("key_personnel:") and k not in [x[0] for x in roles]:
@@ -74,6 +74,10 @@ def required_instances(s, job: Job, tf: dict) -> dict[str, list[tuple[str, str]]
         if c.category == "equipment":
             q = (c.rule or {}).get("quantity")
             items.append((f"equipment:{_slug(c.subject)}", c.subject.strip() + (f" (required: {q})" if q else "")))
+    if not items:  # 1.9: the equipment the tender's own technical scoring lists (one EQU per item)
+        from . import requirements as treq
+        for e in treq.read_tender(s, job.tender_id)["equipment"]:
+            items.append((f"equipment:{_slug(e['item'])}", e["item"]))
     dedupe = lambda xs: list({k: (k, lab) for k, lab in reversed(xs)}.values())[::-1]  # noqa: E731
     return {"PER-2": dedupe(roles), "EQU": dedupe(items)}
 

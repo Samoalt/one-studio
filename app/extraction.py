@@ -663,6 +663,8 @@ def ingest_tender(tender_id: int, task_id: int | None = None, progress=None) -> 
     from .template_engine import apply_templates
 
     tpl = apply_templates(tender_id)  # Path A: validated templates replace discovery output for known forms
+    from .form_register import apply as register_forms
+    register_forms(tender_id)  # Draft Mission 04: only real bidder forms, once each (no evaluation tables, no forms not in the tender)
     with session_scope() as s:
         s.get(Tender, tender_id).status = "analysed"
     counts: dict = {}

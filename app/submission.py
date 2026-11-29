@@ -195,6 +195,11 @@ def instructions(s,t):
 
 def examine(jid,org,*,include_bytes=False):
     findings=[]; seen=set(); cache={}; forms=[]; blobs={}; technical=None; pricing=None
+    # the form register runs in its own transaction before the examination reads anything (tenders read before 1.9 too)
+    from .form_register import apply as register_forms
+    with session_scope() as s0:
+        _j=s0.get(Job,jid); _tid=_j.tender_id if _j else None
+    if _tid: register_forms(_tid)
     def issue(domain,severity,key,message):
         k=(domain,severity,str(key),str(message))
         if k not in seen:

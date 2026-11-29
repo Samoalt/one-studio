@@ -123,12 +123,39 @@ def tender_brief(s, t: Tender) -> dict:
 
 @router.get("/tenders/{tid}")
 def tender_master(request: Request, tid: int):
+    from .form_register import apply as register_forms
+    with session_scope() as s:
+        if not s.get(Tender, tid):
+            raise HTTPException(404)
+    register_forms(tid)
     with session_scope() as s:
         t = s.get(Tender, tid)
         if not t:
             raise HTTPException(404)
         jobs = [office.bid(s, j) for j in s.query(Job).filter_by(tender_id=tid).all()]
         return render(request, "office/tender_master.html", tb=tender_brief(s, t), jobs=jobs, ch=changes(s, t), refresh=t.status == "analysing")
+
+
+@router.get("/jobs/{jid}/plan")
+def ws_plan(request: Request, jid: int, show: str = ""):
+    """Draft Mission 03: what the draft will contain for every requirement, and why — before anything is composed."""
+    from . import draft_plan
+    with session_scope() as s:
+        job_or_404(s, jid)
+    p = draft_plan.plan(jid, request.state.org_id)
+    if show:
+        p["items"] = [i for i in p["items"] if any(o["state"] == show for o in i["outputs"])]
+    return render(request, "office/ws_plan.html", p=p, jid=jid, show=show)
+
+
+@router.get("/jobs/{jid}/plan.json")
+def ws_plan_json(request: Request, jid: int):
+    from . import draft_plan
+    with session_scope() as s:
+        job_or_404(s, jid)
+    p = draft_plan.plan(jid, request.state.org_id)
+    p.pop("clarifications", None)
+    return JSONResponse(p)
 
 
 @router.post("/tenders/{tid}/clarifications")

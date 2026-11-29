@@ -2,6 +2,26 @@
 
 Current verified build and what is outstanding. Update this file with every build.
 
+## Build 1.9.0 — draft engineering packages A and B (part) (30 Nov 2026)
+
+**Verified:** 112 passed, 1 skipped (SQLite). New benchmark tests `tests/test_znyamache_forms.py` (5).
+
+**What 1.9.0 changed**
+- **Form register** (`app/form_register.py`, Mission 04):
+  - every tender-level form is classified against the tender's own pages: bidder form, duplicate, evaluation table, reference, not in the tender, post-award, unselected alternative, or instrument;
+  - it runs after reading a tender, before every preparation pass, when a bid is examined and when the Tender Master opens;
+  - it is reversible and never overrides a person's choice.
+- **Template locator** works on space-stripped tenders and prefers the page whose heading is at the top. Nyamache: 16 of 16 templates on the right pages (PER-1 p42, PER-2 p43, EQU p41, FIN-3.3 p52, Code of Ethics p69).
+- **Instance compiler** (Mission 05) is fed from the requirement register when the AI criteria are empty. Nyamache: PER-1 ×1, PER-2 ×11, EQU ×8.
+- **Draft plan** (`app/draft_plan.py`, Mission 03):
+  - every requirement gets its planned outputs (form, original document, prepared document, commitment, instrument, rule);
+  - each output has a state: ready, to confirm, needs you, third party, Studio gap, or blocked by a clarification;
+  - it computes the coverage and readiness measures;
+  - page: `/jobs/{id}/plan` (and `.json`).
+- **Inventory:** `docs/DRAFT_ENGINEERING_INVENTORY.md`, against `docs/STUDIO_DRAFT_MISSION.md`.
+
+**Known test-order quirk (pre-existing):** `tests/test_templates.py` run *before* `tests/test_pipeline.py` makes one pipeline test fail; the normal suite order passes. To be fixed.
+
 ## Build 1.8.4 — tender requirement and clarification registers (30 Nov 2026)
 
 **Verified**
@@ -32,8 +52,8 @@ Current verified build and what is outstanding. Update this file with every buil
 
 | # | Work | Module |
 |---|---|---|
-| 1 | Form register: ground AI-discovered forms on their source pages; classify evaluation-section tables; canonical deduplication; security route (bank guarantee vs declaration); post-award forms out | new `form_register.py`, `tender_intel`, `submission` |
-| 2 | Feed the Form Instance Compiler from the register (PER-1, PER-2 × roles, EQU × items) | `instances.py`, `preparation.required_roles` |
+| 1 | ~~Form register~~ (done 1.9.0) | `form_register.py` |
+| 2 | ~~Feed the Form Instance Compiler from the register~~ (done 1.9.0) | `instances.py`, `preparation.required_roles` |
 | 3 | Technical proposal no longer gated on a complete priced BoQ (start from the BoQ structure; refresh when pricing completes) | `autocompile.py`, `technical_studio.py` |
 | 4 | Financial schedule integrity checks; turnover from verified construction years | new checks in `quality.py` / `binding.py` |
 | 5 | QS: preliminaries particulars and definitions classified as descriptive, never priced | `services/qs-boq/app/boq/extract.py`, `resolve.py` |

@@ -33,10 +33,10 @@ it is shipped. A build that lowers a metric on any benchmark is a regression, wh
 | Mandatory requirement recall | 100% on benchmarks | Nyamache 16/16 (1.8.4; was 0/16 in 1.8.3) · Kajiado in suite |
 | Technical categories recall and pass mark | 100% | Nyamache 8/8, 100 marks, 70% (1.8.4) |
 | Contradictions surfaced | All seeded/known | Nyamache: 5 of 5 named in the review, plus 3 more |
-| Required form detection | 100% | Nyamache: PER-1 missed (1.8.3 draft) |
-| Duplicate canonical forms | 0 | Nyamache 1.8.3 draft: 4 |
-| Forms not in the tender | 0 | Nyamache 1.8.3 draft: 1 (EPF Common Fund) |
-| Form instance coverage | 100% of required instances | Nyamache 1.8.3 draft: 1 of 11 PER-2, 1 of 8 EQU |
+| Required form detection | 100% | Nyamache: PER-1 missed (1.8.3 draft) → 16 of 16 templates located (1.9.0) |
+| Duplicate canonical forms | 0 | Nyamache 1.8.3 draft: 4 → 0 in the form register (1.9.0) |
+| Forms not in the tender | 0 | Nyamache 1.8.3 draft: 1 (EPF Common Fund) → rejected (1.9.0) |
+| Form instance coverage | 100% of required instances | Nyamache 1.8.3 draft: 1 of 11 PER-2, 1 of 8 EQU → 11 of 11, 8 of 8, PER-1 (1.9.0) |
 | Unsupported factual answers | 0 | Not measured end to end |
 | Cross-entity contamination | 0 | Guarded by `binding.py` / `integrity.py`; not measured on Nyamache |
 | Financial schedule integrity | All anomalies flagged | Nyamache FIN-3.1: 0 of 5 anomalies flagged (1.8.3) |

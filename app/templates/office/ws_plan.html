@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic, chip %}
+{% block title %}Draft plan · {{ p.tender }}{% endblock %}
+{% block crumbs %}<a href="/tenders">My tenders</a> / {{ p.tender }} / <b>Draft plan</b>{% endblock %}
+{% block body %}
+{% set label = {'ready':'Ready','proposed':'To confirm','customer':'Needs you','external':'Third party','system':'Studio gap','blocked':'Blocked'} %}
+{% set kind = {'ready':'pass','proposed':'review','customer':'missing','external':'neutral','system':'fail','blocked':'fail'} %}
+<div class="page-head"><div><div class="eyebrow">Draft plan</div><h1>What the draft will contain, and why</h1>
+  <p>Every requirement of the tender with the outputs that answer it, planned before anything is composed. “Needs you” is information or a decision only you can give; “Studio gap” is Studio's own failure, never your work.</p></div>
+  <div class="acts"><a class="btn ghost" href="/jobs/{{ jid }}/plan.json" download data-noview>{{ ic('download') }} Plan (JSON)</a><a class="btn" href="/jobs/{{ jid }}/submission">{{ ic('arrow') }} Submission</a></div></div>
+{% if p.open_critical %}<div class="notice warn">{{ ic('alert') }}<div><b>{{ p.open_critical }} tender clarification{{ '' if p.open_critical == 1 else 's' }} open.</b> The tender contradicts itself on points that decide responsiveness; resolve them on the <a href="/jobs/{{ jid }}/tender#clarifications">Tender</a> tab.</div></div>{% endif %}
+<div class="stats">
+  <div class="stat-tile"><span class="l">Tender requirements covered</span><span class="v">{{ p.measures.coverage|round(0)|int }}%</span><span class="n">{{ p.measures.requirements }} requirements, each with a planned answer</span></div>
+  <div class="stat-tile"><span class="l">Submission readiness</span><span class="v">{{ p.measures.readiness|round(0)|int }}%</span><span class="n">{{ p.counts.ready }} of {{ p.measures.outputs }} planned outputs ready</span></div>
+  <div class="stat-tile"><span class="l">Needs you</span><span class="v">{{ p.counts.customer + p.counts.blocked }}</span><span class="n">Documents, answers and decisions</span></div>
+  <div class="stat-tile"><span class="l">Studio gaps</span><span class="v" style="{{ 'color:var(--fail-fg)' if p.counts.system }}">{{ p.counts.system }}</span><span class="n">Outputs Studio should have produced</span></div>
+</div>
+<div class="facet">{% for k in ['system','blocked','customer','external','proposed','ready'] %}{% if p.counts[k] %}<a class="{{ 'on' if show == k }}" href="/jobs/{{ jid }}/plan{{ '' if show == k else '?show=' ~ k }}">{{ label[k] }}<small>{{ p.counts[k] }}</small></a>{% endif %}{% endfor %}</div>
+<div class="panel">
+{% for i in p['items'] %}<div style="padding:12px 18px;border-top:1px solid var(--line,#eee)">
+  <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap"><span class="mono small" style="min-width:64px">{{ i.label.split(' · ')[0] }}</span><b style="flex:1;min-width:240px">{{ (i.label.split(' · ')[1] if ' · ' in i.label else i.text)[:160] }}</b>
+    {% if i.page %}<span class="small muted">p{{ i.page }}</span>{% endif %}{{ chip(kind[i.state], label[i.state]) }}</div>
+  <div style="margin:6px 0 0 74px">{% for o in i.outputs %}<div class="small" style="display:flex;gap:8px;align-items:baseline;margin:3px 0">
+    <span class="chip chip-neutral" style="min-width:76px;justify-content:center">{{ {'form':'Form','original':'Document','generated':'Prepared','commitment':'Commitment','instrument':'Instrument','rule':'Rule'}[o.kind] }}</span>
+    {% if o.link %}<a href="{{ o.link }}">{{ o.title[:110] }}</a>{% else %}<span>{{ o.title[:110] }}</span>{% endif %}
+    <span class="muted" style="flex:1">— {{ o.why[:180] }}</span><span class="chip chip-{{ kind[o.state] }}"><i></i>{{ label[o.state] }}</span></div>{% endfor %}</div>
+</div>{% else %}<div class="empty">Nothing in this view.</div>{% endfor %}
+</div>
+{% endblock %}

@@ -15,8 +15,13 @@ from .models import Document, Field, Form, Tender
 
 REFERENCE_SECTIONS = {"front_matter", "instructions", "data_sheet", "qualification"}
 NOT_ANCHORS = {"FORM OF TENDER": [r"securing declaration"], "CBQ": [], "ELI-1.1": [r"ELI\s*[-–]?\s*1\.2"],
-               "FIN-3.3": [r"FIN\s*[-–]?\s*3\.4", r"Current Contract Commitments"],
+               "FIN-3.3": [r"\A\s*[^\n]{0,40}FIN\s*[-–]?\s*3\.4", r"\A\s*[^\n]{0,60}Current Contract Commitments"],  # a page headed by FIN-3.4
                "CODE OF ETHICS": [r"FORM OF TENDER"]}
+
+
+def _spaced(rx: str) -> str:
+    """An anchor tolerant of tenders printed with lost or broken spaces ("KeyPersonnel", "Key\nPersonnel")."""
+    return re.sub(r"(?<!\\) ", r"\\s*", rx).replace(r"\s+", r"\s*")
 
 
 def _norm_code(c: str) -> str:
@@ -36,9 +41,9 @@ def _section_of(runs, d, p):
 
 def locate(t: dict, pages: list[tuple[int, int, str]], runs) -> tuple[int, int] | None:
     """Return (document_id, page) of the form's first page, or None."""
-    head_rx = re.compile(t["anchors"][0], re.I)
-    rest = [re.compile(a, re.I) for a in t["anchors"][1:]]
-    nots = [re.compile(a, re.I) for a in NOT_ANCHORS.get(t["family"], [])]
+    head_rx = re.compile(_spaced(t["anchors"][0]), re.I)
+    rest = [re.compile(_spaced(a), re.I) for a in t["anchors"][1:]]
+    nots = [re.compile(_spaced(a), re.I) for a in NOT_ANCHORS.get(t["family"], [])]
     by_doc: dict = {}
     for d, p, txt in pages:
         by_doc.setdefault(d, {})[p] = txt or ""
@@ -46,17 +51,18 @@ def locate(t: dict, pages: list[tuple[int, int, str]], runs) -> tuple[int, int] 
     for d, pm in by_doc.items():
         for p, txt in pm.items():
             top = txt[:700]
-            if not head_rx.search(top):
+            hm = head_rx.search(top)
+            if not hm:
                 continue
             window = txt + "\n" + pm.get(p + 1, "")
             if not all(r.search(window) for r in rest):
                 continue
             if any(n.search(top) for n in nots):
                 continue
-            hits.append((d, p, _section_of(runs, d, p)))
+            hits.append((d, p, _section_of(runs, d, p), hm.start() > 200))  # a heading sits at the top of its page
     if not hits:
         return None
-    hits.sort(key=lambda h: (h[2] != "tender_forms", h[2] in REFERENCE_SECTIONS, h[0], h[1]))
+    hits.sort(key=lambda h: (h[2] != "tender_forms", h[2] in REFERENCE_SECTIONS, h[3], h[0], h[1]))
     return hits[0][0], hits[0][1]
 
 

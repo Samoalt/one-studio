@@ -670,7 +670,7 @@ def members(s, org: int) -> list:
 
 # ------------------------------------------------------------------ tender workstation header
 
-WS_TABS = [("overview", "Overview", ""), ("tender", "Tender", "/tender"), ("requirements", "Requirements", "/evidence"),
+WS_TABS = [("overview", "Overview", ""), ("plan", "Draft plan", "/plan"), ("tender", "Tender", "/tender"), ("requirements", "Requirements", "/evidence"),
            ("forms", "Forms", "/forms"), ("commercial", "Commercial", "/qs"), ("technical", "Technical", "/technical"),
            ("documents", "Documents", "/documents"), ("submission", "Submission", "/submission"), ("instructions", "Instructions", "/questions")]
 
