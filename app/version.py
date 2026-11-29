@@ -5,5 +5,5 @@ Forms Lab runs can be compared like for like.
 """
 VERSION = "1.7.0"
 CORE_VERSION = "2.6.3"
-NAME = f"ONE STUDIO {VERSION} — contractor platform (build 6), on the Forms Lab {CORE_VERSION} core"
+NAME = f"AutoBonds Studio {VERSION} — contractor platform (build 6), on the Forms Lab {CORE_VERSION} core"
 BUILD = f"{VERSION}+core{CORE_VERSION}"

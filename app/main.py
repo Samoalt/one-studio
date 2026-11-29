@@ -164,7 +164,7 @@ def _overview(request, s):
                 titles={t.id: t.title for t in tenders}, fact_counts=fact_counts, form_counts=form_counts)
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/office", response_class=HTMLResponse)
 def home(request: Request):
     with session_scope() as s:
         return page(request, "home.html", **_overview(request, s))
@@ -1053,6 +1053,8 @@ from .submission_routes import router as submission_router  # noqa: E402
 app.include_router(submission_router)
 from .execution_routes import router as execution_router  # noqa: E402
 app.include_router(execution_router)
+from .studio_api import router as studio_router  # noqa: E402
+app.include_router(studio_router)
 
 
 @app.get("/api/version")

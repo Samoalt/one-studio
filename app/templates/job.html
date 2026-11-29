@@ -20,7 +20,7 @@
   {% if q.promotable %}<label class="small muted"><input type="checkbox" name="promote_{{q.id}}"> Also save to my company profile</label>{% endif %}
 </div>{% endmacro %}
 {% block body %}
-<p class="small"><a href="/">← Workspace</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a> · <a href="/companies/{{company.id}}">{{company.name}}</a></p>
+<p class="small"><a href="/office">← Office</a> · <a href="/tenders/{{tender.id}}">{{tender.title}}</a> · <a href="/companies/{{company.id}}">{{company.name}}</a></p>
 <h1>Tender preparation · {{company.name}}</h1>
 {% if current_master > job.company_master_version %}<div class="warn">New company evidence is available (Company Master v{{current_master}}; this job uses v{{job.company_master_version}}).
 <form method="post" action="/jobs/{{job.id}}/refresh_company" style="display:inline"><button class="secondary">Use new evidence and re-check missing fields</button></form></div>{% endif %}

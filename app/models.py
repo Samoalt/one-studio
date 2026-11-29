@@ -815,3 +815,24 @@ class ExecutionLog(Base):
     action: Mapped[str] = mapped_column(String(40))
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Project(Base):
+    """Build 6: one AutoCompile session — what the customer asked for (tender, bidder, how they bid, what to prepare,
+    their instructions) and the textual record of what Studio did, step by step. The work itself lives where it always
+    has: Tender, Company, Job and their tasks. A project is the customer's view over them."""
+    __tablename__ = "projects"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(Integer, index=True)
+    title: Mapped[str] = mapped_column(String(500))
+    company_id: Mapped[int] = mapped_column(Integer, index=True)
+    tender_id: Mapped[int] = mapped_column(Integer, index=True)
+    job_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    scope: Mapped[str] = mapped_column(String(40), default="complete")  # complete | qualify | price | technical
+    intake: Mapped[dict] = mapped_column(JSON, default=dict)  # bidding mode, partner, signatory, declarations, instructions
+    steps: Mapped[dict] = mapped_column(JSON, default=dict)  # step -> {status, title, detail, at}
+    messages: Mapped[list] = mapped_column(JSON, default=list)  # the customer's further instructions
+    status: Mapped[str] = mapped_column(String(30), default="running")  # running | needs_you | ready | paused
+    created_by: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

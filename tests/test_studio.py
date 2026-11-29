@@ -21,8 +21,11 @@ def _client(email, password):
 
 def test_sign_in_required():
     anon = TestClient(app)
-    r = anon.get("/", follow_redirects=False)
+    assert anon.get("/", follow_redirects=False).status_code == 200  # Build 6: the public landing page
+    assert anon.get("/api/v2/session").json()["signed_in"] is False
+    r = anon.get("/office", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("/login")
+    assert anon.get("/api/v2/projects").status_code == 401
     assert anon.get("/api/jobs/1").status_code == 401
     assert anon.get("/health").status_code == 200
     assert anon.get("/setup", follow_redirects=False).headers["location"] == "/login"  # setup closes once a user exists

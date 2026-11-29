@@ -117,6 +117,11 @@ def run_task(t: Task) -> None:
             x.status = "pending" if x.attempts < x.max_attempts else "failed"
             if x.status == "failed" and t.job_id and t.kind not in ("submission_compile", "technical_propose"):
                 s.get(Job, t.job_id).status = "error"
+    try:  # Build 6: every finished task moves the AutoCompile projects it belongs to
+        from .autocompile import after_task
+        after_task(t)
+    except Exception:  # noqa: BLE001
+        log.exception("autocompile after task %s", t.id)
 
 
 def run_pending(limit: int = 100) -> int:

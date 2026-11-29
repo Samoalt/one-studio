@@ -26,7 +26,7 @@ from .models import Company, CompanyFact, Job, Membership, Organisation, Task, T
 
 COOKIE = "studio_session"
 SESSION_SECONDS = 12 * 3600
-OPEN = re.compile(r"^/(login|logout|setup|health|api/version|static/)")
+OPEN = re.compile(r"^/($|login|logout|setup|health|api/version|static/|api/v2/(signup|login|session)$)")
 ROLES = ("owner", "admin", "member", "viewer")
 
 

@@ -2,7 +2,7 @@
 {% set refresh = busy %}
 {% block title %}{{t.title}}{% endblock %}
 {% block body %}
-<p class="small"><a href="/">← Workspace</a></p>
+<p class="small"><a href="/office">← Office</a></p>
 <h1>{{t.title}}</h1>
 <p class="muted">{{t.reference or 'Reference not yet extracted'}} · <span class="status s-{{t.status}}">{{t.status}}</span>
 {% if usage and usage[0] %} · analysis used {{'{:,}'.format(usage[0] or 0)}} in / {{'{:,}'.format(usage[1] or 0)}} out tokens (${{'%.2f'|format(usage[2] or 0)}}){% endif %}</p>

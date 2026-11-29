@@ -1,0 +1,434 @@
+"""Build 6: the API behind the customer experience (the Complete Journey interface served at /).
+
+Public: the landing page, sign-up and log-in. Signed in: home, projects (AutoCompile), the project workspace's
+outputs, the Action Centre and the office. Every read and write is scoped to the caller's organisation; the professional
+back office (/office and the existing pages) keeps working alongside.
+"""
+from __future__ import annotations
+
+import os
+import re
+
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+
+from . import auth
+from . import autocompile as ac
+from .db import session_scope
+from .documents import store_upload
+from .models import (Answer, Company, CompanyFact, Document, Field, Form as TForm, Job, Membership, Organisation, Project, QsRun,
+                     Question, SubmissionRevision, Task, Tender, User)
+
+router = APIRouter()
+STATIC = os.path.join(os.path.dirname(__file__), "static", "studio")
+
+
+def _org(request):
+    st = request.state
+    return st.org_id, st.user_email, st.role
+
+
+def _no_viewer(role):
+    if role == "viewer":
+        raise HTTPException(403, "Viewers cannot change data")
+
+
+# ------------------------------------------------------------------ the page itself
+@router.get("/", include_in_schema=False)
+def studio_page():
+    return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-cache"})
+
+
+# ------------------------------------------------------------------ public: sign-up and log-in
+@router.post("/api/v2/signup")
+def signup(name: str = Form(...), email: str = Form(...), password: str = Form(...), org: str = Form("")):
+    if os.getenv("STUDIO_OPEN_SIGNUP", "1") != "1":
+        raise HTTPException(403, "Sign-up is by invitation on this installation")
+    email = email.strip().lower()
+    if "@" not in email or len(password) < 10 or len(name.strip()) < 2:
+        raise HTTPException(422, "Enter your name, a valid e-mail and a password of at least 10 characters")
+    with session_scope() as s:
+        if s.query(User).filter_by(email=email).first():
+            raise HTTPException(409, "An account already exists for this e-mail: log in instead")
+    uid, oid = auth.create_owner(email, password, name.strip(), org.strip() or f"{name.strip().split()[0]}'s office")
+    r = JSONResponse({"ok": True})
+    r.set_cookie(auth.COOKIE, auth.make_session(uid, oid), httponly=True, samesite="lax", max_age=auth.SESSION_SECONDS)
+    return r
+
+
+@router.post("/api/v2/login")
+def login(email: str = Form(...), password: str = Form(...)):
+    got = auth.authenticate(email, password)
+    if not got:
+        raise HTTPException(401, "E-mail or password not recognised")
+    r = JSONResponse({"ok": True})
+    r.set_cookie(auth.COOKIE, auth.make_session(*got), httponly=True, samesite="lax", max_age=auth.SESSION_SECONDS)
+    return r
+
+
+@router.get("/api/v2/session")
+def session(request: Request):
+    """Public: who is signed in (or nobody). The page decides between landing and Studio with it."""
+    sess = auth.read_session(request.cookies.get(auth.COOKIE))
+    if not sess:
+        return {"signed_in": False, "setup_needed": not auth.users_exist()}
+    with session_scope() as s:
+        u, m = s.get(User, sess["u"]), s.query(Membership).filter_by(user_id=sess["u"], org_id=sess["o"]).first()
+        if not u or not m:
+            return {"signed_in": False}
+        return {"signed_in": True, "name": u.name, "email": u.email, "role": m.role, "org": s.get(Organisation, m.org_id).name}
+
+
+# ------------------------------------------------------------------ office: organisation and companies
+@router.get("/api/v2/me")
+def me(request: Request):
+    org, email, role = _org(request)
+    with session_scope() as s:
+        o = s.get(Organisation, org)
+        cos = s.query(Company).filter_by(org_id=org).order_by(Company.name).all()
+        facts = {c.id: s.query(CompanyFact).filter_by(company_id=c.id, superseded_in=None).count() for c in cos}
+        docs = {c.id: s.query(Document).filter_by(owner_type="company", owner_id=c.id).count() for c in cos}
+        return dict(org=dict(id=o.id, name=o.name, settings=o.settings or {}), user=dict(name=request.state.user_name, email=email, role=role),
+                    companies=[dict(id=c.id, name=c.name, facts=facts[c.id], documents=docs[c.id]) for c in cos])
+
+
+@router.post("/api/v2/org")
+def rename_org(request: Request, name: str = Form(...), kind: str = Form(""), country: str = Form("")):
+    org, _, role = _org(request)
+    if role not in ("owner", "admin"):
+        raise HTTPException(403, "Only an administrator renames the office")
+    with session_scope() as s:
+        o = s.get(Organisation, org)
+        o.name = name.strip()[:300] or o.name
+        o.settings = dict(o.settings or {}, office_kind=kind[:60], country=country[:60])
+    return {"ok": True}
+
+
+@router.post("/api/v2/companies")
+async def new_company(request: Request, name: str = Form(...), files: list[UploadFile] = File(default=[])):
+    org, _, role = _org(request)
+    _no_viewer(role)
+    with session_scope() as s:
+        c = Company(name=name.strip()[:300] or "New company", org_id=org)
+        s.add(c)
+        s.flush()
+        cid = c.id
+    await _company_files(cid, files)
+    return {"id": cid}
+
+
+async def _company_files(cid, files):
+    from . import preparation as prep
+    n = 0
+    for f in files or []:
+        if f and f.filename:
+            store_upload("company", cid, f.filename, await f.read())
+            n += 1
+    if n:
+        with session_scope() as s:
+            if not [t for t in s.query(Task).filter(Task.kind == "ingest_company", Task.status.in_(["pending", "running"]))
+                    if (t.payload or {}).get("company_id") == cid]:
+                prep.enqueue(s, "ingest_company", None, {"company_id": cid})
+    return n
+
+
+# ------------------------------------------------------------------ projects (AutoCompile)
+@router.post("/api/v2/projects")
+async def new_project(request: Request, title: str = Form(...), company_id: str = Form(""), new_company: str = Form(""),
+                      mode: str = Form("Independent"), partner: str = Form(""), signatory: str = Form(""), declaration: str = Form("Unknown"),
+                      scope: str = Form("complete"), instructions: str = Form(""),
+                      tender_files: list[UploadFile] = File(default=[]), company_files: list[UploadFile] = File(default=[])):
+    org, actor, role = _org(request)
+    _no_viewer(role)
+    if len(title.strip()) < 3:
+        raise HTTPException(422, "Name the tender")
+    if not [f for f in tender_files if f and f.filename]:
+        raise HTTPException(422, "Add the tender documents: Studio reads the tender itself, it does not guess it")
+    with session_scope() as s:
+        if new_company.strip():
+            c = Company(name=new_company.strip()[:300], org_id=org)
+            s.add(c)
+            s.flush()
+            cid = c.id
+        else:
+            c = s.get(Company, int(company_id or 0))
+            if not c or c.org_id != org:
+                raise HTTPException(404, "Company not found")
+            cid = c.id
+        t = Tender(org_id=org, title=title.strip()[:500])
+        s.add(t)
+        s.flush()
+        tid = t.id
+    for f in tender_files:
+        if f and f.filename:
+            store_upload("tender", tid, f.filename, await f.read())
+    await _company_files(cid, company_files)
+    intake = dict(mode=mode, partner=partner.strip(), signatory=signatory.strip(), declaration=declaration, instructions=instructions.strip())
+    try:
+        pid = ac.create(org, actor, title=title, company_id=cid, tender_id=tid, scope=scope, intake=intake)
+    except (LookupError, ValueError) as e:
+        raise HTTPException(422, str(e))
+    if instructions.strip():
+        with session_scope() as s:
+            p = s.get(Project, pid)
+            p.messages = [dict(text=instructions.strip()[:4000], by=actor, kind="instruction")]
+    return {"id": pid}
+
+
+def _project(s, org, pid) -> Project:
+    p = s.get(Project, pid)
+    if not p or p.org_id != org:
+        raise HTTPException(404, "Project not found")
+    return p
+
+
+def adopt_workspaces(s, org):
+    """Workspaces prepared before Build 6 (or in the office) appear in Studio as projects. Nothing about them changes:
+    AutoCompile only reports their state and continues what is missing; it applies no intake answers to them."""
+    have = {j for (j,) in s.query(Project.job_id).filter(Project.org_id == org, Project.job_id.isnot(None))}
+    for j, c, t in (s.query(Job, Company, Tender).join(Company, Job.company_id == Company.id).join(Tender, Job.tender_id == Tender.id)
+                    .filter(Company.org_id == org).order_by(Job.id)):
+        if j.id not in have:
+            s.add(Project(org_id=org, title=t.title, company_id=c.id, tender_id=t.id, job_id=j.id, scope="complete",
+                          intake={"_applied": ["*"], "adopted": True}, created_by="adopted from the office", status="running"))
+
+
+@router.get("/api/v2/projects")
+def projects(request: Request):
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        adopt_workspaces(s, org)
+    with session_scope() as s:
+        out = []
+        for p in s.query(Project).filter_by(org_id=org).order_by(Project.updated_at.desc()).all():
+            c = s.get(Company, p.company_id)
+            out.append(dict(id=p.id, title=p.title, company=c.name if c else "", company_id=p.company_id, status=p.status, job_id=p.job_id,
+                            needs=sum(len(v.get("needs") or []) for v in (p.steps or {}).values()),
+                            updated_at=p.updated_at.isoformat() if p.updated_at else None))
+        return out
+
+
+@router.get("/api/v2/projects/{pid}")
+def project(request: Request, pid: int):
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        _project(s, org, pid)
+    v = ac.advance(pid)
+    with session_scope() as s:
+        p = _project(s, org, pid)
+        c, t = s.get(Company, p.company_id), s.get(Tender, p.tender_id)
+        v.update(company=c.name, tender=dict(id=t.id, title=t.title, reference=t.reference, status=t.status,
+                                            files=[d.filename for d in s.query(Document).filter_by(owner_type="tender", owner_id=t.id)]))
+    return v
+
+
+@router.post("/api/v2/projects/{pid}/message")
+def message(request: Request, pid: int, text: str = Form(...)):
+    org, actor, role = _org(request)
+    _no_viewer(role)
+    with session_scope() as s:
+        p = _project(s, org, pid)
+        p.messages = list(p.messages or []) + [dict(text=text.strip()[:4000], by=actor, kind="instruction")]
+    return {"ok": True}
+
+
+@router.post("/api/v2/projects/{pid}/state/{action}")
+def pause_resume(request: Request, pid: int, action: str):
+    org, _, role = _org(request)
+    _no_viewer(role)
+    if action not in ("pause", "resume"):
+        raise HTTPException(404)
+    with session_scope() as s:
+        p = _project(s, org, pid)
+        p.status = "paused" if action == "pause" else "running"
+    return ac.advance(pid)
+
+
+@router.post("/api/v2/projects/{pid}/documents")
+async def add_documents(request: Request, pid: int, target: str = Form("tender"), files: list[UploadFile] = File(...)):
+    """More documents into a running project: the tender's addenda or the company's records. AutoCompile redoes only
+    what depends on them."""
+    org, _, role = _org(request)
+    _no_viewer(role)
+    with session_scope() as s:
+        p = _project(s, org, pid)
+        cid, tid, analysed = p.company_id, p.tender_id, s.get(Tender, p.tender_id).status == "analysed"
+    if target == "company":
+        await _company_files(cid, files)
+    else:
+        if analysed:
+            raise HTTPException(409, "The tender has been read: add an addendum as a new tender version in the office")
+        for f in files:
+            if f and f.filename:
+                store_upload("tender", tid, f.filename, await f.read())
+    return ac.advance(pid)
+
+
+# ------------------------------------------------------------------ project outputs
+def _job(s, org, pid):
+    p = _project(s, org, pid)
+    j = s.get(Job, p.job_id) if p.job_id else None
+    return p, j
+
+
+@router.get("/api/v2/projects/{pid}/forms")
+def forms(request: Request, pid: int):
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            return {"forms": [], "questions": []}
+        rows = (s.query(Answer, Field, TForm).join(Field, Answer.field_id == Field.id).join(TForm, Field.form_id == TForm.id)
+                .filter(Answer.job_id == j.id).order_by(TForm.page_start, Field.order).all())
+        out = {}
+        for a, f, fm in rows:
+            x = out.setdefault(fm.id, dict(code=fm.code, title=fm.title, fields=[]))
+            x["fields"].append(dict(label=f.label, value=a.value if not isinstance(a.value, (dict, list)) else str(a.value)[:300], status=a.status))
+        qs = [dict(id=q.id, text=q.text, stage=q.stage, status=q.status, type=q.answer_type,
+                   options=q.options or [], suggested=q.suggested) for q in
+              s.query(Question).filter(Question.job_id == j.id, Question.status.in_(["unanswered", "proposed"])).order_by(Question.stage, Question.order)]
+        return {"forms": list(out.values()), "questions": qs, "job_id": j.id}
+
+
+@router.post("/api/v2/projects/{pid}/answers")
+async def answer(request: Request, pid: int):
+    """The customer's answers to Studio's questions; AutoCompile continues with them."""
+    from . import preparation as prep
+    org, _, role = _org(request)
+    _no_viewer(role)
+    body = await request.json()
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            raise HTTPException(409, "The workspace is not open yet")
+        valid = {q.id for q in s.query(Question).filter_by(job_id=j.id)}
+        jid = j.id
+    answers = {int(k): v for k, v in (body.get("answers") or {}).items() if int(k) in valid and v not in (None, "")}
+    if answers:
+        prep.submit_responses(jid, answers)
+    return ac.advance(pid)
+
+
+@router.get("/api/v2/projects/{pid}/requirements")
+def requirements(request: Request, pid: int):
+    from . import evidence_intel as ei
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            return {"rows": []}
+        jid = j.id
+    a = ei.assess(jid, org)
+    rows = [dict(label=r.get("label"), text=(r.get("text") or "")[:300], stage=r.get("stage"), status=r.get("status"),
+                 why=(r.get("why") or r.get("reason") or "")[:300], workflow=r.get("workflow")) for r in a.get("rows") or []]
+    return {"rows": rows, "closing": str(a.get("closing") or "")}
+
+
+@router.get("/api/v2/projects/{pid}/commercial")
+def commercial(request: Request, pid: int):
+    from . import qs as qsmod
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            return {"run": None}
+        run = qsmod.latest_run(s, j.id)
+        appr = qsmod.approved_run(s, j.id)
+        if not run:
+            return {"run": None, "job_id": j.id}
+        out = dict(id=run.id, status=run.status, total=run.total, approved=bool(appr and appr.id == run.id), job_id=j.id,
+                   total_text=qsmod.format_kes(run.total) if run.total is not None else None)
+        sid = run.service_id
+    if run.status == "completed" and sid:
+        try:
+            lines = qsmod.items(sid)
+            out.update(lines=len(lines), unpriced=sum(1 for x in lines if x.get("status") == "none"))
+        except Exception:  # noqa: BLE001
+            pass
+    return {"run": out, "job_id": out["job_id"]}
+
+
+@router.get("/api/v2/projects/{pid}/technical")
+def technical(request: Request, pid: int):
+    from . import technical_studio as ts
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            return {"revision": None}
+        row = ts.latest(s, j.id)
+        if not row:
+            return {"revision": None, "job_id": j.id}
+        f = (row.result or {}).get("findings") or []
+        return dict(revision=row.revision, state=row.state, job_id=j.id, working_days=(row.result or {}).get("working_days"),
+                    calendar_days=(row.result or {}).get("calendar_days"), allowed=(row.result or {}).get("allowed_days"),
+                    findings=[dict(severity=x["severity"], message=x["message"][:240]) for x in f][:40],
+                    packages=len((row.model or {}).get("packages") or []))
+
+
+@router.get("/api/v2/projects/{pid}/submission")
+def submission(request: Request, pid: int):
+    from . import submission as sub
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            return {"revision": None}
+        r = s.query(SubmissionRevision).filter_by(job_id=j.id, org_id=org).order_by(SubmissionRevision.id.desc()).first()
+        if not r:
+            return {"revision": None, "job_id": j.id}
+        ev = [e.kind for e in sub.events(s, r)]
+        snap = r.snapshot or {}
+        ex = snap.get("examiner") or {}
+        man = snap.get("manifest") or {}
+        vols = man.get("draft_volumes") or []
+        pages = man.get("draft_pages") or []
+        groups = sub.grouped(ex.get("findings") or []) if ex else []
+        return dict(revision=r.id, status=r.status, error=r.error, job_id=j.id, events=ev,
+                    volumes=[dict(name=v["name"], pages=v["pages"]) for v in vols],
+                    sections=[dict(kind=x["section"], title=x["title"], volume=x["volume"], page_from=x["page_from"], page_to=x["page_to"],
+                                   placeholder=bool((x.get("source") or {}).get("placeholder"))) for x in pages],
+                    findings=[dict(domain=f["domain"], severity=f["severity"], message=f["message"][:300]) for f in ex.get("findings") or []],
+                    groups=[dict(title=g["title"], severity=g["severity"], domain=g["domain"], fields=g["fields"][:12], where=g.get("where")) for g in groups],
+                    can_execute=ex.get("can_prepare_execution"), approved="execution_approved" in ev, released="final_released" in ev,
+                    execution=(snap.get("execution") or {}).get("requirements") or [])
+
+
+@router.get("/api/v2/projects/{pid}/page/{vol}/{n}.png")
+def draft_page(request: Request, pid: int, vol: str, n: int, w: int = 600):
+    import fitz
+    from . import submission as sub
+    org, _, _ = _org(request)
+    if not re.fullmatch(r"volume-\d{2}\.pdf", vol):
+        raise HTTPException(404)
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        r = s.query(SubmissionRevision).filter_by(job_id=j.id, org_id=org, status="compiled").order_by(SubmissionRevision.id.desc()).first() if j else None
+        if not r or ("draft-" + vol) not in r.artifacts:
+            raise HTTPException(404)
+        raw = sub.read_blob(r, r.artifacts["draft-" + vol])
+    with fitz.open(stream=raw, filetype="pdf") as pdf:
+        if not 1 <= n <= len(pdf):
+            raise HTTPException(404)
+        pg = pdf[n - 1]
+        z = max(80, min(1200, w)) / pg.rect.width
+        png = pg.get_pixmap(matrix=fitz.Matrix(z, z), alpha=False).tobytes("png")
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=600"})
+
+
+# ------------------------------------------------------------------ the Action Centre
+@router.get("/api/v2/actions")
+def actions(request: Request):
+    from . import execution as xe
+    org, email, _ = _org(request)
+    out = []
+    with session_scope() as s:
+        for p in s.query(Project).filter_by(org_id=org).order_by(Project.updated_at.desc()):
+            for k, v in (p.steps or {}).items():
+                for n in v.get("needs") or []:
+                    out.append(dict(kind="decision" if k in ("forms", "pricing", "technical") else "info", project=p.id, title=p.title, step=k, item=n))
+        for e in xe.pending_requests(s, org, email):
+            r = s.get(SubmissionRevision, e.revision_id)
+            out.append(dict(kind="approval", project=None, job_id=r.job_id, revision=r.id, title="Signing requested",
+                            item=f"Execution copy revision {r.id} — requested by {e.actor}", url=f"/jobs/{r.job_id}/submission/{r.id}/execution"))
+    return out

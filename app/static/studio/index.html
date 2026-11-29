@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AutoBonds Studio</title>
+<link rel="icon" href="/static/studio/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/studio/studio.css">
+<link rel="stylesheet" href="/static/studio/live.css">
+</head><body class="entry-mode"><div id="entry"></div><header class="top"><div class="brand" onclick="home()"><img src="/static/studio/logo.png" alt="AutoBonds"><span>Studio</span></div><span id="crumb" class="muted">Tender office</span><div class="spacer"></div><div class="mode-switch" role="group" aria-label="Workspace"><button id="modeStudio" class="selected" onclick="showStudio()">✦ Studio</button><button id="modeOffice" onclick="office()">Your office</button></div><button class="profile-button" onclick="profileSettings()" title="Your profile"><span class="avatar" id="profileInitial">S</span><span class="profile-name" id="profileName">Samo</span></button></header><div id="app"></div><iframe id="officeFrame" title="Your office" hidden></iframe><div id="overlay" class="overlay hidden" onclick="if(event.target===this)closeModal()"><div class="modal" id="modal"></div></div><script src="/static/studio/journey.js"></script>
+<script src="/static/studio/live.js"></script>
+<script>boot();</script>
+</body></html>

@@ -175,6 +175,14 @@ cd services/qs-boq && pytest -q                                         # QS eng
 
 ---
 
+## 4f. What build 6 contains (1.7.0): the contractor platform
+
+The Complete Journey interface is served at `/` (public landing, sign-up, onboarding, home, wizard, AutoCompile,
+project workspace, Action Centre); the professional back office moved to `/office` and opens inside it. New:
+AutoCompile orchestration (`app/autocompile.py`), the customer API (`app/studio_api.py`), company execution identity and
+Submission Studio's execution mode (`app/execution.py`, `app/execution_routes.py`), the standard CV from the Company
+Master (`app/cv.py`) and the acceptance runner (`app/acceptance6.py`). See `docs/BUILD6_ACCEPTANCE.md`.
+
 ## 4e. What build 5 contains (1.6.0): Independent Examiner and Submission Studio
 
 The **Submission Studio** tab of every workspace. GPT's build 5 package was reviewed and integrated; see
