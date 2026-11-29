@@ -34,7 +34,7 @@
 {% if tab == 'overview' %}
 <div class="card"><h2 style="margin-top:0">Studio needs your help with</h2>
 {% for f in blocking + attention %}<div class="small" style="margin:3px 0"><span class="{{ 'q-missing' if f.severity == 'blocking' else 'q-review' }}">{{ 'must fix' if f.severity == 'blocking' else 'check' }}</span> {{ f.message }}</div>
-{% else %}<p class="small muted">Nothing: the proposal is complete as far as ONE STUDIO can tell.</p>{% endfor %}</div>
+{% else %}<p class="small muted">Nothing: the proposal is complete as far as Studio can tell.</p>{% endfor %}</div>
 <div class="card"><h2 style="margin-top:0">You authorise, in one approval</h2>
 <p class="small muted">Approving authorises these assumptions and commitments together; it goes stale if the bill, resources or tender requirements change.</p>
 {% for f in authorise %}<div class="small">• {{ f.message }}</div>{% else %}<p class="small muted">Nothing to authorise yet.</p>{% endfor %}

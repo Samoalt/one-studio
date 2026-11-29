@@ -7,7 +7,7 @@
 
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
-{% if not engine_ok %}<div class="err">The QS engine is not running, so pricing is unavailable. (It starts with ONE STUDIO: <span class="tag">docker compose up -d</span>.)</div>{% endif %}
+{% if not engine_ok %}<div class="err">The QS engine is not running, so pricing is unavailable. (It starts with Studio: <span class="tag">docker compose up -d</span>.)</div>{% endif %}
 
 <div class="grid" style="grid-template-columns:repeat(3,1fr)">
   <div class="card kpi"><div class="lab">Tender price (Form of Tender)</div>

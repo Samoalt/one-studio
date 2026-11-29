@@ -4,7 +4,7 @@
 {% block body %}
 <p class="small"><a href="/office">← Office</a></p>
 <h1>{{c.name}}</h1>
-<p class="muted">Company Master v{{c.master_version}}: everything ONE STUDIO knows about this company, organised by what it is about, whatever documents it came from.
+<p class="muted">Company Master v{{c.master_version}}: everything Studio knows about this company, organised by what it is about, whatever documents it came from.
 {{ cm.nentities }} entities · {{ nfacts }} facts · {{ cm.nrels }} relationships · {{ cm.originals }} original documents on file.</p>
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
@@ -15,7 +15,7 @@
   <form method="post" action="/companies/{{c.id}}/documents" enctype="multipart/form-data">
     <input type="file" name="files" multiple accept=".pdf,.docx,.txt,.jpg,.png"> <button>Upload</button>
     <p class="small muted">Upload whatever you have, in any order: a company profile, or the documents one by one (CR12, KRA PIN, tax compliance, NCA, CVs, accounts, logbooks, contracts), or both over time.
-    ONE STUDIO reads only the new files, recognises the people, projects and certificates it already knows, keeps renewed certificates alongside the old ones, and shows what is missing.</p>
+    Studio reads only the new files, recognises the people, projects and certificates it already knows, keeps renewed certificates alongside the old ones, and shows what is missing.</p>
   </form>
   {% for t in tasks %}<div class="row small"><span class="status s-{{t.status}}">{{t.status}}</span> {{t.progress or ''}}</div>{% if t.error and t.status!='completed' %}<div class="err">{{t.error[:600]}}</div>{% endif %}{% endfor %}
 </div>
@@ -26,7 +26,7 @@
 </div></div>
 
 {% if cm.maybe_same %}<div class="card"><h2 style="margin-top:0">Possibly the same person</h2>
-<p class="small muted">Found in different documents with nearly the same name. Confirm once and ONE STUDIO treats them as one; both keep their facts and history.</p>
+<p class="small muted">Found in different documents with nearly the same name. Confirm once and Studio treats them as one; both keep their facts and history.</p>
 {% for p in cm.maybe_same %}<form method="post" action="/companies/{{c.id}}/entities/merge" class="row small" style="gap:6px;margin:4px 0">
 <b>{{ p.a.name }}</b> and <b>{{ p.b.name }}</b> <span class="muted">({{ p.why }})</span>
 <input type="hidden" name="keep_id" value="{{ p.a.id }}"><input type="hidden" name="merge_id" value="{{ p.b.id }}">
@@ -57,7 +57,7 @@
 <select name="merge_id">{% for it in named %}<option value="{{ it.entity.id }}">{{ it.entity.name }}</option>{% endfor %}</select> is the same as
 <select name="keep_id">{% for it in named %}<option value="{{ it.entity.id }}">{{ it.entity.name }}</option>{% endfor %}</select>
 <input type="text" name="reason" placeholder="how you know (e.g. same ID number on the CV and CR12)" required style="width:280px"><button class="secondary">Record</button></form>
-<span class="muted">Both keep their facts and history; ONE STUDIO treats them as one from now on. This can be undone.</span></details>{% endif %}</div>
+<span class="muted">Both keep their facts and history; Studio treats them as one from now on. This can be undone.</span></details>{% endif %}</div>
 {% endfor %}
 
 <details class="card"><summary><b>All facts, as extracted</b> <span class="small muted">({{ nfacts }})</span></summary>

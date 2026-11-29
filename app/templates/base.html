@@ -2,33 +2,37 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}Workspace{% endblock %} · AutoBonds Studio</title>
 <link rel="stylesheet" href="/static/design/tokens.css">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/office.css">
 {% if refresh %}<meta http-equiv="refresh" content="4">{% endif %}
 <script src="/static/app.js"></script>
 </head><body>
 {% if me and me.email %}
+<script>if(window.top!==window.self)document.documentElement.classList.add('embedded');</script>
 <div class="shell">
 <aside class="side">
-  <a href="/" class="logo">AutoBonds <b>Studio</b></a>
+  <a href="/" target="_top" class="lockup-mini"><img src="/static/studio/logo.png" alt="AutoBonds"><span>Studio</span></a>
+  <div class="side-lab">Your office</div>
   <div class="org">{{ me.org }}</div>
   {% set p = request.url.path %}
   <nav>
-    <a href="/">← Studio</a>
     <a href="/office" class="{{ 'on' if p == '/office' }}">Overview</a>
-    <a href="/tenders" class="{{ 'on' if p.startswith('/tenders') or p.startswith('/jobs') }}">My Tenders</a>
+    <a href="/tenders" class="{{ 'on' if p.startswith('/tenders') or p.startswith('/jobs') }}">Tenders &amp; workspaces</a>
     <a href="/companies" class="{{ 'on' if p.startswith('/companies') }}">Companies</a>
+    <div class="side-lab sub">Cost intelligence</div>
     <a href="/rate-books" class="{{ 'on' if p.startswith('/rate-books') }}">Rate books</a>
     <a href="/price-library" class="{{ 'on' if p.startswith('/price-library') }}">Price library</a>
     <a href="/price-index" class="{{ 'on' if p.startswith('/price-index') }}">Price index</a>
-    <a href="/organisation" class="{{ 'on' if p.startswith('/organisation') }}">Organisation</a>
+    <div class="side-lab sub">Settings</div>
+    <a href="/organisation" class="{{ 'on' if p.startswith('/organisation') }}">Organisation &amp; team</a>
   </nav>
-  <div class="later"><div class="lab">Coming in later builds</div>
-    <span>AutoBonds security</span></div>
-  <div class="me"><div>{{ me.name }}</div><div class="small muted">{{ me.email }} · {{ me.role }}</div><a href="/logout" class="small">Sign out</a></div>
+  <div class="me"><div>{{ me.name }}</div><div class="small muted">{{ me.email }} · {{ me.role }}</div>
+    <div class="small muted">Build {{ version }}{% if provider == 'mock' %} · mock model{% endif %}</div>
+    <a href="/" target="_top" class="small">← Back to Studio</a> · <a href="/logout" target="_top" class="small">Sign out</a></div>
 </aside>
 <div class="content">
-<header class="top"><span class="sub">{{ build_name }}</span><span style="flex:1"></span>
-{% if provider == 'mock' %}<span class="pill">MOCK MODEL</span>{% endif %}<span class="pill" title="Running build">build {{ version }}</span></header>
 <main>{% block body %}{% endblock %}</main>
 </div></div>
 {% else %}
