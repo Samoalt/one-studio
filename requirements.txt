@@ -11,3 +11,4 @@ python-multipart==0.0.32
 httpx==0.28.1
 pytest==9.1.1
 tzdata==2025.2
+wordninja==2.0.0

@@ -1,0 +1,33 @@
+{# 1.9.0 — the requirement register and the Tender Clarifications Register, read from the tender itself #}
+{% from "_ui.html" import ic, chip %}
+{% set cl = reqs.clarifications %}{% set open_crit = cl|selectattr('open')|selectattr('severity','equalto','critical')|list %}
+{% if cl %}<div class="panel" id="clarifications" style="{{ 'border:2px solid var(--fail-mark)' if open_crit else '' }}"><div class="panel-head"><div><h2>Tender clarifications</h2>
+  <div class="sub">Where the tender contradicts itself, leaves a criterion blank, or changes how the bid must be made. Studio never picks one reading silently.</div></div>
+  {% if open_crit %}{{ chip('fail', open_crit|length|string ~ ' critical open — release blocked') }}{% else %}{{ chip('pass','No critical item open') }}{% endif %}</div>
+  {% for c in cl %}<div style="padding:14px 18px;border-top:1px solid var(--line,#eee)">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">{{ chip({'critical':'fail','major':'review','info':'neutral'}[c.severity], c.severity|capitalize) }}<b>{{ c.title }}</b>
+      {% if c.resolution %}{{ chip('pass', 'Resolved · ' ~ c.resolution.how) }}{% elif not c.decision %}{{ chip('neutral','To action') }}{% endif %}</div>
+    {% for st in c.statements %}<div class="small" style="margin-top:6px">{% if st.page and c.document_id %}<a href="/documents/{{ c.document_id }}/source" data-view data-page="{{ st.page }}" data-title="Tender document" class="small">{{ ic('file','sm') }} p{{ st.page }}</a> {% endif %}<span class="muted">{{ st.text[:260] }}</span></div>{% endfor %}
+    <div class="small" style="margin-top:8px"><b>Safe course:</b> {{ c.safe }}</div>
+    {% if c.resolution %}<div class="small muted" style="margin-top:6px">{{ c.resolution.note }} — {{ c.resolution.by }}, {{ c.resolution.at[:10] }}
+      {% if me.role in ('owner','admin','member') %}<form method="post" action="/tenders/{{ tid }}/clarifications" style="display:inline"><input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="how" value="reopen"><button class="linkish">Reopen</button></form>{% endif %}</div>
+    {% elif c.decision and me.role != 'viewer' %}<form method="post" action="/tenders/{{ tid }}/clarifications" class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><input type="hidden" name="key" value="{{ c.key }}">
+      <select name="how"><option value="clarified">The procuring entity clarified</option><option value="decided">We decided</option></select>
+      <input type="text" name="note" placeholder="Their answer, or what you decided and why" style="flex:1;min-width:240px" required><button class="btn secondary sm">Record</button></form>{% endif %}
+  </div>{% endfor %}</div>{% endif %}
+
+<div class="panel"><div class="panel-head"><div><h2>What the tender requires</h2><div class="sub">Read from the tender's own evaluation criteria — the order and numbering the procuring entity uses</div></div>
+  <span class="chip chip-neutral">{{ reqs.mandatory|length }} mandatory · {{ reqs.scorecard.parameters|length }} scored</span></div>
+  {% if reqs.mandatory %}<table class="facts"><thead><tr><th style="width:62px">Ref</th><th>Mandatory requirement</th><th style="width:70px">Page</th></tr></thead><tbody>
+  {% for m in reqs.mandatory %}<tr><td class="mono">{{ m.label }}</td><td>{{ m.text[:400] }}</td><td>{% if m.document_id %}<a href="/documents/{{ m.document_id }}/source" data-view data-page="{{ m.page }}" data-title="Tender document" class="small">p{{ m.page }}</a>{% endif %}</td></tr>{% endfor %}</tbody></table>
+  {% else %}<div class="empty" style="padding:14px">No numbered mandatory requirements found in the tender text{{ ' — see the criteria below' if tb and tb.criteria }}.</div>{% endif %}
+  {% set sc = reqs.scorecard %}{% if sc.parameters %}<div class="panel-body" style="border-top:1px solid var(--line,#eee)">
+    <div class="row" style="justify-content:space-between;align-items:baseline"><h3 style="margin:0;font-size:15px">Technical scoring</h3><span class="small">{{ sc.total|round(0)|int }} marks{% if sc.stated_total and sc.stated_total != sc.total %} (stated {{ sc.stated_total }}){% endif %} · pass mark <b>{{ sc.minimum_pct ~ '%' if sc.minimum_pct else 'not stated' }}</b>{% if sc.page and sc.document_id %} · <a href="/documents/{{ sc.document_id }}/source" data-view data-page="{{ sc.page }}" data-title="Tender document">p{{ sc.page }}</a>{% endif %}</span></div>
+    {% set mx = sc.parameters|map(attribute='points')|max %}
+    <div class="mbars" style="margin-top:10px">{% for p in sc.parameters %}<div class="mbar" title="{{ p.name }}: {{ p.points|round(0)|int }} marks"><span class="l" style="width:330px;white-space:normal">{{ p.no }}. {{ p.name[:90] }}</span><span class="track"><i style="width:{{ (100 * p.points / mx)|round(1) }}%"></i></span><span class="v mono">{{ p.points|round(0)|int }}</span></div>{% endfor %}</div></div>{% endif %}
+  {% if reqs.personnel or reqs.equipment %}<div class="panel-body" style="border-top:1px solid var(--line,#eee);display:grid;grid-template-columns:1fr 1fr;gap:18px">
+    <div><h3 style="margin:0 0 8px;font-size:15px">Key personnel asked for</h3>{% for lv, g in reqs.personnel|groupby('level') %}<div class="small muted" style="margin-top:6px">{{ lv|capitalize }}{% if g[0].group_count %} · tender says {{ g[0].group_count }} No.{% endif %}</div>{% for p in g %}<div class="small">• {{ p.role }}</div>{% endfor %}{% endfor %}</div>
+    <div><h3 style="margin:0 0 8px;font-size:15px">Equipment asked for</h3>{% for e in reqs.equipment %}<div class="small">• {{ e.item }}</div>{% endfor %}<p class="small muted" style="margin:8px 0 0">One equipment form is prepared per item.</p></div></div>{% endif %}
+  {% if reqs.submission %}<div class="panel-body" style="border-top:1px solid var(--line,#eee)"><h3 style="margin:0 0 8px;font-size:15px">How the bid must be made</h3>
+    {% for r in reqs.submission %}<div class="small" style="margin:4px 0">{{ chip('review' if r.key in ('handwritten_boq','hard_copy_security') else 'neutral', {'electronic_only':'Electronic only','handwritten_boq':'Handwritten BoQ','hard_copy_security':'Original security by hand','serialised':'Pages serialised','letterhead':'On letterhead','power_of_attorney':'Power of attorney'}.get(r.key, r.key)) }} <span class="muted">{{ r.text[:200] }}</span> <span class="muted">· p{{ r.page }}</span></div>{% endfor %}</div>{% endif %}
+</div>

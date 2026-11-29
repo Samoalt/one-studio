@@ -115,7 +115,9 @@ def tender_brief(s, t: Tender) -> dict:
     ins = sub.instructions(s, t)
     fmap = {f.key: f for f in facts}
     closing = office.closing_of(s, t, fmap)
-    return dict(t=t, sections=sections, criteria=crit, docs=docs, forms=forms, ins=ins, facts=fmap, closing=closing,
+    from . import clarifications as clar, requirements as treq
+    reqs = dict(treq.read_tender(s, t.id), clarifications=clar.for_tender(s, t.id))
+    return dict(reqs=reqs, t=t, sections=sections, criteria=crit, docs=docs, forms=forms, ins=ins, facts=fmap, closing=closing,
                 closing_text=office.fmt_date(closing), historical=bool(closing and office.days_to(closing) < 0))
 
 
@@ -127,6 +129,23 @@ def tender_master(request: Request, tid: int):
             raise HTTPException(404)
         jobs = [office.bid(s, j) for j in s.query(Job).filter_by(tender_id=tid).all()]
         return render(request, "office/tender_master.html", tb=tender_brief(s, t), jobs=jobs, ch=changes(s, t), refresh=t.status == "analysing")
+
+
+@router.post("/tenders/{tid}/clarifications")
+def resolve_clarification(request: Request, tid: int, key: str = F(...), how: str = F(...), note: str = F("")):
+    from urllib.parse import quote
+    from . import clarifications as clar
+    if request.state.role == "viewer":
+        raise HTTPException(403)
+    back = request.headers.get("referer") or f"/tenders/{tid}"
+    back = back if "/tenders/" in back or "/jobs/" in back else f"/tenders/{tid}"
+    try:
+        with session_scope() as s:
+            clar.resolve(s, tid, key, how, note, getattr(request.state, "user_email", None) or "unknown")
+            office.audit(s, request.state.org_id, getattr(request.state, "user_email", None), "tender_clarification", tender=tid, key=key, how=how)
+    except ValueError as e:
+        return RedirectResponse(back.split("#")[0] + ("&" if "?" in back else "?") + "err=" + quote(str(e)) + "#clarifications", status_code=303)
+    return RedirectResponse(back.split("#")[0] + "#clarifications", status_code=303)
 
 
 @router.get("/jobs/{jid}/tender")

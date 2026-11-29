@@ -18,6 +18,13 @@ When ONE STUDIO has passed acceptance with real tenders, the other four can be r
 
 ---
 
+## 0. Product documents
+
+The product mission, the verified state of every capability and the order of work live in `docs/`:
+`STUDIO_PRODUCT_MISSION.md` · `STUDIO_CAPABILITY_REGISTER.md` · `STUDIO_BUILD_STATE.md` · `STUDIO_DEVELOPMENT_ROADMAP.md` ·
+`STUDIO_MASTER_ARCHITECTURE.md` · `STUDIO_DATA_CONTRACT.md` · `STUDIO_AGENT_CONTRACT.md` · `STUDIO_UI_UX_CONTRACT.md` ·
+`STUDIO_ACCEPTANCE_FRAMEWORK.md`. Read the capability register and the build state before changing anything.
+
 ## 1. The picture: one application with specialist engines inside it
 
 The six specialist capabilities are not six products to connect together. They are **engines that read from and

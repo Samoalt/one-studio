@@ -17,6 +17,7 @@
   <div><span>Closing date</span><b>{{ tb.closing_text or 'Not found' }}</b></div>
   <div><span>Status</span><b>{{ 'Historical tender' if tb.historical else ('Open' if tb.closing else 'Closing date not found') }} · version {{ tb.t.version }}</b></div>
 </div></div></div>
+{% with reqs=tb.reqs, tid=tb.t.id %}{% include "office/_requirements.html" %}{% endwith %}
 <div class="cols">
 <div>
 {% for sec in tb.sections %}{% if sec.facts or sec.key in ('eligibility','submission') %}

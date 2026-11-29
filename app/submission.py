@@ -258,6 +258,12 @@ def examine(jid,org,*,include_bytes=False):
             gaps=', '.join(map(str,check.get('numbering_gaps') or []))[:200]; extra='; '.join(map(str,check.get('summary_items_not_in_checklist') or []))[:300]
             issue('requirements','exception','register','Requirement register may be incomplete'+(f' — numbering gaps: {gaps}' if gaps else '')+(f' — in the tender summary but not the checklist: {extra}' if extra else ''))
         items,register=evidence_checks(s,j,org,assessment,issue,cache)
+        # 1.9.0: the tender's own contradictions are never silently resolved (Tender Clarifications Register)
+        from . import clarifications as clar
+        for cq in clar.for_tender(s,t.id):
+            if cq['open']:
+                issue('clarifications','blocking' if cq['severity']=='critical' else 'exception',cq['key'],
+                      f'Tender clarification open: {cq["title"]} (pages {", ".join(str(x["page"]) for x in cq["statements"])}) — {cq["safe"]}')
         # Read routed obligations; routing is not satisfaction.
         routed={r.get('workflow') for r in register if r['status']=='routed'}
         run=qs.latest_run(s,jid,completed=True); approved=qs.approved_run(s,jid)
@@ -853,6 +859,12 @@ def front_matter(jid,org,data):
     return fm
 
 
+INDEX_STATUS={'missing':'Missing — document requested','decision_needed':'Your decision needed','review':'To review',
+              'routed':'Prepared in Studio — to be placed','not_established':'Not established from your records','not_met':'Not met',
+              'expired':'Expired — renew','expires_before_closing':'Expires before closing — renew','claim_only':'Document not on file',
+              'needs_certified_copy':'Certified copy needed','dates_unknown':'Dates to confirm','partial':'Partly provided'}
+
+
 def compose(data,sections,opt,stage='draft',fm=None):
     """Compose the designed tender (docs/BUILD6 page map): cover, covering letter, tender at a glance, contents and
     compliance index, then each section behind its divider, every content page placed whole inside the page frame with
@@ -888,7 +900,7 @@ def compose(data,sections,opt,stage='draft',fm=None):
         ntoc=len(dd.toc_chunks(dd.toc_rows(entries),True))
         idx=[]
         if first:
-            for r in reqs: idx.append(dict(ref=r.get('label') or '',requirement=dd.short(r.get('text') or '',140),evidence='',page='-',key=r.get('key')))
+            for r in reqs: idx.append(dict(ref=r.get('label') or '',requirement=dd.short(r.get('text') or '',140),evidence='',page='-',key=r.get('key'),status=r.get('status')))
         nidx=len(dd.index_chunks(idx)) if idx else 0
         front=nfixed+ntoc+nidx
         for e in entries: e['page']=g+front+e['rel']+1
@@ -909,7 +921,9 @@ def compose(data,sections,opt,stage='draft',fm=None):
                     t=t.split(' - ')[-1] if ' - ' in t else t
                     if t not in ev: ev.append(t)
                 row['evidence']=dd.short('; '.join(ev),120)
-            else: row['evidence']='Not in this document' if stage=='execution' else 'To be provided'
+            else:
+                st=row.get('status') or ''
+                row['evidence']=('Not in this document — ' if stage=='execution' else '')+INDEX_STATUS.get(st,'To be provided')
     fot=next((e['page'] for e in parts if re.search(r'form of tender',e['title'],re.I) and e['kind'] in ('forms','mandatory','qualification')),None)
     # ---- pass 2: the pages
     out=[]; mapping=[]; g=0

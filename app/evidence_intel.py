@@ -37,11 +37,11 @@ CV_MARKERS = re.compile(r"curriculum vitae|\bc\.?v\b|personal (details|informati
                         r"professional experience|key qualifications", re.I)
 RECENCY = re.compile(r"(?:within\s+the\s+last|not\s+older\s+than|less\s+than)\s+(\w+)\s*\(?(\d+)?\)?\s*(months?|years?)", re.I)
 WORKFLOWS = [  # requirements met by another part of ONE STUDIO, not by a company document
-    ("submission", r"tape\s*bound|permanently\s+bound|binding|serial(ly|ised|ized)|paginat|soft\s+copy", "Submission Studio (build 5): binding, pagination, soft copy"),
-    ("security", r"tender\s+security|bid\s+(bond|security)|securing\s+declaration", "Tender security: issued by an external provider (bank, insurer or AutoBonds)"),
-    ("forms", r"form\s+of\s+tender|questionnaire|duly\s+(filled|completed)|signed\s+and\s+stamped|declaration\s+form", "Prepared form (Forms)"),
-    ("pricing", r"bills?\s+of\s+quantities|price\s+schedule|priced\s+bo?q", "Priced BoQ (Pricing tab)"),
-    ("technical", r"works\s+program|methodology|work\s+programme", "Technical proposal (Technical proposal tab)"),
+    ("submission", r"presentation\s*of\s*(?:the\s*)?bid|tape\s*bound|permanently\s*bound|binding|serial(ly|ised|ized)|paginat|soft\s*copy", "Submission Studio (build 5): binding, pagination, soft copy"),
+    ("security", r"tender\s*security|bid\s*(bond|security)|securing\s*declaration", "Tender security: issued by an external provider (bank, insurer or AutoBonds)"),
+    ("forms", r"form\s*of\s*tender|questionnaire|self\s*declaration|tenderer\s*information\s*form|duly\s*(filled|completed)|signed\s*and\s*stamped|declaration\s*form", "Prepared form (Forms)"),
+    ("pricing", r"bills?\s*of\s*quantities|price\s*schedule|priced\s*bo?q", "Priced BoQ (Pricing tab)"),
+    ("technical", r"works\s*program|methodology|work\s*programme", "Technical proposal (Technical proposal tab)"),
 ]
 # Status vocabulary. A component is one document for one requirement; a row is one requirement.
 #   verified      a person confirmed the evidence, and every check passes
@@ -725,6 +725,10 @@ def obligations(s, job: Job) -> tuple[list[dict], dict]:
     tf = tender_facts(s, job.tender_id)
     rows = []
     checklist = read_checklist(s, job.tender_id)
+    from . import requirements as treq
+    reg = treq.read_tender(s, job.tender_id)  # 1.9.0: the deterministic register (numbered S/No tables, marks summaries …)
+    if not checklist and reg["mandatory"]:
+        checklist = [dict(label=r["label"], text=r["text"], page=r["page"], document_id=r["document_id"]) for r in reg["mandatory"]]
     listed = ev._split(tf["mandatory_requirements"].value) if "mandatory_requirements" in tf else []
     if checklist:
         for r in checklist:
@@ -751,6 +755,10 @@ def obligations(s, job: Job) -> tuple[list[dict], dict]:
         if tech["parameters"] or tech["equipment"]:
             tech["document_id"] = d.id
             break
+    if not tech["parameters"] and reg["scorecard"]["parameters"]:
+        sc = reg["scorecard"]
+        tech = dict(parameters=sc["parameters"], minimum=sc.get("minimum_pct"), page=sc.get("page"), document_id=sc.get("document_id"),
+                    equipment=[dict(item=e["item"], quantity=None) for e in reg["equipment"]], equipment_page=(reg["equipment"] or [{}])[0].get("page"))
     generic = {"financial", "report", "evidence", "experience", "provision", "last", "years", "schedules", "contractor", "documentation", "audited", "three"}
     added = []
     for prm in tech["parameters"]:
@@ -785,12 +793,21 @@ def obligations(s, job: Job) -> tuple[list[dict], dict]:
                       (not size(item["item"]) or not size(c.subject or "") or size(item["item"]) == size(c.subject or "")) for c in crits)
         if covered:
             continue
-        text = f"{item['item']}: {item['quantity']} No"
+        text = f"{item['item']}: {item['quantity']} No" if item.get("quantity") else f"{item['item']}: proof of ownership or lease"
         rows.append(dict(key=digest("eq", job.tender_id, kgraph.norm(item["item"])), label=f"Equipment · {item['item']}",
-                         stage="qualification", text=text, page=tech.get("page"), document_id=tech.get("document_id"),
+                         stage="qualification", text=text, page=tech.get("equipment_page") or tech.get("page"), document_id=tech.get("document_id"),
                          clause=parse_clause(text), category="equipment", subject=item["item"], rule={"quantity": item["quantity"]},
                          from_tender_text=True))
         added.append(text)
+    # key personnel the scoring names, one row per role (unless the Tender Master already has personnel criteria)
+    if not any(c.category == "personnel" for c in crits):
+        for p in reg["personnel"]:
+            lv = {"degree": "degree holder", "diploma": "diploma holder", "certificate": "certificate holder"}.get(p["level"], p["level"])
+            text = f"Key personnel: {p['role']} ({lv}) — CV with academic and professional certificates"
+            rows.append(dict(key=digest("kp", job.tender_id, kgraph.norm(p["role"])), label=f"Personnel · {p['role']}", stage="qualification",
+                             text=text, page=p["page"], document_id=p.get("document_id"), clause=parse_clause(text),
+                             category="personnel", subject=p["role"], rule={"level": p["level"]}, from_tender_text=True))
+            added.append(text)
     # completeness: every labelled row printed in the tender is in the register; every summarised item is accounted for
     labels = [r["label"] for r in checklist]
     numbers = sorted(int(re.sub(r"\D", "", x)) for x in labels)
