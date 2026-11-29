@@ -784,61 +784,182 @@ def page_count(raw):
         return len(src)
 
 
-def compose(data,sections,opt,stage='draft'):
-    """Compose volumes with accurate physical TOC, bookmarks and page-source map.
-    Default keeps original page content/geometry. Optional serial margin wraps a visual copy,
-    not the original signed container; original digital signatures are not preserved by composition.
-    """
+def front_matter(jid,org,data):
+    """What the designed front matter says, from the records: the company's letterhead details, the procuring entity,
+    the signatory (from Stamps & signatures, else the Form of Tender), the commitments for Tender at a glance, the
+    company's brand, and the grand summary of the priced bills. Nothing is invented: what is unknown is left blank."""
+    from . import cv as cvmod, document_design as dd
+    from .binding import company_attr
+    from .models import CompanyFact, Field, Signatory
+    with session_scope() as s:
+        j,c,t=owned(s,jid,org); tf=prep.tender_facts(s,t.id); res=prep.latest_responses(s,jid)
+        facts=[f for f in s.query(CompanyFact).filter_by(company_id=c.id,superseded_in=None) if f.review_status!='quarantined']
+        ans={}; bykey={}
+        for a,fld in s.query(Answer,Field).join(Field,Answer.field_id==Field.id).filter(Answer.job_id==jid):
+            if a.status in ('populated','approved') and a.value not in (None,'',[],{}):
+                ans.setdefault((fld.label or '').lower(),str(a.value)); bykey.setdefault(fld.field_key,str(a.value))
+        def find(*pats):
+            for label,v in ans.items():
+                if any(re.search(p_,label) for p_ in pats): return v
+        def cattr(*names):
+            for n in names:
+                v=company_attr(facts,n)
+                if v: return v[0]
+        tv=lambda k:(tf[k].value if k in tf and tf[k].value else None)
+        br=cvmod.branding(s,c)
+        sig=next((g for g in s.query(Signatory).filter_by(company_id=c.id,status='active').order_by(Signatory.id) if g.authority=='tender_signing'),None)
+        if sig: signatory=dict(name=sig.name,position=sig.position)
+        else:
+            nm=find(r'person duly authori[sz]ed to sign',r'authori[sz]ed representative.*name',r'^name of (the )?signatory')
+            pos=find(r'title of the person signing',r'capacity',r'designation of (the )?signatory')
+            signatory=dict(name=nm.title() if nm and nm.isupper() else nm,position=(pos.title() if pos and pos.isupper() else pos) or 'Authorised signatory') if nm else None
+        addr=[x for x in [cattr('physical_address','address','location'),cattr('postal_address')] if x] or [x for x in [find(r'^location'),find(r'postal address')] if x]
+        contacts=[x for x in [cattr('telephone','phone'),cattr('email')] if x] or [x for x in [find(r'^telephone'),find(r'e-?mail')] if x]
+        entity=tv('procuring_entity') or find(r'name of the procuring entity') or 'The Procuring Entity'
+        sec=data.get('security') or {}
+        valid_until=find(r'adhere (by|to) this tender until')
+        validity=f"{tv('bid_validity_days')} days" if tv('bid_validity_days') and re.fullmatch(r'\d+',str(tv('bid_validity_days')).strip()) else tv('bid_validity_days')
+        validity=(f"{validity}, to {valid_until}" if validity and valid_until else validity or (f"until {valid_until}" if valid_until else None))
+        tech=(data.get('technical') or {}).get('result') or {}
+        bidder=res.get('bidder_structure').value if res.get('bidder_structure') else None
+        discount_text=bykey.get('discounts') or find(r'discounts? offered')
+        conf=s.query(CommercialConfirmation).filter_by(job_id=jid,kind='discount').order_by(CommercialConfirmation.id.desc()).first()
+        disc=None
+        if discount_text and data.get('pricing'):
+            basis=discount_basis(discount_text,data['pricing'].get('total'))
+            if basis and conf and conf.basis.get('digest')==basis['digest'] and basis.get('evaluated') is not None:
+                disc=dict(label=str(discount_text).strip(),amount=float(basis['total'])-float(basis['evaluated']))
+        contact=find(r'contact person')
+        fm=dict(
+            company_address=[dd.short(a,70) for a in addr][:3], company_contacts=[dd.short(x,60) for x in contacts][:2],
+            company_tagline=(c.branding or {}).get('letterhead') or '',
+            entity_lines=dd.wrap(entity,236,10.5), entity_address=[tv('procuring_entity_address')] if tv('procuring_entity_address') else [],
+            closing=" ".join(x for x in [tv('closing_date'),tv('closing_time')] if x) or None,
+            signatory=signatory, contact=contact.split(',')[0].strip() if contact else None,
+            validity=validity,
+            security_line=(f"{sec.get('amount')}" + (f", valid for {sec.get('validity')}" if sec.get('validity') else '')) if sec.get('required') and sec.get('amount') else None,
+            packaging=dd.short(tv('submission_method') or '',70) or None)
+        rows=[("Tender price","As stated in the Form of Tender (see contents)"),
+              ("Discount",(f"{discount_text} - confirmed" if disc else f"{discount_text} - to be confirmed") if discount_text else "None offered"),
+              ("Tender validity",validity or "As required by the tender"),
+              ("Tender security",fm['security_line'] or ("Tender-securing declaration" if res.get('tender_security_route') and res['tender_security_route'].value=='declaration' else "As required by the tender")),
+              ("Time for completion"," - ".join(x for x in [tv('max_completion_period'),(f"our programme: {tech['working_days']} working days" if tech.get('working_days') else None)] if x) or "As stated in the tender"),
+              ("Authorised signatory",f"{signatory['name']}, {signatory['position']}" if signatory else "To be named (Stamps & signatures)"),
+              ("Bidding as",{'sole':'Sole tenderer','joint_venture':'Joint venture'}.get(bidder,bidder or 'Not stated')),
+              ("Addenda acknowledged",res['addenda_acknowledged'].value if res.get('addenda_acknowledged') else (tv('addenda') or 'None recorded'))]
+        fm['glance']=rows
+        fm['brand']=dict(primary=(c.branding or {}).get('primary'),accent=(c.branding or {}).get('accent'),logo=br.get('logo'))
+        fm['discount']=disc
+    return fm
+
+
+def compose(data,sections,opt,stage='draft',fm=None):
+    """Compose the designed tender (docs/BUILD6 page map): cover, covering letter, tender at a glance, contents and
+    compliance index, then each section behind its divider, every content page placed whole inside the page frame with
+    the running header and footer. Pages are numbered serially across volumes. Returns the volumes and the page-source
+    map (every placed page with its section, part and source). Nothing is drawn over source content."""
+    from . import document_design as dd
     if stage not in ('draft','execution'): raise ValueError('Invalid stage')
     if stage=='execution' and not data['can_prepare_execution']: raise ValueError('Examiner has unresolved release findings')
+    fm=fm or {}
+    br=dd.brand_from(opt['theme'],THEMES,fm.get('brand'))
     volumes=[]; current=[]
     for kind in opt['order']:
         if kind in opt['breaks'] and current: volumes.append(current); current=[]
         if sections.get(kind): current.append((kind,sections[kind]))
     if current: volumes.append(current)
     if not volumes: volumes=[[]]
-    out=[]; mapping=[]; global_offset=0
+    reqs=data.get('requirements') or []
+    # ---- pass 1: the plan (page numbers before any page is drawn)
+    plans=[]; g=0; secno=0
     for vn,group in enumerate(volumes,1):
-        entries=[]; offset=0
+        first=vn==1
+        entries=[]; rel=0; secs=[]
         for kind,parts in group:
-            entries.append(dict(level=1,title=TITLES[kind],rel=offset))
-            if opt['dividers']: offset+=1
+            secno+=1; secs.append(secno)
+            entries.append(dict(level=1,no=secno,title=TITLES[kind],rel=rel,kind=kind))
+            if opt['dividers']: rel+=1
             for part in parts:
-                entries.append(dict(level=2,title=part['title'],rel=offset,key=part['key']))
-                offset+=page_count(part['pdf'])
-        toc_n=len(toc_chunks(entries)); front=int(opt['cover'])+toc_n
-        for e in entries: e['page']=global_offset+front+e['rel']+1
+                n=page_count(part['pdf'])
+                entries.append(dict(level=2,title=part['title'],rel=rel,key=part['key'],n=n,part=part,kind=kind))
+                rel+=n
+        nfixed=int(opt['cover'])+(2 if first else 0)
+        for e in entries: e['page']=0
+        ntoc=len(dd.toc_chunks(dd.toc_rows(entries),True))
+        idx=[]
+        if first:
+            for r in reqs: idx.append(dict(ref=r.get('label') or '',requirement=dd.short(r.get('text') or '',140),evidence='',page='-',key=r.get('key')))
+        nidx=len(dd.index_chunks(idx)) if idx else 0
+        front=nfixed+ntoc+nidx
+        for e in entries: e['page']=g+front+e['rel']+1
+        plans.append(dict(vn=vn,group=group,entries=entries,front=front,ntoc=ntoc,nidx=nidx,idx=idx,secs=secs,size=front+rel))
+        g+=front+rel
+    total=g
+    # where each requirement is answered (first page) and by what
+    parts=[e for pl in plans for e in pl['entries'] if e['level']==2]
+    for pl in plans:
+        for row in pl['idx']:
+            hits=[e for e in parts if row['key'] in ((e['part'].get('source') or {}).get('requirement_keys') or [])
+                  or (row['ref'] and dd.clean_title(e['title']).startswith(row['ref']+':'))]
+            if hits:
+                row['page']=str(min(e['page'] for e in hits))
+                ev=[]
+                for e in hits:
+                    t=dd.clean_title(e['title']); t=t.split(':',1)[1].strip() if dd.code_of(t) else t
+                    t=t.split(' - ')[-1] if ' - ' in t else t
+                    if t not in ev: ev.append(t)
+                row['evidence']=dd.short('; '.join(ev),120)
+            else: row['evidence']='Not in this document' if stage=='execution' else 'To be provided'
+    fot=next((e['page'] for e in parts if re.search(r'form of tender',e['title'],re.I) and e['kind'] in ('forms','mandatory','qualification')),None)
+    # ---- pass 2: the pages
+    out=[]; mapping=[]; g=0
+    for pl in plans:
+        vn,group,entries=pl['vn'],pl['group'],pl['entries']
+        roles={}  # page index -> (section label, requirement label, header?)
         with fitz.open() as pdf:
-            if opt['cover']: cover_page(pdf,data,opt,vn,len(volumes),stage)
-            for chunk in toc_chunks(entries): toc_page(pdf,chunk,opt,vn)
-            if not opt['cover']:
-                # Even a no-cover draft is explicitly labelled; generated contents never imply release.
-                text(pdf[0],(43,92),'DRAFT — NOT FOR SUBMISSION' if stage=='draft' else 'TENDER SUBMISSION',10,rgb('#783D32'),True)
-            for ix,(kind,parts) in enumerate(group,1):
-                if opt['dividers']: divider_page(pdf,TITLES[kind],ix,opt)
-                for part in parts:
-                    first=len(pdf)+1; src=part['pdf']
+            if opt['cover']: dd.cover(pdf,data,fm,br,vn,len(plans),stage,total)
+            if vn==1:
+                dd.covering_letter(pdf,data,fm,br,stage,fot); roles[len(pdf)-1]=('Covering letter',None,False)
+                dd.glance(pdf,data,fm,br,fm.get('glance') or [])
+                roles[len(pdf)-1]=('Front matter',None,True)
+            front_refs='Covering letter 2 - Tender at a glance 3' + (f' - Compliance index {g+int(opt["cover"])+2+pl["ntoc"]+1}' if pl['nidx'] else '') if vn==1 else ''
+            for k,chunk in enumerate(dd.toc_chunks(dd.toc_rows(entries),True)):
+                dd.contents(pdf,chunk,k==0,br,front_refs); roles[len(pdf)-1]=('Front matter - Contents',None,True)
+            if pl['idx']:
+                for k,chunk in enumerate(dd.index_chunks(pl['idx'])):
+                    dd.compliance_index(pdf,chunk,k==0,br); roles[len(pdf)-1]=('Front matter - Compliance index',None,True)
+            si=0
+            for kind,ps in group:
+                no=pl['secs'][si]; si+=1
+                mine=[e for e in entries if e['level']==2 and e['kind']==kind]
+                if opt['dividers']:
+                    items=[]; seen=set()
+                    for e in mine:
+                        t=dd.clean_title(e['title']); code=dd.code_of(t); label=t.split(':',1)[1].strip() if code else t
+                        if (code or label) in seen: continue
+                        seen.add(code or label); items.append((code,label,e['page']))
+                    dd.divider(pdf,no,TITLES[kind],items,br)
+                for e in mine:
+                    part=e['part']; first_=len(pdf)+1; src=part['pdf']
+                    t=dd.clean_title(part['title'])
+                    label=t if kind in ('mandatory','qualification','evidence') else None
                     with fitz.open(stream=src,filetype='pdf') as original:
-                        pdf.insert_pdf(original,links=False,annots=True,widgets=True)
-                    last=len(pdf); mapping.append(dict(volume=vn,section=kind,key=part['key'],title=part['title'],page_from=first,page_to=last,global_from=global_offset+first,global_to=global_offset+last,sha256=sha(src),source=part.get('source',{})))
-            toc=[[e['level'],e['title'],e['page']-global_offset] for e in entries]
+                        for i in range(len(original)):
+                            dd.place(pdf,original,i,label)
+                            roles[len(pdf)-1]=(f"{no} - {TITLES[kind]}",label,True)
+                    last=len(pdf)
+                    mapping.append(dict(volume=vn,section=kind,key=part['key'],title=part['title'],page_from=first_,page_to=last,global_from=g+first_,global_to=g+last,sha256=sha(src),source=part.get('source',{})))
+            for i,(sec,label,head) in roles.items():
+                dd.stamp(pdf[i],br,data['company'],data.get('reference'),sec,g+i+1,total,stage,label,head)
+            toc=[]
+            for e in entries:
+                toc.append([e['level'],f"{e['no']} {e['title']}" if e['level']==1 else dd.clean_title(e['title']),max(1,e['page']-g)])
             if toc: pdf.set_toc(toc)
-            pdf.set_page_labels([{'startpage':0,'prefix':'','style':'D','firstpagenum':global_offset+1}])
-            pdf.set_metadata({'title':str(data['tender'])[:500],'author':str(data['company'])[:200],'subject':stage,'creator':'ONE STUDIO Build 5'})
-            if opt['numbering']=='margin':
-                # Create visual pages with a new 22pt bottom margin; never draw over source content.
-                # This explicitly changes the page representation and does not preserve PDF widgets/signatures.
-                with fitz.open() as numbered:
-                    for i,old in enumerate(pdf):
-                        p=numbered.new_page(width=old.rect.width,height=old.rect.height+22)
-                        p.show_pdf_page(fitz.Rect(0,0,old.rect.width,old.rect.height),pdf,i)
-                        text(p,(max(8,old.rect.width-75),old.rect.height+15),str(global_offset+i+1),9)
-                    if toc: numbered.set_toc(toc)
-                    numbered.set_page_labels([{'startpage':0,'prefix':'','style':'D','firstpagenum':global_offset+1}]); numbered.set_metadata(pdf.metadata)
-                    raw=numbered.tobytes(garbage=3,deflate=True)
-            else: raw=pdf.tobytes(garbage=3,deflate=True)
-            out.append(dict(name=f'volume-{vn:02d}.pdf',pdf=raw,pages=len(pdf),global_from=global_offset+1,sha256=sha(raw)))
-            global_offset+=len(pdf)
+            pdf.set_page_labels([{'startpage':0,'prefix':'','style':'D','firstpagenum':g+1}])
+            pdf.set_metadata({'title':str(data['tender'])[:500],'author':str(data['company'])[:200],'subject':stage,'creator':'AutoBonds Studio Build 6'})
+            raw=pdf.tobytes(garbage=3,deflate=True)
+            out.append(dict(name=f'volume-{vn:02d}.pdf',pdf=raw,pages=len(pdf),global_from=g+1,sha256=sha(raw)))
+            g+=len(pdf)
     return out,mapping
 
 
@@ -860,12 +981,26 @@ def compile_package(jid,org,opt,progress=None):
         if item['kind']=='technical': sections['technical'].append(item)
     if progress: progress('Composing volumes, contents and bookmarks')
     opt,applied=enforce(opt,data)
-    draft,mapping=compose(data,sections,opt,'draft')
+    fm=front_matter(jid,org,data)
+    from . import document_design as dd
+    summary=None
+    if 'pricing_xlsx' in blobs and sections.get('pricing'):
+        try:
+            from .models import QsRun
+            with session_scope() as s_:
+                run_=s_.get(QsRun,(data.get('pricing') or {}).get('run_id') or 0); sid=run_.service_id if run_ else None
+            bills=dd.bills_from_items(qs.items(sid)) if sid else dd.bills_from_workbook(blobs['pricing_xlsx'])
+            if bills:
+                summary=dict(kind='pricing',title='Grand summary',key='boq-grand-summary',pdf=dd.boq_summary_pdf(data,fm,dd.brand_from(opt['theme'],THEMES,fm.get('brand')),bills,fm.get('discount')),source={'generated':'grand summary from the priced workbook'})
+                sections['pricing'].insert(0,summary)
+        except Exception: summary=None  # the priced bills still go in; the summary is an addition
+    draft,mapping=compose(data,sections,opt,'draft',fm)
     exec_sections=section_inputs(data,blobs,[x for x in inputs if x['kind']=='forms'],opt,stage='execution')
     for item in inputs:
         if item['kind']=='technical': exec_sections['technical'].append(item)
+    if summary: exec_sections['pricing'].insert(0,summary)
     exec_sections={k:[x for x in v if not (x.get('source') or {}).get('placeholder')] for k,v in exec_sections.items()}
-    execution,execution_map=compose(data,exec_sections,opt,'execution') if data['can_prepare_execution'] else ([],[])
+    execution,execution_map=compose(data,exec_sections,opt,'execution',fm) if data['can_prepare_execution'] else ([],[])
     from . import execution as xe
     with session_scope() as s:
         j,_,t=owned(s,jid,org)

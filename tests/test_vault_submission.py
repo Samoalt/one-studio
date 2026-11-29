@@ -167,6 +167,8 @@ def test_kajiado_draft_package(engine_url, capsys):
     assert "Tender security (to be inserted)" in titles
     vol = client.get(f"/jobs/{jid}/submission/{rid}/download/draft-volume-01.pdf")
     assert vol.status_code == 200
+    if os.getenv("SAVE_DRAFT_PDF"):
+        open(os.environ["SAVE_DRAFT_PDF"], "wb").write(vol.content)
     with fitz.open(stream=vol.content, filetype="pdf") as d:
         n = len(d)
         assert "DRAFT" in d[0].get_text() and d.get_toc()

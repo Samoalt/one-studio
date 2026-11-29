@@ -151,8 +151,10 @@ def test_execution_mode_end_to_end(engine_url):
     kinds = [p["kind"] for p in plan["placements"]]
     assert kinds.count("signature") >= 1 and kinds.count("stamp") >= 1, plan["placements"]
     assert kinds.count("initial") == npages  # every page of the execution copy
-    sig = next(p for p in plan["placements"] if p["kind"] == "signature")
-    assert sig["section"] and sig["rect"][0] > 30
+    assert any(p["kind"] == "signature" and p["page"] == 2 for p in plan["placements"])  # the covering letter is signed too
+    assert any(p["kind"] == "stamp" and p["page"] == 2 for p in plan["placements"])
+    sig = next(p for p in plan["placements"] if p["kind"] == "signature" and p["section"])
+    assert sig["rect"][0] > 30
 
     # ---- execution mode: review before signing
     page = client.get(f"/jobs/{jid}/submission/{rid}/execution")
@@ -328,3 +330,15 @@ def test_technical_exports_and_cost_reconciliation():
         assert pdf_.status_code == 200 and pdf_.content[:5] == b"%PDF-"
         if os.getenv("SAVE_TECH_PDF"):
             open(os.environ["SAVE_TECH_PDF"], "wb").write(pdf_.content)
+
+
+def test_designed_document_grand_summary_equals_the_priced_total():
+    from app import document_design as dd
+    from app.models import QsRun
+    with session_scope() as s:
+        run = s.query(QsRun).filter(QsRun.status == "completed", QsRun.service_id.isnot(None)).order_by(QsRun.id.desc()).first()
+        if not run:
+            pytest.skip("no priced bill in this run")
+        sid, total = run.service_id, run.total
+    bills = dd.bills_from_items(qs.items(sid))
+    assert bills and abs(sum(a for _, a, _ in bills) - float(total)) < 1.0
