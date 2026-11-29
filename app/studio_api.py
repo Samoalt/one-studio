@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import date
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
@@ -137,16 +138,33 @@ async def _company_files(cid, files):
 
 # ------------------------------------------------------------------ projects (AutoCompile)
 @router.post("/api/v2/projects")
-async def new_project(request: Request, title: str = Form(...), company_id: str = Form(""), new_company: str = Form(""),
+async def new_project(request: Request, title: str = Form(""), company_id: str = Form(""), new_company: str = Form(""),
                       mode: str = Form("Independent"), partner: str = Form(""), signatory: str = Form(""), declaration: str = Form("Unknown"),
-                      scope: str = Form("complete"), instructions: str = Form(""),
+                      scope: str = Form("complete"), instructions: str = Form(""), tender_id: str = Form(""), market_id: str = Form(""),
                       tender_files: list[UploadFile] = File(default=[]), company_files: list[UploadFile] = File(default=[])):
+    """A new project: for a tender already in My tenders (tender_id), a tender from the market feed (market_id — taken
+    into My tenders, its documents fetched from the portal), or uploaded tender documents."""
     org, actor, role = _org(request)
     _no_viewer(role)
+    files = [f for f in tender_files if f and f.filename]
+    picked = None
+    if tender_id.strip() or market_id.strip():
+        from . import market_routes
+        with session_scope() as s:
+            if tender_id.strip():
+                t = s.get(Tender, int(tender_id) if tender_id.strip().isdigit() else 0)
+                if not t or t.org_id != org:
+                    raise HTTPException(404, "Tender not found in your tenders")
+                picked = t.id
+            else:
+                if not market_id.strip().isdigit():
+                    raise HTTPException(422, "Unknown market tender")
+                picked, _ = market_routes.take_into_office(s, org, int(market_id), actor)
+            title = title.strip() or s.get(Tender, picked).title
     if len(title.strip()) < 3:
         raise HTTPException(422, "Name the tender")
-    if not [f for f in tender_files if f and f.filename]:
-        raise HTTPException(422, "Add the tender documents: Studio reads the tender itself, it does not guess it")
+    if not picked and not files:
+        raise HTTPException(422, "Choose a tender, or add the tender documents: Studio reads the tender itself, it does not guess it")
     with session_scope() as s:
         if new_company.strip():
             c = Company(name=new_company.strip()[:300], org_id=org)
@@ -158,13 +176,18 @@ async def new_project(request: Request, title: str = Form(...), company_id: str 
             if not c or c.org_id != org:
                 raise HTTPException(404, "Company not found")
             cid = c.id
-        t = Tender(org_id=org, title=title.strip()[:500])
-        s.add(t)
-        s.flush()
-        tid = t.id
-    for f in tender_files:
-        if f and f.filename:
-            store_upload("tender", tid, f.filename, await f.read())
+        if picked:
+            tid = picked
+            same = s.query(Project).filter_by(org_id=org, tender_id=tid, company_id=cid).order_by(Project.id).first()
+            if same:  # this company already has a project for this tender: open it, never a second one
+                return {"id": same.id, "existing": True}
+        else:
+            t = Tender(org_id=org, title=title.strip()[:500])
+            s.add(t)
+            s.flush()
+            tid = t.id
+    for f in files:  # with a chosen tender these are addenda added to it
+        store_upload("tender", tid, f.filename, await f.read())
     await _company_files(cid, company_files)
     intake = dict(mode=mode, partner=partner.strip(), signatory=signatory.strip(), declaration=declaration, instructions=instructions.strip())
     try:
@@ -501,3 +524,65 @@ def actions(request: Request):
 def favicon():
     from fastapi.responses import FileResponse
     return FileResponse(os.path.join(os.path.dirname(__file__), "static", "studio", "favicon-32.png"), media_type="image/png")
+
+
+@router.get("/api/v2/tender-search")
+def tender_search(request: Request, q: str = ""):
+    """For the wizard's first step: tenders already in My tenders, and tenders published on the portal (the AutoBonds
+    market feed), best matched on the tender number. An empty query lists your most recent tenders."""
+    from . import market, office
+    from .market_routes import norm_ref
+    from .models import MarketTender
+    org, _, _ = _org(request)
+    qn, ql = norm_ref(q), q.strip().lower()
+    looks_like_ref = bool(re.search(r"[/\\-]|\d", ql))  # a tender number: matched on the number, not on words
+    words = [w for w in re.findall(r"[a-z]{3,}", ql)]
+
+    def score(ref, title, entity=""):
+        r = norm_ref(ref)
+        if qn and r and r == qn:
+            return 100
+        if len(qn) >= 3 and r and r.startswith(qn):
+            return 90
+        if len(qn) >= 4 and r and qn in r:
+            return 80
+        if looks_like_ref and len(qn) >= 4:
+            return 0
+        hay = f"{title or ''} {entity or ''} {ref or ''}".lower()
+        if words and all(re.search(r"\b" + re.escape(w), hay) for w in words):  # each word at the start of a word
+            return 40
+        return 0
+
+    with session_scope() as s:
+        mine = []
+        projects = {}
+        for p in s.query(Project).filter_by(org_id=org).all():
+            projects.setdefault(p.tender_id, []).append(p.company_id)
+        cos = {c.id: c.name for c in s.query(Company).filter_by(org_id=org).all()}
+        for t in s.query(Tender).filter_by(org_id=org).order_by(Tender.id.desc()).all():
+            o = t.office or {}
+            if o.get("superseded_by"):
+                continue
+            sc = score(t.reference, t.title, o.get("procuring_entity")) if q.strip() else 1
+            if not sc:
+                continue
+            c = office.closing_of(s, t)
+            mine.append(dict(kind="mine", id=t.id, title=t.title, reference=t.reference or "", entity=o.get("procuring_entity") or "",
+                             closing=office.fmt_date(c), past=bool(c and c < date.today()), score=sc,
+                             documents=s.query(Document).filter_by(owner_type="tender", owner_id=t.id).count(), fetching=bool(o.get("fetching")),
+                             bidders=sorted({cos.get(x, "") for x in projects.get(t.id, []) if cos.get(x)}), market_id=o.get("market_id")))
+        mine.sort(key=lambda x: (-x["score"], x["past"]))
+        have = {x["market_id"] for x in mine if x.get("market_id")}
+        feed = []
+        if q.strip():
+            mapped = market.mine_map(s, org)
+            for t in s.query(MarketTender).filter(MarketTender.active.is_(True)).all():
+                sc = score(t.reference, t.title, t.entity)
+                if sc and t.id not in have:
+                    c = office.parse_date(t.closes_on)
+                    feed.append(dict(kind="market", id=t.id, title=t.title.title() if t.title.isupper() else t.title, reference=t.reference or "",
+                                     entity=t.entity or "", closing=office.fmt_date(c), past=bool(c and c < date.today()), score=sc,
+                                     documents=len(t.documents or []), in_mine=mapped.get(t.id), category=t.category or ""))
+            feed.sort(key=lambda x: (-x["score"], x["past"], x["closing"]))
+        cov = s.query(MarketTender).filter(MarketTender.active.is_(True)).count()
+    return {"mine": mine[:8], "market": feed[:10], "market_size": cov}

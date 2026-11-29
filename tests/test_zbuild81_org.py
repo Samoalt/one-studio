@@ -342,3 +342,31 @@ def test_a_company_profile_bundle_never_expires_its_certificates_do():
         titles = [a["title"] for a in office.actions(s, org)]
         assert not any("company profile" in x.lower() for x in titles)
         assert any("tax compliance" in x.lower() for x in titles)
+
+
+def test_consolidation_of_two_read_companies_merges_their_identities():
+    """Both records already read (each has its own company identity and the same director): consolidation must not
+    collide on the knowledge graph's one-live-identity-per-key rule (the 1.8.1 Internal Server Error)."""
+    from app import kgraph
+    from app.models import Entity, EntityMerge
+    c, org, cids = _office()
+    a = int(c.post("/companies", data={"name": "Pavicon (k) limited"}, follow_redirects=False).headers["location"].rsplit("/", 1)[1])
+    b = int(c.post("/companies", data={"name": "PAVICON (K) LIMITED"}, follow_redirects=False).headers["location"].rsplit("/", 1)[1])
+    with session_scope() as s:
+        for cid in (a, b):
+            s.add(CompanyFact(company_id=cid, version=1, entity_type="company", entity_name="Pavicon", attribute="registration_number", value="PVT-AAA9XY", method="manual"))
+            s.add(CompanyFact(company_id=cid, version=1, entity_type="person", entity_name="John Kamau", attribute="role", value="Director", method="manual"))
+    for cid in (a, b):
+        kgraph.sync_entities(cid)
+    with session_scope() as s:
+        assert s.query(Entity).filter_by(company_id=b, kind="company").count() == 1
+    r = c.post("/reconcile/companies", data={"keep": a, "merge": b}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith(f"/companies/{a}?msg="), r.headers.get("location")
+    with session_scope() as s:
+        live = s.query(Entity).filter_by(company_id=a, merged_into=None).all()
+        keys = [(e.kind, e.key) for e in live]
+        assert len(keys) == len(set(keys)) and ("company", "company") in keys
+        assert s.query(Entity).filter_by(company_id=b).count() == 0
+        assert s.query(EntityMerge).filter_by(company_id=a, action="merge").count() >= 2  # the company and the director
+        assert s.get(Company, b).merged_into == a
+    assert c.get(f"/companies/{a}").status_code == 200 and c.get(f"/companies/{a}/people").status_code == 200

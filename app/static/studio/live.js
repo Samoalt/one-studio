@@ -72,7 +72,7 @@ function afterEntry() {
   if (entryJob === 'Add my company' || entryJob === 'Add my first company') { companyList(); addCompany(); return; }
   if (entryJob === 'Find opportunities' || entryIntent === 'Find opportunities') { opportunities(); return; }
   if (entryIntent || entryFileObjs.length || entryJob === 'Prepare a tender') {
-    startWizard(entryIntent); draft.files = entryFiles.slice(); draft._files = { files: entryFileObjs.slice(), companyFiles: [] };
+    startWizard(entryIntent); draft.files = entryFiles.slice(); draft._files = { files: entryFileObjs.slice(), companyFiles: [] }; if (entryFiles.length) { draft.tmode = 'upload'; wizard(); }
     if (entryFileObjs.length) draft.title = entryFileObjs[0].name.replace(/\.[^.]+$/, '');
     if (entryIntent === 'Price a BoQ') draft.scope = 'Price the BoQ';
     wizard();
@@ -133,10 +133,81 @@ fileAdd = function (k, el) { draft._files[k].push(...el.files); draft[k].push(..
     }
   };
 }
+/* 1.8.3 — step 1: find the tender by its number (your tenders, or the national portal via the AutoBonds feed), or upload */
+{
+  const _wiz2 = wizard;
+  let tsTimer = null, tsSeq = 0, TS = { mine: [], market: [] };
+  const st = () => { if (document.getElementById('tsStyle')) return; const s = document.createElement('style'); s.id = 'tsStyle'; s.textContent = `
+    .ts-seg{display:inline-flex;gap:4px;padding:4px;border:1px solid var(--line-control,#d9dcd6);border-radius:12px;margin:6px 0 18px}
+    .ts-seg button{border:0;background:transparent;min-height:0;padding:8px 14px;border-radius:9px;font-weight:600}
+    .ts-seg button.on{background:var(--ink,#111);color:#fff}
+    .ts-res{margin-top:12px;display:flex;flex-direction:column;gap:6px;max-height:420px;overflow:auto}
+    .ts-g{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-muted,#667);margin:12px 0 2px;font-weight:600}
+    .ts-i{display:block;flex-shrink:0;width:100%;height:auto!important;white-space:normal;line-height:1.3;text-align:left;border:1px solid var(--line-control,#d9dcd6);border-radius:12px;padding:12px 14px;background:#fff;min-height:0;cursor:pointer}
+    .ts-i:hover{border-color:var(--studio-teal,#2fa9c4)}.ts-i b{display:block;font-size:15px;line-height:1.35}
+    .ts-i small{display:block;color:var(--ink-muted,#667);margin-top:3px;font-weight:400}
+    .ts-i .ref{font-family:var(--font-mono,monospace);font-size:12.5px}
+    .ts-pick{border:2px solid var(--studio-teal,#2fa9c4);border-radius:14px;padding:16px 18px;background:#f4fafb}
+    .ts-tag{display:inline-block;font-size:12px;padding:2px 9px;border-radius:999px;background:#e2f1f5;color:#0e5c72;margin-right:6px;font-weight:600}
+    .ts-tag.g{background:#e4f3e8;color:#1f6b3d}.ts-tag.w{background:#fff2d2;color:#7a5000}`; document.head.appendChild(s); };
+  const line = x => [x.reference ? `<span class="ref">${esc(x.reference)}</span>` : '', esc(x.entity || ''), x.closing ? (x.past ? 'closed ' : 'closes ') + esc(x.closing) : ''].filter(Boolean).join(' · ');
+  const item = (x, i) => `<button type="button" class="ts-i" onclick="tsPick('${x.kind}',${i})"><b>${esc(x.title)}</b><small>${line(x)}</small><small>${x.kind === 'mine'
+      ? `<span class="ts-tag g">In your tenders</span>${x.documents} document${x.documents === 1 ? '' : 's'}${x.bidders && x.bidders.length ? ' · already prepared for ' + esc(x.bidders.join(', ')) : ''}`
+      : `<span class="ts-tag">On the portal</span>${x.documents} document${x.documents === 1 ? '' : 's'} · Studio fetches them${x.category ? ' · ' + esc(x.category) : ''}`}${x.past ? ' <span class="ts-tag w">Closing date passed</span>' : ''}</small></button>`;
+  window.tsRender = function () {
+    const el = document.getElementById('tsres'); if (!el) return;
+    const q = (draft.tq || '').trim();
+    let h = '';
+    if (TS.mine.length) h += `<div class="ts-g">${q ? 'In your tenders' : 'Your recent tenders'}</div>` + TS.mine.map(item).join('');
+    if (q && TS.market.length) h += `<div class="ts-g">Published on the national portal</div>` + TS.market.map(item).join('');
+    if (q && !TS.mine.length && !TS.market.length) h += `<p class="muted" style="margin:10px 0 0">No tender matches “${esc(q)}” in your tenders or among the ${TS.market_size || 0} open tenders on the portal. Check the number, or upload the documents.</p>`;
+    if (!q && !TS.mine.length) h += `<p class="muted" style="margin:10px 0 0">Type a tender number to search ${TS.market_size ? TS.market_size + ' open tenders on the national portal' : 'the national portal'}.</p>`;
+    el.innerHTML = h;
+  };
+  window.tsSearch = function (v) {
+    draft.tq = v; clearTimeout(tsTimer);
+    const mine = ++tsSeq;
+    tsTimer = setTimeout(async () => { try { const r = await API.get('/api/v2/tender-search?q=' + encodeURIComponent(v || '')); if (mine === tsSeq) { TS = r; tsRender(); } } catch (e) { fail(e); } }, 220);
+  };
+  window.tsPick = function (kind, i) { const x = (kind === 'mine' ? TS.mine : TS.market)[i]; if (!x) return; draft.pick = x; draft.title = x.title; wizard(); };
+  window.tsMode = function (m) { draft.tmode = m; if (m === 'upload') { draft.pick = null; if (draft.title && !draft._files.files.length) draft.title = ''; } wizard(); };
+  wizard = function () {
+    _wiz2();
+    if (w === 4) {
+      const pm = [...document.querySelectorAll('#app .wizard .card p.muted')].find(p => /tender files/.test(p.textContent));
+      if (pm && draft.pick) pm.textContent = draft.pick.kind === 'mine' ? `Tender from your tenders · ${draft.pick.documents} document(s) · ${draft.companyFiles.length} additional company files`
+        : `Tender from the national portal · its ${draft.pick.documents} document(s) are fetched when you start · ${draft.companyFiles.length} additional company files`;
+      return;
+    }
+    if (w !== 0) return;
+    st();
+    const card = document.querySelector('#app .wizard .card'); if (!card) return;
+    const nav = card.querySelector(':scope > .row:last-child');
+    [...card.children].forEach(c => { if (c !== nav) c.remove(); });
+    const mode = draft.tmode || 'find';
+    let body = `<h1>What are we bidding for?</h1><p class="muted">Find the tender by its number — in your tenders or among the tenders published on the national portal — or upload its documents.</p>
+      <div class="ts-seg"><button type="button" class="${mode === 'find' ? 'on' : ''}" onclick="tsMode('find')">Find by tender number</button><button type="button" class="${mode === 'upload' ? 'on' : ''}" onclick="tsMode('upload')">Upload the documents</button></div>`;
+    if (mode === 'find' && draft.pick) {
+      const x = draft.pick;
+      body += `<div class="ts-pick"><span class="ts-tag ${x.kind === 'mine' ? 'g' : ''}">${x.kind === 'mine' ? 'In your tenders' : 'From the national portal'}</span>${x.past ? '<span class="ts-tag w">Closing date passed</span>' : ''}
+        <h2 style="margin:10px 0 4px;font-size:21px">${esc(x.title)}</h2><p class="muted" style="margin:0">${line(x)}</p>
+        <p class="muted" style="margin:8px 0 0">${x.kind === 'mine' ? `${x.documents} tender document${x.documents === 1 ? '' : 's'} already in Studio.` : `Studio fetches its ${x.documents} document${x.documents === 1 ? '' : 's'} from the portal, adds the tender to your tenders and reads it.`}</p>
+        <button type="button" style="margin-top:12px" onclick="draft.pick=null;draft.title='';wizard()">Choose another tender</button></div>`;
+    } else if (mode === 'find') {
+      body += `<div class="field"><label>Tender number</label><input id="tq" value="${esc(draft.tq || '')}" placeholder="e.g. KPA/070/2025-26 — or words from the tender name" oninput="tsSearch(this.value)" autocomplete="off"></div><div class="ts-res" id="tsres"></div>`;
+    } else {
+      body += `<div class="field"><label>Tender / project name</label><input value="${esc(draft.title)}" oninput="update('title',this.value)" placeholder="Enter tender name"></div>
+        <div class="drop"><label>Upload tender documents</label><input type="file" multiple accept=".pdf,.docx,.xlsx,.xls" onchange="fileAdd('files',this)">${draft.files.map(f => `<p>✓ ${esc(f)}</p>`).join('')}</div>`;
+    }
+    nav.insertAdjacentHTML('beforebegin', body);
+    if (mode === 'find' && !draft.pick) { const i = document.getElementById('tq'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } tsSearch(draft.tq || ''); }
+  };
+}
 const SCOPE = { 'Complete tender response': 'complete', 'Check whether we qualify': 'qualify', 'Price the BoQ': 'price', 'Prepare the technical proposal': 'technical' };
 nextWizard = async function () {
-  if (w === 0 && !draft.title.trim()) { toast('Enter a tender name', true); return; }
-  if (w === 0 && !draft._files.files.length) { toast('Add the tender documents: Studio reads the tender itself', true); return; }
+  if (w === 0 && (draft.tmode || 'find') === 'find' && !draft.pick) { toast('Search for the tender by its number and choose it — or upload its documents', true); return; }
+  if (w === 0 && draft.tmode === 'upload' && !draft.title.trim()) { toast('Enter a tender name', true); return; }
+  if (w === 0 && draft.tmode === 'upload' && !draft._files.files.length) { toast('Add the tender documents: Studio reads the tender itself', true); return; }
   if (w === 1 && !draft.company) { toast('Choose which company is bidding', true); return; }
   if (w === 1 && draft.company === 'New company' && !draft.newName?.trim()) { toast('Enter the legal company name', true); return; }
   if (w < 4) { w++; wizard(); return; }
@@ -146,7 +217,8 @@ nextWizard = async function () {
   else fd.append('company_id', (COS.find(c => c.name === draft.company) || {}).id || '');
   fd.append('mode', draft.mode); fd.append('partner', draft.partner || ''); fd.append('signatory', draft.signatory || '');
   fd.append('declaration', draft.declaration); fd.append('scope', SCOPE[draft.scope] || 'complete'); fd.append('instructions', draft.instructions || '');
-  draft._files.files.forEach(f => fd.append('tender_files', f, f.name));
+  if (draft.pick && (draft.tmode || 'find') === 'find') fd.append(draft.pick.kind === 'mine' ? 'tender_id' : 'market_id', draft.pick.id);
+  else draft._files.files.forEach(f => fd.append('tender_files', f, f.name));
   draft._files.companyFiles.forEach(f => fd.append('company_files', f, f.name));
   const btn = document.querySelector('#app .wizard button.primary'); if (btn) { btn.disabled = true; btn.textContent = 'Uploading…'; }
   try { const r = await API.form('/api/v2/projects', fd); await loadMe(); openProject(r.id); }

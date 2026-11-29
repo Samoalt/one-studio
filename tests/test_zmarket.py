@@ -166,3 +166,30 @@ def test_partial_when_the_feed_cannot_be_paged(monkeypatch):
     assert r["status"] == "partial" and r["fetched"] == 25 and r["total"] == 495
     with session_scope() as s:
         assert "MARKET_FEED_PAGE_PARAM" in market.last_sync(s, "tenders").error
+
+
+def test_wizard_finds_a_tender_by_number_and_starts_from_it(feed):
+    from app.models import Company, Project
+    c, org, cids = _office()
+    market.sync("tenders")
+    r = c.get("/api/v2/tender-search?q=MKT/7/2026").json()
+    assert r["market"] and r["market"][0]["reference"] == "MKT/7/2026-27" and r["market"][0]["score"] >= 90
+    assert not any(x["reference"] == "MKT/17/2026-27" for x in r["market"][:1])
+    assert c.get("/api/v2/tender-search?q=nakuru").json()["market"] == []  # words match at word starts only
+    mid = r["market"][0]["id"]
+    # from the portal: taken into My tenders (documents fetched by the worker), then the project starts
+    p = c.post("/api/v2/projects", data={"market_id": str(mid), "company_id": str(cids[0])}).json()
+    with session_scope() as s:
+        pr = s.get(Project, p["id"])
+        t = s.get(Tender, pr.tender_id)
+        assert t.org_id == org and t.office["market_id"] == mid and pr.company_id == cids[0]
+        assert t.title == "Supply And Delivery Of Laboratory Reagents Lot 7"
+    # the same tender is now found in My tenders, and the same company never gets a second project for it
+    r2 = c.get("/api/v2/tender-search?q=MKT/7/2026-27").json()
+    assert r2["mine"] and r2["mine"][0]["id"] == t.id and not any(x["id"] == mid for x in r2["market"])
+    again = c.post("/api/v2/projects", data={"tender_id": str(t.id), "company_id": str(cids[0])}).json()
+    assert again == {"id": p["id"], "existing": True}
+    other = c.post("/api/v2/projects", data={"tender_id": str(t.id), "company_id": str(cids[1])}).json()
+    assert other["id"] != p["id"]
+    # nothing chosen and nothing uploaded: refused
+    assert c.post("/api/v2/projects", data={"title": "Something", "company_id": str(cids[0])}).status_code == 422

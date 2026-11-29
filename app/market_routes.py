@@ -182,7 +182,9 @@ def analytics(s, live: list, today: date) -> dict:
     top_entities = s.query(A.entity, func.count(A.id), func.sum(A.value)).filter(A.awarded_on >= since, A.value.isnot(None)).group_by(A.entity).order_by(func.sum(A.value).desc()).limit(10).all()
     top_suppliers = s.query(A.supplier, func.count(A.id), func.sum(A.value)).filter(A.awarded_on >= since, A.value.isnot(None)).group_by(A.supplier).order_by(func.sum(A.value).desc()).limit(10).all()
     sector_awards = s.query(A.sector, func.count(A.id), func.sum(A.value)).filter(A.awarded_on >= since).group_by(A.sector).all()
-    months = s.query(func.substr(A.awarded_on, 1, 7), func.count(A.id), func.sum(A.value)).filter(A.awarded_on >= (today - timedelta(days=400)).isoformat()).group_by(func.substr(A.awarded_on, 1, 7)).all()
+    from sqlalchemy import literal_column
+    month = func.substr(A.awarded_on, literal_column("1"), literal_column("7")).label("month")  # same SQL text in SELECT and GROUP BY (Postgres)
+    months = s.query(month, func.count(A.id), func.sum(A.value)).filter(A.awarded_on >= (today - timedelta(days=400)).isoformat()).group_by(month).all()
     months = sorted([(m, n, v or 0) for m, n, v in months if m])[-12:]
     return dict(live_n=len(live), closing7=len([t for t in live if t.closes_on and t.closes_on <= (today + timedelta(days=7)).isoformat()]),
                 new7=len([t for t in live if t.published_on and t.published_on >= (today - timedelta(days=7)).isoformat()]),
@@ -361,33 +363,44 @@ def read_now(request: Request, mid: int):
 def adopt(request: Request, mid: int):
     """Take a published tender into My tenders: one tender record for the office (the same reference is never taken
     twice), its documents fetched from the portal and read by Studio. The bidding company is chosen afterwards."""
-    from .preparation import enqueue
-    org = request.state.org_id
     if request.state.role == "viewer":
         raise HTTPException(403, "Viewers cannot add tenders")
     with session_scope() as s:
-        m = _get(s, mid)
-        existing = market.mine_map(s, org).get(mid)
-        if not existing and m.reference:
-            ref = re.sub(r"[^a-z0-9]", "", m.reference.lower())
-            existing = next((t.id for t in s.query(Tender).filter_by(org_id=org).all() if ref and re.sub(r"[^a-z0-9]", "", (t.reference or "").lower()) == ref), None)
-            if existing:
-                t = s.get(Tender, existing)
-                t.office = dict(t.office or {}, market_id=mid)
-        if existing:
-            return RedirectResponse(f"/opportunities/{existing}?msg=" + quote("This tender is already in your tenders."), status_code=303)
-        t = Tender(org_id=org, title=(m.title.title() if m.title.isupper() else m.title)[:500], reference=m.reference, status="notice",
-                   office=dict(shortlisted=True, market_id=mid, procuring_entity=m.entity, closing_date=m.closes_on, sector=OFFICE_SECTOR.get(m.sector or "other"),
-                               source="AutoBonds tender feed", fetching=True, notice=f"Published {office.fmt_date(office.parse_date(m.published_on))}; "
-                               f"{m.category or ''} · {m.method or ''}".strip()))
-        s.add(t)
-        s.flush()
-        tid = t.id
-        s.query(MarketWatch).filter_by(org_id=org, market_tender_id=mid).delete()
-        s.add(MarketWatch(org_id=org, market_tender_id=mid, added_by=_actor(request)))
-        enqueue(s, "market_adopt", None, {"tender_id": tid, "market_id": mid})
-        office.audit(s, org, _actor(request), "market.adopt", tender=tid, market_id=mid)
+        tid, existed = take_into_office(s, request.state.org_id, mid, _actor(request))
+    if existed:
+        return RedirectResponse(f"/opportunities/{tid}?msg=" + quote("This tender is already in your tenders."), status_code=303)
     return RedirectResponse(f"/opportunities/{tid}?msg=" + quote("Added to your tenders. Studio is fetching the tender documents from the portal and will read them; choose the bidding company below."), status_code=303)
+
+
+def norm_ref(v: str | None) -> str:
+    return re.sub(r"[^a-z0-9]", "", (v or "").lower())
+
+
+def take_into_office(s, org: int, mid: int, actor: str) -> tuple[int, bool]:
+    """(the office's tender id, whether it already existed). Shared by Opportunities and the AutoCompile wizard."""
+    from .preparation import enqueue
+    m = _get(s, mid)
+    existing = market.mine_map(s, org).get(mid)
+    if not existing and m.reference and norm_ref(m.reference):
+        ref = norm_ref(m.reference)
+        existing = next((t.id for t in s.query(Tender).filter_by(org_id=org).all()
+                         if norm_ref(t.reference) == ref and not (t.office or {}).get("superseded_by")), None)
+        if existing:
+            t = s.get(Tender, existing)
+            t.office = dict(t.office or {}, market_id=mid)
+    if existing:
+        return existing, True
+    t = Tender(org_id=org, title=(m.title.title() if m.title.isupper() else m.title)[:500], reference=m.reference, status="notice",
+               office=dict(shortlisted=True, market_id=mid, procuring_entity=m.entity, closing_date=m.closes_on, sector=OFFICE_SECTOR.get(m.sector or "other"),
+                           source="AutoBonds tender feed", fetching=True, notice=f"Published {office.fmt_date(office.parse_date(m.published_on))}; "
+                           f"{m.category or ''} · {m.method or ''}".strip()))
+    s.add(t)
+    s.flush()
+    if not s.query(MarketWatch).filter_by(org_id=org, market_tender_id=mid).first():
+        s.add(MarketWatch(org_id=org, market_tender_id=mid, added_by=actor))
+    enqueue(s, "market_adopt", None, {"tender_id": t.id, "market_id": mid})
+    office.audit(s, org, actor, "market.adopt", tender=t.id, market_id=mid)
+    return t.id, False
 
 
 def adopt_documents(tid: int, mid: int, progress=None) -> int:

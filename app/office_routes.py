@@ -441,9 +441,14 @@ def reconcile_companies(request: Request, keep: int = Form(...), merge: int = Fo
     try:
         with session_scope() as s:
             res = reconcile.consolidate_companies(s, request.state.org_id, keep, merge, actor(request), registration, attest == "1")
-        n = reconcile.merge_duplicate_entities(keep, actor(request))
     except ValueError as e:
         return RedirectResponse("/reconcile?err=" + quote(str(e)), status_code=303)
+    except Exception as e:  # the transaction rolled back: nothing was changed
+        import logging
+        logging.getLogger("one_studio").exception("consolidation %s <- %s failed", keep, merge)
+        return RedirectResponse("/reconcile?err=" + quote(f"The records could not be consolidated ({type(e).__name__}); nothing was changed. "
+                                                          "Please send this message to support."), status_code=303)
+    n = reconcile.merge_duplicate_entities(keep, actor(request))
     m = res["moved"]
     note = (f"Consolidated: {m['documents']} documents, {m['facts']} recorded details ({m['duplicates_superseded']} repeated ones kept on record), "
             f"{m['bids']} bids moved; {n} matching identities linked. The other record is archived.")

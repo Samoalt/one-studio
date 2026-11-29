@@ -102,7 +102,10 @@ def _advance(pid: int, later: list) -> dict:
         # 1 — the tender
         tdocs = s.query(Document).filter_by(owner_type="tender", owner_id=t.id).all()
         ingest = _tasks(s, "ingest_tender", tender_id=t.id)
-        if not tdocs:
+        fetching = (t.office or {}).get("fetching") or any(x.status in ACTIVE for x in _tasks(s, "market_adopt", tender_id=t.id))
+        if not tdocs and fetching:  # taken from the market feed: the worker is fetching its documents from the portal
+            mark("tender", "running", "Fetching the tender documents from the national portal")
+        elif not tdocs:
             mark("tender", "needs_you", "Add the tender documents and any addenda.", ["Upload the tender documents"])
         elif t.status != "analysed":
             if not any(x.status in ACTIVE for x in ingest):

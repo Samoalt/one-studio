@@ -9,6 +9,7 @@ Rules (never relaxed):
     with the existing audited entity merge, and earlier submissions keep the exact sources they used.
   * Tenders and bids are linked or marked superseded — never merged.
 """
+import logging
 import re
 from datetime import datetime, timezone
 
@@ -177,7 +178,37 @@ def consolidate_companies(s, org: int, keep_id: int, merge_id: int, actor: str, 
                     f.entity_name = keep.name
                 live[k] = f
         moved["facts"] += 1
-    for model, key in ((Entity, "entities"), (EvidenceUnit, "evidence"), (Signatory, "signatories"), (ExecutionAsset, "assets"),
+    # knowledge graph: one live identity per (kind, key) per company. An identity the kept record already has (the
+    # company itself, the same director …) is merged into it — an audited merge, so every past reference resolves —
+    # before it moves; the rest move as they are.
+    from .models import EntityAlias
+    kept_live = {(e.kind, e.key): e for e in s.query(Entity).filter_by(company_id=keep.id, merged_into=None).all()}
+    with s.no_autoflush:
+        for e in s.query(Entity).filter_by(company_id=gone.id).order_by(Entity.id).all():
+            twin = kept_live.get((e.kind, e.key)) if e.merged_into is None else None
+            if twin:
+                e.merged_into = twin.id
+                for a in s.query(EntityAlias).filter_by(entity_id=e.id).all():
+                    if not s.query(EntityAlias).filter_by(entity_id=twin.id, norm=a.norm).first():
+                        s.add(EntityAlias(entity_id=twin.id, name=a.name, norm=a.norm, source="merge"))
+                s.add(EntityMerge(company_id=keep.id, kept_id=twin.id, merged_id=e.id, action="merge", actor=actor,
+                                  reason="Company records consolidated (same registration number)"))
+            elif e.merged_into is None:
+                kept_live[(e.kind, e.key)] = e
+            e.company_id = keep.id
+            moved["entities"] += 1
+        # evidence keys carry the company, so they do not collide; if one ever does, its revisions follow the kept ones
+        top = {}
+        for u in s.query(EvidenceUnit).filter_by(company_id=keep.id).all():
+            top[u.unit_key] = max(top.get(u.unit_key, 0), u.revision or 0)
+        for u in s.query(EvidenceUnit).filter_by(company_id=gone.id).order_by(EvidenceUnit.revision).all():
+            if u.unit_key in top:
+                top[u.unit_key] += 1
+                u.revision = top[u.unit_key]
+            u.company_id = keep.id
+            moved["evidence"] += 1
+    s.flush()
+    for model, key in ((Signatory, "signatories"), (ExecutionAsset, "assets"),
                        (Declaration, "declarations"), (Project, "projects"), (Relationship, None), (EntityMerge, None)):
         for row in s.query(model).filter_by(company_id=gone.id).all():
             row.company_id = keep.id
@@ -209,8 +240,12 @@ def merge_duplicate_entities(company_id: int, actor: str) -> int:
             try:
                 kgraph.merge_entities(company_id, ids[0], other, actor, "Company records consolidated (same registration number)")
                 n += 1
-            except ValueError:
-                pass
+            except Exception as e:  # never undo or fail a saved consolidation over a tidy-up step
+                logging.getLogger("one_studio").warning("entity merge %s→%s skipped: %s", other, ids[0], e)
+    try:
+        kgraph.derive_relationships(company_id)
+    except Exception as e:
+        logging.getLogger("one_studio").warning("relationships not re-derived for company %s: %s", company_id, e)
     return n
 
 
