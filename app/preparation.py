@@ -2254,6 +2254,63 @@ def prepare_rerun(job_id: int, task_id: int | None = None, progress=None) -> dic
     return {"refined": changes, "fields": n, "new_questions": q}
 
 
+def deterministic_refresh(job_id: int, progress=None) -> dict:
+    """2.0: every part of Refresh intelligence that needs no AI, with the current rules - the validated form templates
+    (PER-1, EQU, CON-2, FIN-3.x ... located on the tender's own pages), the form register (one form per canonical key,
+    evaluator and post-award forms set aside), the repeat-form instances (one PER-2 per role, one EQU per item), then
+    every field binding again (Recompile). Customer answers and edits are kept: an edit made on a form that a validated
+    template replaces moves to the same field of the template form. No AI calls, no criteria re-reading."""
+    from .form_register import apply as register_forms, canonical
+    from .instances import compile_instances
+    from .template_engine import apply_templates
+    norm = lambda t: re.sub(r"[^a-z0-9]+", "", (t or "").lower())  # noqa: E731
+    with session_scope() as s:
+        job = s.get(Job, job_id)
+        tid = job.tender_id
+        before = {f.id for f in job_forms(s, job).all()}
+        edited = {}
+        for a, f in s.query(Answer, Field).join(Field, Answer.field_id == Field.id).filter(Answer.job_id == job_id, Answer.customer_edited.is_(True)):
+            fm = f.form
+            edited[(fm.id, f.id)] = (canonical(fm.code or "", fm.title or "", fm.template_family or fm.family), norm(f.label), a.value, a.status,
+                                     list(a.source_refs or []), a.reason)
+    if progress:
+        progress("Applying the validated form templates and the form register (no AI)")
+    report = {"templates": apply_templates(tid)}
+    report["form_register"] = {k: len(v) for k, v in register_forms(tid).items()}
+    report["instances"] = compile_instances(job_id)
+    carried = 0
+    with session_scope() as s:
+        job = s.get(Job, job_id)
+        active = job_forms(s, job).all()
+        now = {f.id for f in active}
+        for (fid, _fld), (key, label, value, status, refs, reason) in edited.items():
+            if fid in now:
+                continue  # the form is still in use: its edit stays where it is
+            for fm in active:
+                if fm.id in before or canonical(fm.code or "", fm.title or "", fm.template_family or fm.family) != key or fm.instance_of:
+                    continue
+                tgt = next((x for x in fm.fields if norm(x.label) == label), None)
+                if tgt is None:
+                    continue
+                cur = s.query(Answer).filter_by(job_id=job_id, field_id=tgt.id).first()
+                if cur is not None and cur.customer_edited:
+                    continue
+                if cur is None:
+                    cur = Answer(job_id=job_id, field_id=tgt.id)
+                    s.add(cur)
+                cur.value, cur.status, cur.source_refs, cur.reason = value, status, refs, reason
+                cur.customer_edited, cur.derivation = True, "Customer edit carried from the form this validated template replaces"
+                carried += 1
+        for a in s.query(Answer).filter_by(job_id=job_id).all():
+            if a.field_id not in {f.id for fm in active for f in fm.fields} and not a.customer_edited:
+                s.delete(a)  # answers of forms no longer in use leave the register (as Refresh intelligence does)
+    report["edits_carried"] = carried
+    if progress:
+        progress("Binding every field again with the current rules (no AI)")
+    report["recompile"] = recompile(job_id)
+    return report
+
+
 def recompile(job_id: int, task_id: int | None = None, progress=None) -> dict:
     """2.6.1 Recompile: the same frozen knowledge and decisions, no AI calls. Deterministic bindings, calculations,
     integrity and the Financial Examiner run again; answers that came from document search or AI review keep their

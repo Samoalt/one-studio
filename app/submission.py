@@ -1276,10 +1276,7 @@ def compile_task(task,progress=None):
         if (task.payload or {}).get('rebind'):
             # deterministic only, no AI: repeat-form instances and every field binding re-run with the current code;
             # customer answers and edits are kept (the same path as the job's Recompile)
-            from .instances import compile_instances
-            if progress: progress('Re-binding forms with the current rules (no AI)')
-            compile_instances(task.job_id)
-            prep.recompile(task.job_id)
+            prep.deterministic_refresh(task.job_id,progress)
         data,manifest,artifacts=compile_package(task.job_id,org,opt,progress)
         with session_scope() as s:
             j_,_,_=owned(s,task.job_id,org)
