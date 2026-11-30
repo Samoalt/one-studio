@@ -495,12 +495,25 @@ def propose_task(task, progress=None) -> dict:
                               for x in q.get("resources", []) if x.get("id") in plant_ids],  # people are assigned to the project, not a package
                  requirement_ids=[x for x in q.get("requirement_ids", []) if x in reqids])
 
+    # C04: the specialist trades and long-lead items the bill itself contains, so the methods are this project's
+    # (medical gases, theatres, HVAC...) and not a generic building's
+    from . import technical_scope as tsc
+    trades = tsc.disciplines(ctx)
+    trade_ids = {t["key"]: set(map(str, t["boq_ids"])) for t in trades}
+    long_lead = [dict(item=x["item"], lines=[l["description"][:80] for l in x["lines"][:3]]) for x in tsc.procurement(ctx)]
+
+    def specialist_for(a):
+        ids = set(map(str, a.get("boq_ids") or []))
+        return [dict(trade=t["name"], lines=len(ids & trade_ids[t["key"]]), inspection_and_testing=t["method_points"])
+                for t in trades if ids & trade_ids[t["key"]]]
+
     def ask(batch, note=""):
         packs = []
         for a in batch:
             rows, n = _lines_for_agent(a, lines)
             coverage["lines_sent"] += n
-            packs.append(dict(id=a["id"], title=a["title"], bill=a["bill"], unit=a.get("unit"), qty=a.get("qty"), lines=rows))
+            packs.append(dict(id=a["id"], title=a["title"], bill=a["bill"], unit=a.get("unit"), qty=a.get("qty"), lines=rows,
+                              specialist_trades=specialist_for(a)))
         coverage["packages_sent"] += len(batch)
         inp = dict(project=ctx["tender"], contractor=ctx["company"], time_for_completion=ctx["completion_period"],
                    working_days_available=contract, packages=packs,
@@ -616,11 +629,15 @@ def propose_task(task, progress=None) -> dict:
             progress(f"Technical Agent: {eng.DOCUMENTS[kind]} ({j + 1} of {len(kinds)})")
         inp = dict(document=eng.DOCUMENTS[kind], kind=kind, project=ctx["tender"], contractor=ctx["company"],
                    time_for_completion=ctx["completion_period"], work_packages=summary, key_personnel=people, equipment=plant,
-                   requirements=[r for r in reqs if kind in r["documents"]] or reqs[:30])
+                   requirements=[r for r in reqs if kind in r["documents"]] or reqs[:30],
+                   specialist_trades=[dict(trade=t["name"], lines=t["lines"], inspection_and_testing=t["method_points"]) for t in trades],
+                   long_lead_items=long_lead)
         out = llm.call(name="technical_document", version="4.3",
                        system=SYSTEM + "\nWrite the requested section of the technical proposal: specific to this project, its "
                                        "work packages and the contractor's named people and equipment; headings and short paragraphs; "
-                                       "no promises the resources do not support.",
+                                       "no promises the resources do not support. Cover every specialist trade listed (its inspection, "
+                                       "testing and commissioning) where this section concerns it, and the long-lead items in procurement "
+                                       "and risk. Never state a lead time, a supplier or a standard the inputs do not give.",
                        user=json.dumps(inp, default=str), schema=_schema_document(), level=3, mock=_mock_document, job_id=jid,
                        task_id=task.id)
         model["documents"][kind] = out["text"].strip()

@@ -70,3 +70,24 @@ def test_c04_programme_chart_and_resources_from_a_real_proposal(engine_url):  # 
     assert {"verified", "unproven", "to_acquire"} <= set(sc["resources"]["counts"])
     grader = [e for e in sc["resources"]["equipment"] if e["name"] == "Motor Grader"]
     assert grader and grader[0]["state"] == "claimed, no evidence"                 # claimed in the profile, no logbook
+
+
+def test_c04_the_agent_is_given_the_trades_and_long_lead_items(engine_url, monkeypatch):  # noqa: F811
+    import json
+    from app import llm
+    seen = []
+    real = llm.call
+
+    def spy(**kw):
+        if kw.get("name") in ("technical_packages", "technical_document"):
+            seen.append((kw["name"], json.loads(kw["user"])))
+        return real(**kw)
+    monkeypatch.setattr(llm, "call", spy)
+    jid, tid = _road_job()
+    store_upload("tender", tid, "road_bill.pdf", _road_pdf())
+    client.post(f"/jobs/{jid}/technical/generate", data={"revision": ""})
+    run_pending()
+    packs = [p for n, u in seen if n == "technical_packages" for p in u["packages"]]
+    docs = [u for n, u in seen if n == "technical_document"]
+    assert packs and all("specialist_trades" in p for p in packs)
+    assert docs and all("specialist_trades" in d and "long_lead_items" in d for d in docs)

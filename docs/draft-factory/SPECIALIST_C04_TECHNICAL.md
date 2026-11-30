@@ -44,7 +44,7 @@ Main app: 127 passed on SQLite and on PostgreSQL. QS service: 58 passed.
 
 ## Still open in C04
 
-- **Trades in the agent's text.** The method points and trades are structured inputs. They are not yet passed into the Technical Agent's prompts, so its method statements still don't cite them. That is the next increment: `technical_studio.propose_task`.
+- **Trades in the agent's text: done in increment 2.** Every work package sent to the Technical Agent now carries the specialist trades its bill lines belong to, with their inspection and testing points. Every document request carries the trades and the long-lead items, with the instruction never to state a lead time, supplier or standard the inputs do not give. Test: `test_c04_the_agent_is_given_the_trades_and_long_lead_items`. The quality of the resulting text still needs a live run with the real model.
 - **Cash flow.** The cash-flow forecast exists in the engine (phased cost, once priced) and is unchanged.
 - **Gantt in the draft.** Placing the Gantt PDF in the draft needs the Composer to take `technical-gantt`; this is a coordination item for ChatGPT. `submission.technical_inputs` produces Word documents only.
 - **Equipment deployment periods per item.** These come from the engine's allocations; they are not yet exported as a schedule.
