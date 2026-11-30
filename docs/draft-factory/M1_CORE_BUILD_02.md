@@ -1,0 +1,2 @@
+# Core increment 02
+Evidence binding by document and per-page requirement provenance, split-range verification, optional specialist adapter integration, post-plan source-state check and execution assembly audit. New unit tests. A1 partial pending integrated package tests; A2 remains open (real prepared-form integration test needed). No test execution by ChatGPT. No grand-summary renderer changes yet. Main untouched.

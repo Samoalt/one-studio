@@ -73,7 +73,17 @@ def inspect(volumes, mapping, sections, production):
     finally:
         for doc in docs.values():
             doc.close()
-    verified_ids = {oid for a in production["artifacts"] if a["key"] in verified for oid in a["output_ids"]}
+    verified_ids = set()
+    for oid, entry in production["outputs"].items():
+        linked = [a for a in production["artifacts"] if oid in a["output_ids"] and a["key"] in verified]
+        if entry.get("kind") == "original":
+            span = (entry.get("source") or {}).get("pages") or []
+            if len(span) == 2 and all(isinstance(p, int) for p in span):
+                actual = {p for a in linked for p in a.get("output_pages", {}).get(oid, [])}
+                if set(range(span[0], span[1]+1)) <= actual:
+                    verified_ids.add(oid)
+        elif linked:
+            verified_ids.add(oid)
     return {"schema": "studio.rendered-audit.v1", "scope": "assembly and extractable text only",
             "findings": findings, "text_verified_artifacts": sorted(verified),
             "unverified_image_artifacts": sorted(unverified),

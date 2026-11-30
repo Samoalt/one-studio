@@ -995,6 +995,14 @@ def compile_package(jid,org,opt,progress=None):
     if any(f['key']=='changed' and f['domain']=='workspace' for f in data['findings']): raise ValueError('Source changed during examination; retry')
     from . import draft_plan, production_manifest as pm, pdf_audit
     plan=pm.build(draft_plan.plan(jid,org))
+    # Adapter exists only after the specialist branch is integrated.
+    from importlib.util import find_spec
+    if find_spec(__package__ + '.specialist_outputs') is not None:
+        from . import specialist_outputs
+        pm.extend_specialists(plan, specialist_outputs.outputs(jid,org,{'rows':data['requirements']})['outputs'])
+    with session_scope() as s_:
+        j_,c_,t_=owned(s_,jid,org)
+        if source_state(s_,j_,c_,t_)!=data['source_state']: raise ValueError('Sources changed during production planning')
     data['production_plan']=plan
     if progress: progress('Rendering prepared forms and technical documents')
     inputs=render_inputs(jid,org,data)+technical_inputs(data['technical']); convert_docx(inputs)
@@ -1017,6 +1025,7 @@ def compile_package(jid,org,opt,progress=None):
                 summary=dict(kind='pricing',title='Grand summary',key='boq-grand-summary',pdf=dd.boq_summary_pdf(data,fm,dd.brand_from(opt['theme'],THEMES,fm.get('brand')),bills,fm.get('discount')),source={'generated':'grand summary from the priced workbook'})
                 sections['pricing'].insert(0,summary)
         except Exception: summary=None  # the priced bills still go in; the summary is an addition
+    pm.bind_artifacts(plan, sections)
     production=pm.capture(plan, sections)
     draft,mapping=compose(data,sections,opt,'draft',fm)
     audit=pdf_audit.inspect(draft,mapping,sections,production)
@@ -1025,7 +1034,11 @@ def compile_package(jid,org,opt,progress=None):
         if item['kind']=='technical': exec_sections['technical'].append(item)
     if summary: exec_sections['pricing'].insert(0,summary)
     exec_sections={k:[x for x in v if not (x.get('source') or {}).get('placeholder')] for k,v in exec_sections.items()}
+    pm.bind_artifacts(plan, exec_sections)
     execution,execution_map=compose(data,exec_sections,opt,'execution',fm) if data['can_prepare_execution'] else ([],[])
+    execution_audit=pdf_audit.inspect(execution,execution_map,exec_sections,pm.capture(plan,exec_sections)) if execution else None
+    if execution_audit and execution_audit['findings']:
+        raise ValueError('Execution assembly audit failed; inspect draft and regenerate')
     from . import execution as xe
     with session_scope() as s:
         j,_,t=owned(s,jid,org)
@@ -1034,7 +1047,7 @@ def compile_package(jid,org,opt,progress=None):
     manifest={'schema':'studio.submission.v1','examiner_fingerprint':data['fingerprint'],'options':opt,'tender_constraints':applied,'draft_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in draft],
               'draft_pages':mapping,'execution_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in execution],'execution_pages':execution_map,
               'evidence':data['evidence'],'pricing':data['pricing'],'forms':data['forms'],'execution':exec_plan,
-              'production_manifest':production,'rendered_audit':audit}
+              'production_manifest':production,'rendered_audit':audit,'execution_audit':execution_audit}
     files={f'draft/{x["name"]}':x['pdf'] for x in draft}
     files.update({f'editable/{x["key"]}.docx':x['docx'] for x in inputs})
     if 'pricing_xlsx' in blobs: files['editable/priced-boq.xlsx']=blobs['pricing_xlsx']
