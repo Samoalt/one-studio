@@ -31,3 +31,37 @@ def discovery_input(s, job_id: int) -> dict:
                           state="verified" if (f.verified_quote or f.review_status == "verified") else "extracted",
                           source=dict(document_id=f.document_id, page=f.page, quote=f.excerpt or "")))
     return {"fields": fields, "facts": facts, "answers": answers}
+
+
+def financial_records(s, job_id: int) -> list[dict]:
+    """The financial periods on file as the independent financial examiner (B01) reads them: one record per year, with the
+    balance-sheet figures the matrix holds (None when conflicting or unclear)."""
+    from . import financials
+    job = s.get(Job, job_id)
+    mx = financials.matrix(s, job.company_id)
+    out = []
+    for p in mx.get("periods") or []:
+        m = p.get("metrics") or {}
+        v = lambda k: (m.get(k) or {}).get("value")  # noqa: E731
+        out.append(dict(company_id=job.company_id, year=p.get("year"), currency=p.get("currency") or "KES", scale="1",
+                        statement_basis="audited", assets=v("total_assets"), liabilities=v("total_liabilities"), equity=v("net_worth"),
+                        current_assets=v("current_assets"), current_liabilities=v("current_liabilities")))
+    return out
+
+
+def telemetry(s, job_id: int) -> list[dict]:
+    """Observed processing of this job as operational events (B04): every finished background task with its real start
+    and end, and its actual AI spend where the usage ledger recorded one (live AI); no spend is ever inferred."""
+    from .models import Task, Usage
+    events = []
+    for t in s.query(Task).filter(Task.job_id == job_id, Task.status.in_(["completed", "failed"])).order_by(Task.id):
+        start, end = t.started_at or t.created_at, t.finished_at
+        if not start or not end:
+            continue
+        cost = sum(u.cost_usd or 0 for u in s.query(Usage).filter_by(task_id=t.id))
+        calls = s.query(Usage).filter_by(task_id=t.id).count()
+        iso = lambda d: (d if d.tzinfo else d.replace(tzinfo=__import__("datetime").timezone.utc)).isoformat()  # noqa: E731
+        events.append(dict(id=f"task:{t.id}", run_id=f"job:{job_id}", stage=t.kind, start=iso(start), end=iso(max(end, start)),
+                           mode="live_ai" if calls else "deterministic", status=t.status,
+                           **({"cost": f"{cost:.6f}", "currency": "USD"} if calls else {})))
+    return events

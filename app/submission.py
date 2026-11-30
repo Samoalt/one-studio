@@ -1128,7 +1128,7 @@ def _approved_discount(jid,org,disc):
     return disc if d and d.get('status')=='approved' else None
 
 
-def independent_report(package,sources,discovery_input=None):
+def independent_report(package,sources,discovery_input=None,extra=None):
     """The independent assurance bridge over an actual package (None when the package is not installed or fails: the
     draft never depends on it). Its findings are evidence for review, never a release decision."""
     try:
@@ -1138,9 +1138,37 @@ def independent_report(package,sources,discovery_input=None):
     try:
         rep=run_package(package,sources=sources or None,discovery_input=discovery_input)
         rep['scope']='Independent read-only audit of this package (ChatGPT engineering, independent_assurance/). Not a submission certification.'
-        return rep
     except Exception as e:  # noqa: BLE001
         return {'schema':'studio.independent-convergence.v1','error':str(e)[:500],'summary':{'stages_failed':['bridge'],'submission_certified':False}}
+    # B01/B04/B05: the independent commercial (priced workbook), financial and document-standards examiners and the
+    # observed operational metrics, each its own stage; a failing stage is recorded, never fatal
+    def stage(name,fn):
+        try: rep['stages'][name]={'state':'completed','result':fn()}
+        except Exception as e: rep['stages'][name]={'state':'error','error':str(e)[:300]}  # noqa: BLE001
+    ex=extra or {}
+    try:
+        from independent_assurance import examiner, operations, standards, workbook_adapter
+    except Exception:  # noqa: BLE001
+        return rep
+    stage('commercial',lambda:workbook_adapter.examine(package))
+    if ex.get('financial_records') is not None: stage('financial',lambda:examiner.financial(ex['financial_records']))
+    if ex.get('generated_keys'): stage('document_standards',lambda:standards.qualify(package,[{'artifact_key':k,'generated':True} for k in ex['generated_keys']]))
+    if ex.get('events') is not None: stage('operations',lambda:operations.measure(ex['events']))
+    rep['critical']=critical_findings(rep)
+    return rep
+
+
+def critical_findings(rep):
+    """Verified critical defects in the independent report that must stop final execution (never the draft): an approved
+    priced workbook whose independently recomputed total or line amounts disagree with what Studio reports."""
+    out=[]
+    com=((rep.get('stages') or {}).get('commercial') or {}).get('result') or {}
+    if com.get('state')=='completed' and com.get('reported_approved'):
+        if com.get('total_matches') is False:
+            out.append({'code':'approved_total_mismatch','detail':f"Approved BoQ total {com.get('reported_total')} differs from the independently recomputed {com.get('recalculated_partial_total')}"})
+        bad=[f for f in com.get('findings') or [] if f.get('code')=='cached_amount_mismatch']
+        if bad: out.append({'code':'line_amount_mismatch','detail':f'{len(bad)} priced line amount(s) differ from quantity x rate'})
+    return out
 
 
 def compile_package(jid,org,opt,progress=None):
@@ -1227,11 +1255,19 @@ def compile_package(jid,org,opt,progress=None):
                          +f"Built by ONE STUDIO {prov['build']} at commit {prov['commit']} ({prov.get('branch') or ''}), {prov['compiled_at']}. Upstream revisions: review/provenance.json\n".encode())
     # 2.0 WS7: ChatGPT's independent assurance (independent_assurance/, separate code) audits the actual package read-only,
     # with the original evidence bytes; its report travels in the pack and never gates or certifies anything
-    from .assurance_adapter import LIMITATION, discovery_input
+    from .assurance_adapter import LIMITATION, discovery_input, financial_records, telemetry
     with session_scope() as s_:
         disc=discovery_input(s_,jid)
-    ia=independent_report(make_zip(files),{int(k[4:]):v for k,v in blobs.items() if k.startswith('doc:') and isinstance(v,(bytes,bytearray))},disc)
-    if ia is not None: ia.setdefault('limitations',[]).append(LIMITATION)
+        extra={'financial_records':financial_records(s_,jid),'events':telemetry(s_,jid),
+               'generated_keys':[m['key'] for m in mapping if not str(m['key']).startswith(('evidence-','security','missing-'))]}
+    ia=independent_report(make_zip(files),{int(k[4:]):v for k,v in blobs.items() if k.startswith('doc:') and isinstance(v,(bytes,bytearray))},disc,extra)
+    if ia is not None:
+        ia.setdefault('limitations',[]).append(LIMITATION)
+        if ia.get('critical'):
+            # verified critical defects stop final execution: the execution copy is withheld; the draft stands
+            manifest['execution_withheld_by_assurance']=ia['critical']
+            manifest['execution_volumes']=[]; manifest['execution_pages']=[]
+            execution=[]
     if ia is not None:
         files['review/independent-quality-report.json']=json.dumps(ia,indent=2,ensure_ascii=False,default=str).encode()
         manifest['independent_assurance']=ia.get('summary')

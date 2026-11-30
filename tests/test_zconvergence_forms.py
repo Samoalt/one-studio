@@ -145,3 +145,14 @@ def test_cr12_officers_and_shareholding_are_read_into_the_company_master():
         shares = {f.entity_name: f.value for f in s.query(CompanyFact).filter_by(company_id=c.id, attribute="shares")}
     assert first["cr12_pages"] == 1 and first["facts_added"] >= 10 and again["facts_added"] == 0  # never repeated
     assert shares == {"Joel Kanyi Kimani": "300", "Josephine Njeri Ngugi": "700", "Charles N. Njenga": "0"}
+
+
+def test_verified_commercial_defects_block_execution_not_the_draft():
+    from app.submission import critical_findings
+    rep = {"stages": {"commercial": {"state": "completed", "result": {
+        "state": "completed", "reported_approved": True, "total_matches": False, "reported_total": "100.00",
+        "recalculated_partial_total": "90.00", "findings": [{"code": "cached_amount_mismatch"}]}}}}
+    codes = [c["code"] for c in critical_findings(rep)]
+    assert codes == ["approved_total_mismatch", "line_amount_mismatch"]
+    rep["stages"]["commercial"]["result"]["reported_approved"] = False  # a provisional draft: reported, never blocking
+    assert critical_findings(rep) == []

@@ -102,6 +102,8 @@ def actions(data: dict, manifest: dict, independent: dict | None = None) -> list
         if f.get("code") != "planned_not_produced":
             add("studio", f.get("code"), "Correct the rendered document: " + (f.get("code") or "").replace("_", " "),
                 f.get("detail"), "studio")
+    for c in (independent or {}).get("critical") or []:  # verified by the independent examiner: blocks execution, not the draft
+        add("qs", c.get("code"), "Resolve before execution: " + (c.get("detail") or ""), None, "blocking")
     # independent visual signals, grouped: one action per document family (never one per signal); signals on original
     # evidence are the issuer's print, recorded but not an action
     vis = (((independent or {}).get("stages") or {}).get("visual") or {}).get("result") or {}
