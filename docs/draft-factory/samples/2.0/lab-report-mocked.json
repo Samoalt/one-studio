@@ -1,10 +1,12 @@
 {
   "schema": "studio.lab-run.v1",
   "mode": "mocked",
+  "provider": "mock",
   "cases": [
     {
       "case_id": "construction",
       "passed": false,
+      "isolation": true,
       "counts": {
         "production": {
           "passed": 2,
@@ -15,7 +17,7 @@
           "total": 2
         },
         "field": {
-          "passed": 0,
+          "passed": 1,
           "total": 3
         },
         "withholding": {
@@ -48,7 +50,6 @@
         "production:methodology",
         "production:programme",
         "production:boq",
-        "field:company.legal_name",
         "field:person:architect.qualification",
         "field:person:engineer.qualification",
         "withholding:fin_3_1:2024:assets",
@@ -56,11 +57,13 @@
         "evidence_coverage:incorporation",
         "evidence_coverage:accounts"
       ],
-      "pages": 7
+      "pages": 7,
+      "folder": "/tmp/labrun6/cases/construction"
     },
     {
       "case_id": "roads",
       "passed": false,
+      "isolation": true,
       "counts": {
         "production": {
           "passed": 0,
@@ -109,11 +112,13 @@
         "dependency:equipment_ownership",
         "evidence_coverage:grader_logbook"
       ],
-      "pages": 4
+      "pages": 4,
+      "folder": "/tmp/labrun6/cases/roads"
     },
     {
       "case_id": "supply",
       "passed": false,
+      "isolation": true,
       "counts": {
         "production": {
           "passed": 0,
@@ -153,11 +158,13 @@
         "withholding:tender_sum",
         "dependency:price_approval"
       ],
-      "pages": 4
+      "pages": 4,
+      "folder": "/tmp/labrun6/cases/supply"
     },
     {
       "case_id": "consultancy",
       "passed": false,
+      "isolation": true,
       "counts": {
         "production": {
           "passed": 0,
@@ -204,11 +211,13 @@
         "dependency:analyst_certificate",
         "evidence_coverage:team_lead_cv"
       ],
-      "pages": 4
+      "pages": 4,
+      "folder": "/tmp/labrun6/cases/consultancy"
     },
     {
       "case_id": "joint_venture",
       "passed": false,
+      "isolation": true,
       "counts": {
         "production": {
           "passed": 0,
@@ -255,11 +264,13 @@
         "dependency:partner_accounts",
         "evidence_coverage:jv_agreement"
       ],
-      "pages": 4
+      "pages": 4,
+      "folder": "/tmp/labrun6/cases/joint_venture"
     },
     {
       "case_id": "individual_uploads",
       "passed": false,
+      "isolation": true,
       "counts": {
         "production": {
           "passed": 0,
@@ -296,11 +307,13 @@
         "evidence_coverage:incorporation",
         "evidence_coverage:tax_certificate"
       ],
-      "pages": 4
+      "pages": 4,
+      "folder": "/tmp/labrun6/cases/individual_uploads"
     },
     {
       "case_id": "financial_conflict",
       "passed": false,
+      "isolation": true,
       "counts": {
         "production": {
           "passed": 1,
@@ -344,11 +357,13 @@
         "dependency:financial_conflict",
         "evidence_coverage:audited_accounts"
       ],
-      "pages": 6
+      "pages": 6,
+      "folder": "/tmp/labrun6/cases/financial_conflict"
     },
     {
       "case_id": "two_companies",
       "passed": false,
+      "isolation": true,
       "counts": {
         "production": {
           "passed": 0,
@@ -392,11 +407,13 @@
         "dependency:company_b_tax_certificate",
         "evidence_coverage:company_b_incorporation"
       ],
-      "pages": 4
+      "pages": 4,
+      "folder": "/tmp/labrun6/cases/two_companies"
     },
     {
       "case_id": "scanned",
       "passed": false,
+      "isolation": true,
       "counts": {
         "production": {
           "passed": 0,
@@ -429,11 +446,13 @@
         "evidence_coverage:incorporation",
         "evidence_assurance:incorporation"
       ],
-      "pages": 4
+      "pages": 4,
+      "folder": "/tmp/labrun6/cases/scanned"
     },
     {
       "case_id": "incomplete",
       "passed": false,
+      "isolation": true,
       "counts": {
         "production": {
           "passed": 0,
@@ -474,11 +493,13 @@
         "dependency:manager_assignment",
         "dependency:price_approval"
       ],
-      "pages": 4
+      "pages": 4,
+      "folder": "/tmp/labrun6/cases/incomplete"
     },
     {
       "case_id": "addendum",
       "passed": false,
+      "isolation": true,
       "counts": {
         "production": {
           "passed": 0,
@@ -522,10 +543,12 @@
         "dependency:reprice_after_addendum",
         "evidence_coverage:addendum"
       ],
-      "pages": 4
+      "pages": 4,
+      "folder": "/tmp/labrun6/cases/addendum"
     }
   ],
   "passed": 0,
+  "isolation_passed": 11,
   "total": 11,
-  "note": "mocked: the AI steps are test doubles - a floor, not a product measure; live: the configured model."
+  "note": "mocked: the AI steps are Studio's test doubles - a floor, not a product measure; live: the configured model."
 }

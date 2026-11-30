@@ -1,0 +1,22 @@
+{
+  "app_version": "1.11.0",
+  "build": "1.11.0+core2.6.3",
+  "commit": "78757af78b080b2726a4e44698ac62cdcd8d0b0e",
+  "branch": "convergence/one-studio-2.0",
+  "company_master": {
+    "version": 1
+  },
+  "tender": {
+    "version": 1
+  },
+  "preparation": {
+    "snapshot": 1,
+    "kind": "recompile",
+    "build": "1.11.0+core2.6.3",
+    "at": "2026-11-30T16:02:48.640429"
+  },
+  "pricing": null,
+  "technical": null,
+  "commitments": null,
+  "compiled_at": "2026-11-30T16:02:49.513532+00:00"
+}

@@ -164,3 +164,41 @@ The deterministic refresh changes the job's forms: the validated templates repla
 - **B04 `standards.qualify`:** it is given only the Studio-generated artifact keys. Evidence, security and placeholders are never subjected to design rules.
 - **B04 operations:** every event is `deterministic` unless the job's task has usage-ledger rows (then `live_ai` with the recorded USD). Mocked runs are not recorded as tasks with usage, so they appear as deterministic. Please advise whether the runner should tag `mocked_ai` explicitly.
 - **A04:** still 15 `unsupported_attribute` on Kajiado company fields; the alias recommendation in section 5 stands.
+
+
+## 9. Laboratory qualification corrections (product owner's review of `78757af`)
+
+These corrections stay within the existing runner and the frozen 2.0 scope.
+
+| Review point | Correction |
+|---|---|
+| Rendered judged from titles and ranges | An artifact is `rendered` only when all of its pages exist in the actual volume and carry its own content: a distinctive title word in the page body (running header and footer excluded), or an image for a scanned original. Placeholders are detected from the source and from the "to be inserted" text on the page. |
+| Only `company.legal_name`, found anywhere | Every oracle field key is looked up in Studio's own field bindings (company, person-in-role, equipment item, financial metric and year, tender fields). A field is `verified` only when Studio's answer is printed **inside that form's pages**; the form and page are recorded. |
+| Withheld values not verified | A withheld value is `blank_verified` only when Studio's answer is empty, the form is placed, and no candidate value from the company's records is printed on that form's pages. Any printed candidates are listed. |
+| `bidder_structure` always sole | The setup is read from `upload.json` actions: the JV structure and partner, the people and roles (case-insensitive), the company whose draft is inspected, and addendum sequencing (prepare first, then upload and re-read). The setup taken is saved per case. |
+| Role mapping by first word | Observed keys use the full role or item (`per_2:structural_engineer`). An oracle key such as `per_2:engineer` matches only when exactly one observed key of that kind contains its words; ambiguity matches nothing and is recorded. |
+| Output folder reuse | A folder that already holds a laboratory database is refused. |
+| Packages not retained | Each case keeps `cases/<id>/draft.zip`, `observation.json`, `provenance.json`, `setup.json` and `oracle-result.json` (or `error.txt`). |
+| Isolation inferred | `app.assurance_adapter.cross_company_check` checks explicitly that every placed original is the bidding company's own document, every cited fact is the company's own, and no other company's name is printed (a declared JV partner excepted). It is tested with a leak, which it catches, and reported per case. |
+| Mode | `--mode mocked\|live` is required. Live refuses to start without `OPENAI_API_KEY` and forces the real provider, so it never inherits a mock. The run asserts that the provider matches the mode and that the database is the laboratory's own. |
+| Mocked AI labelled deterministic | Operational events with mock usage are `mocked_ai`, with no cost. Ingestion tasks of the job's company and tender are included. |
+| B05 absent workbook | `not_run` stays. When the tender requires a priced BoQ, it is recorded as a blocking production gap: an independent finding and a QS action. |
+| A04 aliases | The canonical company attributes Studio uses are added to the independent alias dictionary (country of registration, year of incorporation, e-mail, telephone, fax, contact, city, building, floor, trade licence, registering body, nature of business, capital, company type, website). |
+
+**Studio defects the corrected runner exposed (fixed):**
+- **Silent fields:** in the deterministic recompile, a company field the records could not answer got no answer row at all. It now gets an explicit reason.
+- **Legal name aliases:** `legal_name` did not read `registered_name` or `company_name` facts. It does now.
+
+**Mocked run with the corrected runner (executed here):** 0/11 pass; isolation 11/11.
+- **Construction:** `company.legal_name` is now verified inside FIN-3.1 (page 6).
+- **Outputs:** `samples/2.0/lab-report-mocked.json`, plus the construction case files in `samples/2.0/lab-mocked-construction/`.
+- **Status:** a floor, not a product measure.
+
+**Live qualification, to be run on the product owner's install (it needs the API key; it never touches customer data):**
+1. Run one live construction scenario:
+   `docker compose exec app python scripts/lab_runner.py /data/lab-live-construction --mode live --case construction`
+2. Copy `cases/construction/` (`draft.zip`, `observation.json`, `oracle-result.json`) for independent verification of the observation against the actual PDF.
+3. After that check, run the full suite:
+   `docker compose exec app python scripts/lab_runner.py /data/lab-live-all --mode live`
+
+**Suites:** application SQLite 163 passed and 1 skipped; PostgreSQL 163 passed and 1 skipped; QS 61 passed; independent assurance 87 passed.

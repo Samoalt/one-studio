@@ -1555,6 +1555,10 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
                                                                             use_ai=not recompile).items()}
             if recompile:  # a record-binding miss never empties an accepted answer in a recompile
                 got = {k: v for k, v in got.items() if v["status"] in PREPARED or k not in answers_ok}
+                for f in company_fields:  # 2.0: a field with no answer at all gets an explicit reason, never silence
+                    if f.id not in got and f.id not in current_answers:
+                        got[f.id] = dict(status="missing_evidence", value=None, refs=[], derivation=None,
+                                         reason="Not found in the Company Master by the deterministic binding (the AI resolution has not run for this field)")
             updates.update(got)
             record("company_master", got)
             # Hierarchy step: search the original company documents before anything reaches the customer.

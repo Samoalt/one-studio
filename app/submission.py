@@ -1333,6 +1333,10 @@ def compile_package(jid,org,opt,progress=None):
     ia=independent_report(make_zip(files),{int(k[4:]):v for k,v in blobs.items() if k.startswith('doc:') and isinstance(v,(bytes,bytearray))},disc,extra)
     if ia is not None:
         ia.setdefault('limitations',[]).append(LIMITATION)
+        com=((ia.get('stages') or {}).get('commercial') or {}).get('result') or {}
+        if com.get('state')=='not_run' and any(r.get('workflow')=='pricing' for r in data.get('requirements') or []):
+            ia.setdefault('findings',[]).append({'stage':'commercial','code':'required_workbook_missing','severity':'blocking',
+                                                 'detail':'The tender requires a priced BoQ; the package has none (production gap)'})
         if ia.get('critical'):
             # verified critical defects stop final execution: the execution copy is withheld; the draft stands
             manifest['execution_withheld_by_assurance']=ia['critical']

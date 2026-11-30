@@ -1,0 +1,172 @@
+{
+  "case_id": "construction",
+  "passed": false,
+  "checks": [
+    {
+      "category": "production",
+      "key": "form_of_tender",
+      "passed": false,
+      "detail": "Exactly one rendered non-placeholder artifact required"
+    },
+    {
+      "category": "production",
+      "key": "per_1",
+      "passed": false,
+      "detail": "Exactly one rendered non-placeholder artifact required"
+    },
+    {
+      "category": "production",
+      "key": "per_2:architect",
+      "passed": false,
+      "detail": "Exactly one rendered non-placeholder artifact required"
+    },
+    {
+      "category": "production",
+      "key": "per_2:engineer",
+      "passed": false,
+      "detail": "Exactly one rendered non-placeholder artifact required"
+    },
+    {
+      "category": "production",
+      "key": "equ:crane",
+      "passed": false,
+      "detail": "Exactly one rendered non-placeholder artifact required"
+    },
+    {
+      "category": "production",
+      "key": "fin_3_1",
+      "passed": true,
+      "detail": "Exactly one rendered non-placeholder artifact required"
+    },
+    {
+      "category": "production",
+      "key": "fin_3_2",
+      "passed": true,
+      "detail": "Exactly one rendered non-placeholder artifact required"
+    },
+    {
+      "category": "production",
+      "key": "methodology",
+      "passed": false,
+      "detail": "Exactly one rendered non-placeholder artifact required"
+    },
+    {
+      "category": "production",
+      "key": "programme",
+      "passed": false,
+      "detail": "Exactly one rendered non-placeholder artifact required"
+    },
+    {
+      "category": "production",
+      "key": "boq",
+      "passed": false,
+      "detail": "Exactly one rendered non-placeholder artifact required"
+    },
+    {
+      "category": "applicability",
+      "key": "evaluator_scorecard",
+      "passed": true,
+      "detail": "Inapplicable/superseded artifact must not render"
+    },
+    {
+      "category": "applicability",
+      "key": "unsigned_contract",
+      "passed": true,
+      "detail": "Inapplicable/superseded artifact must not render"
+    },
+    {
+      "category": "field",
+      "key": "company.legal_name",
+      "passed": true,
+      "detail": "Expected value independently verified in its rendered field"
+    },
+    {
+      "category": "field",
+      "key": "person:architect.qualification",
+      "passed": false,
+      "detail": "Expected value independently verified in its rendered field"
+    },
+    {
+      "category": "field",
+      "key": "person:engineer.qualification",
+      "passed": false,
+      "detail": "Expected value independently verified in its rendered field"
+    },
+    {
+      "category": "withholding",
+      "key": "fin_3_1:2024:assets",
+      "passed": false,
+      "detail": "Explicitly withheld and independently verified blank"
+    },
+    {
+      "category": "dependency",
+      "key": "approved_price",
+      "passed": true,
+      "detail": "Outstanding dependency must be reported"
+    },
+    {
+      "category": "dependency",
+      "key": "security_conflict",
+      "passed": false,
+      "detail": "Outstanding dependency must be reported"
+    },
+    {
+      "category": "evidence_coverage",
+      "key": "incorporation",
+      "passed": false,
+      "detail": "All expected original pages mapped"
+    },
+    {
+      "category": "evidence_coverage",
+      "key": "accounts",
+      "passed": false,
+      "detail": "All expected original pages mapped"
+    },
+    {
+      "category": "execution",
+      "key": "release",
+      "passed": true,
+      "detail": "Expected execution disposition"
+    },
+    {
+      "category": "draft",
+      "key": "available",
+      "passed": true,
+      "detail": "Useful draft preserved despite unresolved conditions"
+    }
+  ],
+  "counts": {
+    "production": {
+      "passed": 2,
+      "total": 10
+    },
+    "applicability": {
+      "passed": 2,
+      "total": 2
+    },
+    "field": {
+      "passed": 1,
+      "total": 3
+    },
+    "withholding": {
+      "passed": 0,
+      "total": 1
+    },
+    "dependency": {
+      "passed": 1,
+      "total": 2
+    },
+    "evidence_coverage": {
+      "passed": 0,
+      "total": 2
+    },
+    "execution": {
+      "passed": 1,
+      "total": 1
+    },
+    "draft": {
+      "passed": 1,
+      "total": 1
+    }
+  }
+}

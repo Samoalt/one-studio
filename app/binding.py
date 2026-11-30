@@ -9,7 +9,7 @@
 import re
 
 COMPANY_ALIASES = {
-    "legal_name": ["legal_name"],
+    "legal_name": ["legal_name", "registered_name", "company_name", "name_of_company", "registered_company_name"],
     "country_of_registration": ["country_of_registration", "country_of_incorporation", "country"],
     # Typed addresses (2.4.1): a generic 'address' is postal only if it is a P.O. Box, physical otherwise.
     "physical_address": ["physical_address", "registered_office", "registered_address", "location", "office_address", "address"],

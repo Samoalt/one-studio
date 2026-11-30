@@ -102,6 +102,11 @@ def actions(data: dict, manifest: dict, independent: dict | None = None) -> list
         if f.get("code") != "planned_not_produced":
             add("studio", f.get("code"), "Correct the rendered document: " + (f.get("code") or "").replace("_", " "),
                 f.get("detail"), "studio")
+    com = (((independent or {}).get("stages") or {}).get("commercial") or {}).get("result") or {}
+    if com.get("state") == "not_run" and any(r.get("workflow") == "pricing" for r in data.get("requirements") or []):
+        # the tender requires a priced BoQ and none was produced: a production gap, never an independent 'pass'
+        add("qs", "required_workbook_missing", "Produce the priced BoQ the tender requires (none in this draft)",
+            com.get("reason"), "blocking", f"/jobs/{data.get('job_id')}/qs")
     for c in (independent or {}).get("critical") or []:  # verified by the independent examiner: blocks execution, not the draft
         add("qs", c.get("code"), "Resolve before execution: " + (c.get("detail") or ""), None, "blocking")
     # independent visual signals, grouped: one action per document family (never one per signal); signals on original

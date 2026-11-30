@@ -189,3 +189,69 @@ def test_selective_regeneration_reuses_unchanged_renderings_only():
     convert_docx(b)
     assert b[0]["source"]["render"] == "reused" and b[0]["pdf"] == a[0]["pdf"]
     assert b[1]["source"]["render"] == "rendered" and b"corrected" not in b[1]["pdf"] or b[1]["pdf"] != a[1]["pdf"]
+
+
+def test_cross_company_isolation_check_catches_foreign_evidence_facts_and_names():
+    from app.assurance_adapter import cross_company_check
+    from app.models import CompanyFact, Document
+    org = _own_org("isolation@lab.example")
+    tid = _tender()
+    with session_scope() as s:
+        a, b = Company(org_id=org, name="Company A Ltd"), Company(org_id=org, name="Company B Ltd")
+        s.add_all([a, b])
+        s.flush()
+        da = Document(owner_type="company", owner_id=a.id, filename="a_incorporation.pdf", path="/none", sha256="a" * 64, pages=["A"], page_count=1)
+        db = Document(owner_type="company", owner_id=b.id, filename="b_incorporation.pdf", path="/none", sha256="b" * 64, pages=["B"], page_count=1)
+        s.add_all([da, db])
+        s.flush()
+        fa = CompanyFact(company_id=a.id, version=1, entity_type="company", entity_name="Company A Ltd", attribute="legal_name", value="Company A Ltd")
+        s.add(fa)
+        jb = Job(company_id=b.id, tender_id=tid, company_master_version=1, tender_version=1, spend_limit_usd=5.0, office={})
+        s.add(jb)
+        s.flush()
+        f = Field(form_id=s.query(Form).filter_by(tender_id=tid).first().id, field_key="x/name", label="Name", source_class="company")
+        s.add(f)
+        s.flush()
+        s.add(Answer(job_id=jb.id, field_id=f.id, value="Company A Ltd", status="populated", source_refs=[f"fact:{fa.id}"]))
+        s.flush()
+        others = {"Company A Ltd": a.id, "Company B Ltd": b.id}
+        clean = {"draft_pages": [{"key": f"evidence-{db.id}-1", "source": {"document_id": db.id}}]}
+        leaked = {"draft_pages": [{"key": f"evidence-{da.id}-1", "source": {"document_id": da.id}}]}
+        r = cross_company_check(s, jb.id, b.id, leaked, "Tenderer: Company A Ltd", others)
+        assert not r["passed"] and r["foreign_documents"] and r["foreign_facts"] and r["other_company_named"] == ["Company A Ltd"]
+        s.query(Answer).filter_by(job_id=jb.id).delete()
+        assert cross_company_check(s, jb.id, b.id, clean, "Tenderer: Company B Ltd", others)["passed"]
+
+
+def test_operational_events_label_mocked_ai_and_never_infer_spend():
+    from datetime import datetime, timedelta, timezone
+    from app.assurance_adapter import telemetry
+    from app.models import Task, Usage
+    org = _own_org("telemetry@lab.example")
+    tid = _tender()
+    with session_scope() as s:
+        c = Company(org_id=org, name="Telemetry Ltd")
+        s.add(c)
+        s.flush()
+        j = Job(company_id=c.id, tender_id=tid, company_master_version=1, tender_version=1, spend_limit_usd=5.0, office={})
+        s.add(j)
+        s.flush()
+        now = datetime.now(timezone.utc)
+        t1 = Task(job_id=None, kind="ingest_tender", payload={"tender_id": tid}, status="completed", started_at=now, finished_at=now + timedelta(seconds=2))
+        t2 = Task(job_id=j.id, kind="recompile", payload={}, status="completed", started_at=now, finished_at=now + timedelta(seconds=1))
+        s.add_all([t1, t2])
+        s.flush()
+        s.add(Usage(task_id=t1.id, scope="tender", scope_id=tid, prompt_name="x", prompt_version="1", model="mock", level=2, cost_usd=0.0))
+        s.flush()
+        ev = {e["stage"]: e for e in telemetry(s, j.id)}
+    assert ev["ingest_tender"]["mode"] == "mocked_ai" and "cost" not in ev["ingest_tender"]
+    assert ev["recompile"]["mode"] == "deterministic"
+
+
+def test_a_required_but_absent_priced_workbook_is_a_production_gap_not_a_pass():
+    from app.quality_report import actions
+    data = {"job_id": 1, "requirements": [{"key": "r1", "workflow": "pricing"}], "findings": []}
+    ia = {"stages": {"commercial": {"state": "completed", "result": {"state": "not_run", "reason": "No priced workbook"}}}}
+    acts = actions(data, {}, ia)
+    assert any(a["kind"] == "required_workbook_missing" and a["severity"] == "blocking" for a in acts)
+    assert not any(a["kind"] == "required_workbook_missing" for a in actions(dict(data, requirements=[]), {}, ia))

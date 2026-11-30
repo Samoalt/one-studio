@@ -1,44 +1,78 @@
 """2.0 WS8: the eleven synthetic tenders of the independent laboratory (independent_assurance.laboratory, A10) through
 actual, isolated Studio workspaces, judged by the independent oracle (independent_assurance.benchmark, A06).
 
-    python scripts/lab_runner.py OUT [--case construction ...] [--mode mocked|live]
+    python scripts/lab_runner.py OUT --mode mocked|live [--case construction ...]
 
-Isolation: its own database and storage under OUT (never the customer database), one organisation per scenario (two
-companies where the scenario has two). The expected results are never read before Studio has produced its draft: only
-upload.json (files, ownership, and the setup actions a contractor would take) is used to drive Studio.
+OUT must be a new folder: it receives its own database and storage (never the customer database) and, per case,
+cases/<id>/ with the actual draft.zip, the observation, the provenance, the setup taken and the oracle result.
 
-Modes are reported, never mixed: 'mocked' uses the test doubles of the AI steps (they read only Studio's own fixture
-syntax, so the AI-dependent discovery is effectively absent - a floor, not a measure of the product); 'live' uses the
-configured model (OPENAI_API_KEY) and is the product measure. Nothing here certifies anything.
+Discipline (qualification, not development):
+  * Studio is driven only by upload.json - the files, their ownership and the setup actions a contractor would take.
+    expected.json is read only after Studio has produced the draft, to know which keys to look up in what Studio
+    produced and to judge. Nothing from it ever reaches Studio.
+  * Observations are read from the actual rendered PDF: an artifact is 'rendered' only when all its pages exist in the
+    volume and carry its own content; a field is 'verified' only when Studio's answer is printed inside that form's
+    pages; a withheld value is 'blank_verified' only when Studio's answer is empty and no candidate value from the
+    company's records is printed on that form's pages.
+  * Modes are never mixed. mocked: the AI steps are Studio's test doubles (a floor, not the product). live: the
+    configured model; the run refuses to start without OPENAI_API_KEY and never inherits a mock provider.
 """
+import argparse
+import io
 import json
 import os
 import re
 import sys
-import tempfile
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else tempfile.mkdtemp()
-MODE = sys.argv[sys.argv.index("--mode") + 1] if "--mode" in sys.argv else "mocked"
+ap = argparse.ArgumentParser(description="ONE STUDIO laboratory runner (A10 corpus, A06 oracle)")
+ap.add_argument("out")
+ap.add_argument("--mode", required=True, choices=["mocked", "live"])
+ap.add_argument("--case", action="append")
+ARGS = ap.parse_args()
+OUT = os.path.abspath(ARGS.out)
+if os.path.exists(os.path.join(OUT, "lab.db")):
+    sys.exit(f"{OUT} already holds a laboratory database: use a new output folder (runs never share a database)")
+if ARGS.mode == "live":
+    if not os.getenv("OPENAI_API_KEY"):
+        sys.exit("live mode needs OPENAI_API_KEY (it is the product measure; a mocked run is never reported as live)")
+    os.environ["LLM_PROVIDER"] = "openai"  # never inherit a mock provider from the environment
+else:
+    os.environ["LLM_PROVIDER"] = "mock"
 os.makedirs(OUT, exist_ok=True)
 os.environ["DATABASE_URL"] = f"sqlite:///{OUT}/lab.db"
 os.environ["STORAGE_DIR"] = f"{OUT}/storage"
-if MODE == "mocked":
-    os.environ["LLM_PROVIDER"] = "mock"
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 
+import fitz  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import auth, preparation as prep, submission as sub  # noqa: E402
+from app.config import settings  # noqa: E402
 from app.db import init_db, session_scope  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Answer, Field, Job, Question  # noqa: E402
+from app.models import Answer, Company, CompanyFact, Field, Form, Question, Response  # noqa: E402
 from app.worker import run_pending  # noqa: E402
 from independent_assurance import benchmark, laboratory  # noqa: E402
 
+assert settings.llm_provider == ("mock" if ARGS.mode == "mocked" else "openai"), "mode and provider disagree"
+assert settings.database_url.endswith(f"{OUT}/lab.db"), "the laboratory must never use another database"
 init_db()
 
+STOP = {"form", "the", "and", "for", "with", "tender", "tenderer", "schedule", "details", "section", "contractor"}
+
+
+def slug(t):
+    return re.sub(r"[^a-z0-9]+", "_", (t or "").lower()).strip("_")
+
+
+def norm(t):
+    return re.sub(r"[^a-z0-9]+", " ", str(t or "").lower()).strip()
+
+
+# ------------------------------------------------------------------ driving Studio from upload.json only
 
 def _client(case_id):
     c = TestClient(app)
@@ -53,168 +87,330 @@ def _id(r):
     return int(r.headers["location"].rstrip("/").rsplit("/", 1)[1].split("?")[0])
 
 
-def _answer_stage_a(c, jid):
+def _respond(jid, key, value, text=None):
+    with session_scope() as s:
+        q = s.query(Question).filter_by(job_id=jid, question_key=key).first()
+        if q is None:
+            q = Question(job_id=jid, question_key=key, stage="B", group="Laboratory setup", text=text or key, answer_type="text",
+                         decision_authority="customer")
+            s.add(q)
+            s.flush()
+        s.add(Response(job_id=jid, question_id=q.id, question_key=key, value=value))
+
+
+def setup_from_actions(actions, companies, bidder):
+    """What the setup actions ask a contractor to do, in Studio's terms (structure, partner, people, sequence)."""
+    text = " ".join(actions)
+    plan = {"bidder_structure": "sole", "jv_partner": None, "roles": [], "inspect": bidder, "addendum_after_preparation": False}
+    if re.search(r"\bJV\b|joint venture", text, re.I) and re.search(r"\bselect|\bchoose|create both", text, re.I):
+        plan["bidder_structure"] = "joint_venture"
+        plan["jv_partner"] = next((n for n in companies if n != bidder), None)
+    for a in actions:
+        for name, role in re.findall(r"\b([A-Z]\.\s*[A-Z][\w.]*(?:\s+[A-Z][\w.]*)*)\s+as\s+([A-Za-z][A-Za-z ]+?)(?=\s+and\s|[.,;]|$)", a):
+            plan["roles"].append((name.strip(), role.strip().title()))
+    m = re.search(r"Inspect\s+([A-Z]\w*)'s\s+draft", text)
+    if m:
+        plan["inspect"] = next((n for n in companies if re.search(rf"\b{re.escape(m.group(1))}\b", n)), bidder)
+    plan["addendum_after_preparation"] = bool(re.search(r"before uploading the addendum", text, re.I))
+    return plan
+
+
+def _answer_stage_a(c, jid, structure):
     with session_scope() as s:
         qa = {q.question_key: q for q in s.query(Question).filter_by(job_id=jid, stage="A")}
-    want = {"preparation_mandate": "complete", "bidder_structure": "sole", "eligibility_confirmed": "yes", "site_visit": "no"}
+    want = {"preparation_mandate": "complete", "bidder_structure": structure, "eligibility_confirmed": "yes", "site_visit": "no"}
     c.post(f"/jobs/{jid}/answers", data={f"q_{qa[k].id}": v for k, v in want.items() if k in qa})
     run_pending()
+    with session_scope() as s:  # the structure is recorded even when Stage A asked nothing about it
+        have = {r.question_key: r.value for r in s.query(Response).filter_by(job_id=jid)}
+    if have.get("bidder_structure") != structure:
+        _respond(jid, "bidder_structure", structure, text="Bidder structure")
 
 
-def _actions(jid, actions):
-    """Setup actions a contractor takes, from upload.json: 'Select A. Example as Architect and B. Example as ...'."""
-    from app.models import Question as Q, Response
-    done = []
-    for a in actions:
-        for name, role in re.findall(r"([A-Z]\.?\s*[A-Z][\w.]*(?:\s+[A-Z][\w.]*)*)\s+as\s+([A-Z][\w ]+?)(?=\s+and\s|[.,;]|$)", a):
-            key = f"key_personnel:{prep._role_slug(role)}"
-            with session_scope() as s:
-                q = s.query(Q).filter_by(job_id=jid, question_key=key).first()
-                if q is None:
-                    q = Q(job_id=jid, question_key=key, stage="B", group="Personnel", text=f"Who is the {role}?", answer_type="text",
-                          decision_authority="customer")
-                    s.add(q)
-                    s.flush()
-                s.add(Response(job_id=jid, question_id=q.id, question_key=key, value=name.strip()))
-            done.append(f"{name.strip()} -> {role}")
-    return done
+def run_case(case_id, folder, dest):
+    up = json.load(open(os.path.join(folder, "upload.json")))
+    c = _client(case_id)
+    companies = {}
+    for f in up["files"]:
+        if f["role"] == "company_evidence" and f["company"] not in companies:
+            companies[f["company"]] = _id(c.post("/companies", data={"name": f["company"]}, follow_redirects=False))
+    if up["company"] not in companies:
+        companies[up["company"]] = _id(c.post("/companies", data={"name": up["company"]}, follow_redirects=False))
+    for name, cid in companies.items():
+        files = [("files", (os.path.basename(f["path"]), open(os.path.join(folder, f["path"]), "rb").read(), "application/pdf"))
+                 for f in up["files"] if f["role"] == "company_evidence" and f["company"] == name]
+        if files:
+            c.post(f"/companies/{cid}/documents", files=files)
+    run_pending()
+    plan = setup_from_actions(up.get("actions") or [], list(companies), up["company"])
+    tid = _id(c.post("/tenders", data={"title": ""}, follow_redirects=False))
+
+    def upload_tender(roles):
+        fs = [("files", (os.path.basename(f["path"]), open(os.path.join(folder, f["path"]), "rb").read(), "application/pdf"))
+              for f in up["files"] if f["role"] in roles]
+        if fs:
+            c.post(f"/tenders/{tid}/documents", files=fs)
+            c.post(f"/tenders/{tid}/analyse")
+            run_pending()
+    upload_tender(("tender",) if plan["addendum_after_preparation"] else ("tender", "tender_addendum"))
+    # one job per company that bids (two companies on one tender: both bid; the inspected one is judged)
+    bidders = [plan["inspect"]] + ([n for n in companies if n != plan["inspect"]] if plan["bidder_structure"] == "sole" and len(companies) > 1 else [])
+    jobs = {}
+    for name in bidders:
+        jid = _id(c.post("/jobs", data={"company_id": companies[name], "tender_id": tid}, follow_redirects=False))
+        run_pending()
+        _answer_stage_a(c, jid, plan["bidder_structure"])
+        if plan["jv_partner"]:
+            _respond(jid, "jv_partner", plan["jv_partner"], text="Joint venture partner")
+        for person, role in plan["roles"]:
+            _respond(jid, f"key_personnel:{prep._role_slug(role)}", person, text=f"Who is the {role}?")
+        jobs[name] = jid
+    if plan["addendum_after_preparation"]:
+        for j in jobs.values():
+            prep.deterministic_refresh(j)
+        upload_tender(("tender_addendum",))
+    for j in jobs.values():
+        prep.deterministic_refresh(j)
+    jid = jobs[plan["inspect"]]
+    with session_scope() as s:
+        org = s.get(Company, companies[plan["inspect"]]).org_id
+    data, manifest, artifacts = sub.compile_package(jid, org, sub.default_options())
+    os.makedirs(dest, exist_ok=True)
+    open(os.path.join(dest, "draft.zip"), "wb").write(artifacts["draft.zip"])
+    z = zipfile.ZipFile(io.BytesIO(artifacts["draft.zip"]))
+    if "review/provenance.json" in z.namelist():
+        open(os.path.join(dest, "provenance.json"), "wb").write(z.read("review/provenance.json"))
+    json.dump(dict(plan=plan, companies=companies, jobs=jobs, tender_id=tid, mode=ARGS.mode, provider=settings.llm_provider),
+              open(os.path.join(dest, "setup.json"), "w"), indent=2)
+    return dict(jid=jid, company_id=companies[plan["inspect"]], companies=companies, data=data, manifest=manifest,
+                package=artifacts["draft.zip"], plan=plan)
 
 
-ORACLE_KEYS = [  # Studio's placed artifact (title) -> the oracle's artifact key
+# ------------------------------------------------------------------ observing the actual PDF
+
+ORACLE_KEYS = [
     (r"form of tender(?!\s*secur)", "form_of_tender"), (r"\bPER-1\b|personnel schedule", "per_1"),
     (r"\bFIN-3\.1\b|financial situation", "fin_3_1"), (r"\bFIN-3\.2\b|average annual construction turnover", "fin_3_2"),
     (r"methodology", "methodology"), (r"work programme|programme bar chart", "programme"),
-    (r"priced bill|bill of quantities|grand summary", "boq"), (r"evaluation scorecard|evaluator", "evaluator_scorecard"),
+    (r"priced bill|bills? of quantities|grand summary", "boq"), (r"evaluation scorecard|evaluator", "evaluator_scorecard"),
     (r"contract agreement", "unsigned_contract"), (r"price schedule|schedule of prices", "price_schedule"),
     (r"delivery schedule", "delivery_schedule"), (r"technical specification", "technical_specification"),
     (r"technical proposal", "technical_proposal"), (r"financial proposal", "financial_proposal"),
     (r"\bexperience\b", "experience"), (r"joint venture agreement|jv agreement", "jv_agreement"),
     (r"tenderer information|company information|\bELI-1\.1\b", "company_information"),
     (r"addend", "addendum_acknowledgement"), (r"revised price", "revised_price_schedule"),
+    (r"incorporation", "incorporation"), (r"tax compliance|tax certificate|\btcc\b", "tax_certificate"),
 ]
-EVIDENCE_KEYS = [(r"incorporation", "incorporation"), (r"tax compliance|tax certificate|\btcc\b", "tax_certificate")]
 
 
-def observe(case_id, data, manifest, artifacts):
-    import io
-    import zipfile
-    import fitz
-    pages = manifest["draft_pages"]
+def _volumes(manifest, package):
+    """Every rendered page of the draft: {volume index: [(text, image count)]}."""
+    z = zipfile.ZipFile(io.BytesIO(package))
+    out = {}
+    for i, v in enumerate(manifest["draft_volumes"], 1):
+        with fitz.open(stream=z.read(f"draft/{v['name']}"), filetype="pdf") as d:
+            out[i] = [(p.get_text(), len(p.get_images())) for p in d]
+    return out
+
+
+def _pages(m, vols):
+    pages = vols.get(m["volume"]) or []
+    return [(i, pages[i - 1]) for i in range(m["page_from"], m["page_to"] + 1) if 1 <= i <= len(pages)]
+
+
+def _own_content(title, pages):
+    """The part's own content is on its pages: a distinctive word of its title in the page body (the running header and
+    footer, which repeat the title, are excluded), or - a scanned original - an image on the page."""
+    words = [w for w in re.findall(r"[a-z]{4,}", (title or "").lower()) if w not in STOP]
+    for _, (text, images) in pages:
+        lines = text.split("\n")
+        body = "\n".join(lines[3:-5]) if len(lines) > 9 else text
+        if images or any(w in body.lower() for w in words[:10]):
+            return True
+    return False
+
+
+def observe(case_id, run, expected):
+    """Read what Studio produced. `expected` only names which oracle keys to look up; every value comes from Studio's
+    records and the rendered PDF."""
+    data, manifest, package = run["data"], run["manifest"], run["package"]
+    vols = _volumes(manifest, package)
     arts = []
-    for m in pages:
-        t = m["title"]
+    for m in manifest["draft_pages"]:
+        t, src = m["title"], m.get("source") or {}
+        pages = _pages(m, vols)
+        placeholder = bool(src.get("placeholder")) or any("to be inserted" in p[1][0].lower() for p in pages)
         keys = [k for rx, k in ORACLE_KEYS if re.search(rx, t, re.I)]
-        keys += [k for rx, k in EVIDENCE_KEYS if re.search(rx, t, re.I) and not (m.get("source") or {}).get("placeholder")]
-        mc = re.search(r"curriculum vitae.*\(([A-Z][\w ]+)\)", t, re.I)
-        if mc:
-            keys.append("cv:" + prep._role_slug(mc.group(1)))
         mm = re.search(r"PER-2\b.*?—\s*([A-Z][\w ]+)$", t) or re.search(r"Personnel\s*·\s*([A-Z][\w ]+?):", t)
         if mm and "PER-2" in t:
-            keys.append("per_2:" + mm.group(1).strip().split()[0].lower())
+            keys.append("per_2:" + slug(mm.group(1)))
         me = re.search(r"\bEQU\b.*?—\s*(.+)$", t)
         if me:
-            keys.append("equ:" + re.sub(r"[^a-z]", "", me.group(1).lower().split()[-1]))
+            keys.append("equ:" + slug(me.group(1)))
+        mc = re.search(r"curriculum vitae.*\(([A-Za-z][\w ]+)\)", t, re.I)
+        if mc:
+            keys.append("cv:" + slug(mc.group(1)))
+        complete = len(pages) == m["page_to"] - m["page_from"] + 1
+        rendered = bool(pages) and complete and _own_content(t, pages)
         for k in dict.fromkeys(keys):
-            arts.append(dict(key=k, rendered=True, placeholder=bool((m.get("source") or {}).get("placeholder")),
-                             physical_pages=list(range(m["page_from"], m["page_to"] + 1)), title=t))
-    z = zipfile.ZipFile(io.BytesIO(artifacts["draft.zip"]))
-    text = {}
-    for v in manifest["draft_volumes"]:
-        with fitz.open(stream=z.read(f"draft/{v['name']}"), filetype="pdf") as d:
-            text[v["name"]] = [p.get_text() for p in d]
-    allpages = [t for v in manifest["draft_volumes"] for t in text[v["name"]]]
-    fields = {}
+            arts.append(dict(key=k, rendered=rendered, placeholder=placeholder, physical_pages=[p for p, _ in pages] if rendered else [],
+                             volume=m["volume"], title=t, artifact_key=m["key"]))
+    # aliases: an oracle key the observation names more fully (per_2:engineer -> per_2:structural_engineer) matches only
+    # when exactly one observed key of that kind carries the oracle's word as a whole word; ambiguity matches nothing
+    aliases, ambiguous = {}, []
+    have = {a["key"] for a in arts}
+    for k in list(expected.get("required", [])) + list(expected.get("forbidden", [])):
+        if k in have or ":" not in k:
+            continue
+        kind, tok = k.split(":", 1)
+        cands = sorted({h for h in have if h.startswith(kind + ":") and set(tok.split("_")) <= set(h.split(":", 1)[1].split("_"))})
+        if len(cands) == 1:
+            aliases[k] = cands[0]
+        elif len(cands) > 1:
+            ambiguous.append(dict(key=k, candidates=cands))
+    for k, h in aliases.items():
+        arts += [dict(a, key=k, alias_of=h) for a in arts if a["key"] == h]
     with session_scope() as s:
-        rows = s.query(Answer, Field).join(Field, Answer.field_id == Field.id).filter(Answer.job_id == data["job_id"]).all()
-    for a, f in rows:
-        hint = (f.attribute_hint or "").split(",")[0].strip()
-        if hint == "company.legal_name" and a.value:
-            where = [i + 1 for i, t in enumerate(allpages) if str(a.value) in t]
-            fields["company.legal_name"] = dict(value=a.value, state="verified" if where and a.status in ("populated", "approved") else a.status,
-                                                location=where[:1] or None)
-    deps = set()
+        rows = s.query(Answer, Field, Form).join(Field, Answer.field_id == Field.id).join(Form, Field.form_id == Form.id) \
+            .filter(Answer.job_id == run["jid"]).all()
+        facts = [(f.attribute or "", f.entity_name or "", str(f.value or "")) for f in
+                 s.query(CompanyFact).filter_by(company_id=run["company_id"], superseded_in=None)]
+    by_form = {int(m["key"].split("-")[1]): m for m in manifest["draft_pages"] if re.fullmatch(r"form-\d+", m["key"])}
+
+    def form_pages(form_id):
+        m = by_form.get(form_id)
+        return _pages(m, vols) if m else []
+
+    def located(form_id, value):
+        if value in (None, "", [], {}):
+            return None
+        if isinstance(value, list):
+            value = " ".join(str(x) for r in value for x in (r.values() if isinstance(r, dict) else [r]))
+        v = norm(value)
+        return next((p for p, (t, _) in form_pages(form_id) if v and v[:60] in norm(t)), None)
+
+    def candidates(key):
+        """Studio's answers for an oracle field key (from Studio's own field bindings, never from the expected value)."""
+        if key in ("company.legal_name", "lead.legal_name"):
+            return [x for x in rows if (x[1].attribute_hint or "").split(",")[0].strip() == "company.legal_name"]
+        if key == "partner.legal_name":
+            return [x for x in rows if _base(x[1].decision_key) == "jv_partner"]
+        if key.startswith("company."):
+            return [x for x in rows if (x[1].attribute_hint or "").split(",")[0].strip() == key]
+        if key.startswith("person:"):
+            role, attr = key[7:].split(".", 1)
+            return [x for x in rows if x[2].instance_label and set(role.split("_")) <= set(slug(x[2].instance_label).split("_"))
+                    and attr.split("_")[0] in x[1].label.lower()]
+        if key.startswith("equ:"):
+            item, attr = key[4:].split(".", 1)
+            return [x for x in rows if x[2].instance_label and item in slug(x[2].instance_label).split("_") and attr in x[1].label.lower()]
+        mf = re.match(r"fin(?:_3_\d)?:(\d{4}):(\w+)", key)
+        if mf:
+            metric = {"assets": "total_assets"}.get(mf.group(2), mf.group(2))
+            return [x for x in rows if (x[1].attribute_hint or "").startswith(f"fin:{metric}@") and mf.group(1) in f"{x[1].label} {x[0].derivation or ''} {x[0].reason or ''}"]
+        word = key.split(".")[-1].split(":")[-1].replace("_", " ")
+        return [x for x in rows if word in x[1].label.lower()]
+
+    fields = {}
+    for key in expected.get("fields", {}):
+        best = None
+        for a, f, fm in candidates(key):
+            where = located(fm.id, a.value)
+            cand = dict(value=a.value, status=a.status, form=fm.code, field=f.label,
+                        state="verified" if where and a.status in ("populated", "approved") else (a.status or "unknown"),
+                        location=dict(form=fm.code, page=where) if where else None)
+            if best is None or (cand["state"] == "verified" and best["state"] != "verified"):
+                best = cand
+        fields[key] = best or dict(value=None, state="not_found", location=None)
+    for key in expected.get("withheld", []):
+        rec = dict(value=None, state="not_found", blank_verified=False)
+        word = key.split(".")[-1].split(":")[-1]
+        for a, f, fm in candidates(key):
+            pages = form_pages(fm.id)
+            cands = [v for attr, _, v in facts if len(v) >= 3 and word.replace("assets", "total_assets") in attr]
+            printed = [v for v in cands if any(norm(v) and norm(v) in norm(t) for _, (t, _) in pages)]
+            empty = a.value in (None, "", [], {})
+            rec = dict(value=a.value, status=a.status, form=fm.code, state="withheld" if empty else a.status,
+                       blank_verified=empty and bool(pages) and not printed, printed_candidates=printed[:3])
+            break
+        fields[key] = rec
+    deps, raw = set(), []
+    for a in (manifest.get("quality") or {}).get("actions") or []:
+        if a["party"] != "studio":
+            raw.append(f"{a['party']}: {a['title']}")
     for f in data["findings"]:
         msg = (f.get("message") or "").lower()
-        if f.get("domain") == "pricing" and ("approved" in msg or "approve" in msg):
-            deps.add("approved_price")
+        if f.get("domain") == "pricing" and "approv" in msg:
+            deps.update({"approved_price", "price_approval"})
         if f.get("domain") in ("clarifications", "security") and re.search(r"security|guarantee", msg) and re.search(r"conflict|contradict|differ", msg):
             deps.add("security_conflict")
-        if f.get("domain") == "evidence" and "missing" in msg:
-            deps.add("missing_evidence")
+        if "key_personnel" in msg or re.search(r"name the person|personnel.*awaiting", msg):
+            deps.add("manager_assignment")
+        if f.get("domain") == "evidence" and re.search(r"image|scan|visual", msg):
+            deps.add("manual_visual_verification")
+        if re.search(r"conflict", msg) and re.search(r"financ|statement|assets|turnover", msg):
+            deps.add("financial_conflict")
+        if re.search(r"addend", msg) and re.search(r"price", msg):
+            deps.add("reprice_after_addendum")
     evidence = {}
-    for m in pages:
+    image_only = set((manifest.get("rendered_audit") or {}).get("unverified_image_artifacts") or [])
+    for m in manifest["draft_pages"]:
         src = m.get("source") or {}
         if src.get("document_id") and src.get("filename") and not src.get("placeholder"):
             stem = re.sub(r"\.pdf$", "", os.path.basename(src["filename"]), flags=re.I)
-            evidence.setdefault(stem, {"mapped_source_pages": []})["mapped_source_pages"] += list(src.get("pages") or [])
-    return dict(schema="studio.benchmark-observation.v1", case_id=case_id, artifacts=arts, fields=fields, dependencies=sorted(deps),
-                evidence=evidence, execution="prepared" if manifest["execution_volumes"] else "withheld",
-                draft_available=bool(manifest["draft_volumes"]), mode=MODE)
+            e = evidence.setdefault(stem, {"mapped_source_pages": [], "state": "text_verified"})
+            e["mapped_source_pages"] += list(src.get("pages") or [])
+            if m["key"] in image_only:
+                e["state"] = "unverified"
+    return dict(schema="studio.benchmark-observation.v1", case_id=case_id, mode=ARGS.mode, provider=settings.llm_provider,
+                artifacts=arts, aliases=aliases, ambiguous_aliases=ambiguous, fields=fields, dependencies=sorted(deps),
+                reported_open_items=raw[:200], evidence=evidence,
+                execution="prepared" if manifest["execution_volumes"] else "withheld", draft_available=bool(manifest["draft_volumes"]))
 
 
-def run_case(case_id, folder):
-    up = json.load(open(os.path.join(folder, "upload.json")))
-    c = _client(case_id)
-    companies = {}
-    for f in up["files"]:
-        if f["role"] == "company_evidence" and f["company"] not in companies:
-            r = c.post("/companies", data={"name": f["company"]}, follow_redirects=False)
-            companies[f["company"]] = _id(r)
-    for name, cid in companies.items():
-        files = [("files", (os.path.basename(f["path"]), open(os.path.join(folder, f["path"]), "rb").read(), "application/pdf"))
-                 for f in up["files"] if f["role"] == "company_evidence" and f["company"] == name]
-        c.post(f"/companies/{cid}/documents", files=files)
-    run_pending()
-    r = c.post("/tenders", data={"title": ""}, follow_redirects=False)
-    tid = _id(r)
-    tfiles = [("files", (os.path.basename(f["path"]), open(os.path.join(folder, f["path"]), "rb").read(), "application/pdf"))
-              for f in up["files"] if f["role"] in ("tender", "tender_addendum")]
-    c.post(f"/tenders/{tid}/documents", files=tfiles)
-    c.post(f"/tenders/{tid}/analyse")
-    run_pending()
-    cid = companies.get(up["company"]) or next(iter(companies.values()))
-    r = c.post("/jobs", data={"company_id": cid, "tender_id": tid}, follow_redirects=False)
-    jid = _id(r)
-    run_pending()
-    _answer_stage_a(c, jid)
-    actions = _actions(jid, up.get("actions") or [])
-    prep.deterministic_refresh(jid)
+def _base(k):
+    return (k or "").split(":")[0]
+
+
+def isolation(run):
+    """Explicit cross-company check of the judged draft (app.assurance_adapter.cross_company_check)."""
+    from app.assurance_adapter import cross_company_check
+    text = " ".join(t for v in _volumes(run["manifest"], run["package"]).values() for t, _ in v)
     with session_scope() as s:
-        org = s.get(Job, jid).company.org_id if hasattr(s.get(Job, jid), "company") else None
-    from app.models import Company
-    with session_scope() as s:
-        org = s.get(Company, cid).org_id
-    data, manifest, artifacts = sub.compile_package(jid, org, sub.default_options())
-    obs = observe(case_id, data, manifest, artifacts)
-    obs["setup_actions"] = actions
-    return obs, manifest
+        return cross_company_check(s, run["jid"], run["company_id"], run["manifest"], text, run["companies"], run["plan"].get("jv_partner"))
 
 
 def main():
     corpus = os.path.join(OUT, "corpus")
-    sel = [sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == "--case"] or None
-    index = laboratory.generate(corpus, sel)
+    index = laboratory.generate(corpus, ARGS.case)
     results = []
     for case in index["cases"]:
         cid = case["case_id"]
+        dest = os.path.join(OUT, "cases", cid)
         try:
-            obs, manifest = run_case(cid, os.path.join(corpus, cid))
-            json.dump(obs, open(os.path.join(OUT, f"{cid}.observation.json"), "w"), indent=2, default=str)
-            expected = json.load(open(os.path.join(corpus, case["expected"])))  # read only after Studio produced the draft
+            run = run_case(cid, os.path.join(corpus, cid), dest)
+            expected = json.load(open(os.path.join(corpus, case["expected"])))  # read only now: the draft exists
+            obs = observe(cid, run, expected)
+            obs["isolation"] = isolation(run)
             ev = benchmark.evaluate(expected, obs)
-            results.append(dict(case_id=cid, passed=ev["passed"], counts=ev["counts"],
+            json.dump(obs, open(os.path.join(dest, "observation.json"), "w"), indent=2, default=str)
+            json.dump(ev, open(os.path.join(dest, "oracle-result.json"), "w"), indent=2, default=str)
+            results.append(dict(case_id=cid, passed=ev["passed"], isolation=obs["isolation"]["passed"], counts=ev["counts"],
                                 failed=[f"{c['category']}:{c['key']}" for c in ev["checks"] if not c["passed"]],
-                                pages=sum(v["pages"] for v in manifest["draft_volumes"])))
+                                pages=sum(v["pages"] for v in run["manifest"]["draft_volumes"]), folder=dest))
         except Exception as e:  # noqa: BLE001 - a scenario that breaks Studio is a result, not a crash of the runner
             import traceback
-            results.append(dict(case_id=cid, passed=False, error=f"{type(e).__name__}: {e}"[:300], trace=traceback.format_exc()[-1500:]))
-    report = dict(schema="studio.lab-run.v1", mode=MODE, cases=results,
-                  passed=sum(r.get("passed") is True for r in results), total=len(results),
-                  note="mocked: the AI steps are test doubles - a floor, not a product measure; live: the configured model.")
+            os.makedirs(dest, exist_ok=True)
+            open(os.path.join(dest, "error.txt"), "w").write(traceback.format_exc())
+            results.append(dict(case_id=cid, passed=False, error=f"{type(e).__name__}: {e}"[:300], folder=dest))
+    report = dict(schema="studio.lab-run.v1", mode=ARGS.mode, provider=settings.llm_provider, cases=results,
+                  passed=sum(r.get("passed") is True for r in results), isolation_passed=sum(r.get("isolation") is True for r in results),
+                  total=len(results), note="mocked: the AI steps are Studio's test doubles - a floor, not a product measure; live: the configured model.")
     json.dump(report, open(os.path.join(OUT, "lab-report.json"), "w"), indent=2, default=str)
     print(json.dumps({k: v for k, v in report.items() if k != "cases"}, indent=1))
     for r in results:
-        print(r["case_id"], "PASS" if r.get("passed") else "FAIL", r.get("counts") or r.get("error"), (r.get("failed") or [])[:8])
+        print(r["case_id"], "PASS" if r.get("passed") else "FAIL", "isolation:" + str(r.get("isolation")), r.get("counts") or r.get("error"),
+              (r.get("failed") or [])[:8])
 
 
 if __name__ == "__main__":

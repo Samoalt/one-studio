@@ -1,0 +1,82 @@
+{
+  "schema": "studio.benchmark-observation.v1",
+  "case_id": "construction",
+  "mode": "mocked",
+  "provider": "mock",
+  "artifacts": [
+    {
+      "key": "fin_3_1",
+      "rendered": true,
+      "placeholder": false,
+      "physical_pages": [
+        6
+      ],
+      "volume": 1,
+      "title": "FIN-3.1 \u2014 Financial Situation and Performance",
+      "artifact_key": "form-1"
+    },
+    {
+      "key": "fin_3_2",
+      "rendered": true,
+      "placeholder": false,
+      "physical_pages": [
+        7
+      ],
+      "volume": 1,
+      "title": "FIN-3.2 \u2014 Average Annual Construction Turnover",
+      "artifact_key": "form-2"
+    }
+  ],
+  "aliases": {},
+  "ambiguous_aliases": [],
+  "fields": {
+    "company.legal_name": {
+      "value": "Example Builders Ltd",
+      "status": "populated",
+      "form": "FIN-3.1",
+      "field": "Tenderer's Name",
+      "state": "verified",
+      "location": {
+        "form": "FIN-3.1",
+        "page": 6
+      }
+    },
+    "person:architect.qualification": {
+      "value": null,
+      "state": "not_found",
+      "location": null
+    },
+    "person:engineer.qualification": {
+      "value": null,
+      "state": "not_found",
+      "location": null
+    },
+    "fin_3_1:2024:assets": {
+      "value": null,
+      "state": "not_found",
+      "blank_verified": false
+    }
+  },
+  "dependencies": [
+    "approved_price",
+    "price_approval"
+  ],
+  "reported_open_items": [
+    "contractor: Provide the evidence for FIN-3.1 \u2014 Financial Situation and Performance",
+    "contractor: Provide the evidence for FIN-3.2 \u2014 Average Annual Construction Turnover",
+    "contractor: Requirement register empty: the tender has not been read",
+    "qs: Latest completed BoQ has not been approved",
+    "procuring_entity: Tender clarification open: Tender security amount: KES 200,000 versus KES 300,000 (pages 1, 1) \u2014 Ask the pr...",
+    "contractor: Confirm delivery, volume order, signing and packaging against original tender in consolidated review",
+    "signatory: Sign, stamp and date the execution copy"
+  ],
+  "evidence": {},
+  "execution": "withheld",
+  "draft_available": true,
+  "isolation": {
+    "passed": true,
+    "foreign_documents": [],
+    "foreign_facts": [],
+    "other_company_named": []
+  }
+}

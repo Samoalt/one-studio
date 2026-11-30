@@ -1,0 +1,27 @@
+{
+  "plan": {
+    "bidder_structure": "sole",
+    "jv_partner": null,
+    "roles": [
+      [
+        "A. Example",
+        "Architect"
+      ],
+      [
+        "B. Example",
+        "Structural Engineer"
+      ]
+    ],
+    "inspect": "Example Builders Ltd",
+    "addendum_after_preparation": false
+  },
+  "companies": {
+    "Example Builders Ltd": 1
+  },
+  "jobs": {
+    "Example Builders Ltd": 1
+  },
+  "tender_id": 1,
+  "mode": "mocked",
+  "provider": "mock"
+}
