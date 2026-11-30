@@ -680,16 +680,17 @@ def section_inputs(data,blobs,forms=(),opt=None,stage='draft'):
     if 'pricing_pdf' in blobs:
         sections['pricing'].append(dict(kind='pricing',title='Priced bill of quantities',key='priced-boq',pdf=blobs['pricing_pdf'],source=data['pricing']))
     sec=data.get('security') or {}
+    sec_keys=[r['key'] for r in data.get('requirements') or [] if r.get('workflow')=='security']  # the index cites this page for them
     if sec.get('document') and blobs.get('security'):
         sections['security'].append(dict(kind='security',title='Tender security',key='security',pdf=blobs['security'],
-                                         source={'document_id':sec['document'],'sha256':sec.get('sha256'),'provider':'external'}))
+                                         source={'document_id':sec['document'],'sha256':sec.get('sha256'),'provider':'external','requirement_keys':sec_keys}))
     elif sec.get('required') and not sec.get('document') and stage!='execution':
         sections['security'].append(dict(kind='security',title='Tender security (to be inserted)',key='security-placeholder',
                                          pdf=_notice_pdf('Tender security',[f"Amount: {sec.get('amount') or 'as stated in the tender data sheet'}",
                                                                          f"Validity: {sec.get('validity') or 'as stated in the tender data sheet'}",
                                                                          'Obtain the guarantee from your bank or insurer (AutoBonds can arrange it as an external provider); the issued guarantee replaces this page.',
                                                                          'This page is a placeholder in the draft and is never part of an execution copy.']),
-                                         source={'placeholder':True}))
+                                         source={'placeholder':True,'requirement_keys':sec_keys}))
     return sections
 
 
@@ -937,7 +938,7 @@ def front_matter(jid,org,data):
     return fm
 
 
-INDEX_STATUS={'missing':'Missing — document requested','decision_needed':'Your decision needed','review':'To review',
+INDEX_STATUS={'missing':'Missing — document requested','external':'Issued by your bank or insurer — to be inserted','decision_needed':'Your decision needed','review':'To review',
               'routed':'Prepared in Studio — to be placed','not_established':'Not established from your records','not_met':'Not met',
               'expired':'Expired — renew','expires_before_closing':'Expires before closing — renew','claim_only':'Document not on file',
               'needs_certified_copy':'Certified copy needed','dates_unknown':'Dates to confirm','partial':'Partly provided'}
