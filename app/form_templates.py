@@ -206,6 +206,16 @@ TEMPLATES = [
         ],
     },
     {
+        "family": "EXP-4.1", "title": "General Construction Experience", "pages": 1,
+        "anchors": [r"EXP\s*[-–]?\s*4\.1", r"General\s*Construction\s*Experience"],
+        "items": IDENTITY() + [
+            R("contracts", "General construction experience",
+              ["Starting Year", "Ending Year", "Contract name", "Brief description of the works performed by the Tenderer",
+               "Amount of contract", "Name of Procuring Entity", "Address", "Role of Tenderer"],
+              "decision", "records:projects_selected", "experience_projects", sheets=True),
+        ],
+    },
+    {
         "family": "CBQ", "title": "Tenderer's Eligibility - Confidential Business Questionnaire", "pages": 3,
         "anchors": [r"Confidential Business Questionnaire", r"Registered Company|Sole Proprietor"],
         "items": [

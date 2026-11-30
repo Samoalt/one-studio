@@ -59,6 +59,17 @@ def _party(f: dict) -> str:
     return "contractor"
 
 
+def _family(part: dict) -> str:
+    """The document family a placed part belongs to, for grouping: the form code, else its section kind."""
+    from .external_text import form_code
+    t = str(part.get("title") or "")
+    t = t.split(":", 1)[1].strip() if re.match(r"^[A-Z][\w ·.\-]{0,40}:\s", t) else t
+    code = form_code(t.split(" — ")[0].strip())
+    if code and len(code) <= 14:
+        return code
+    return {"technical": "Technical proposal", "pricing": "Priced bill of quantities", "forms": "Tender forms"}.get(part.get("section"), t[:60])
+
+
 def actions(data: dict, manifest: dict, independent: dict | None = None) -> list[dict]:
     """Open items grouped into actions: one action per party, kind and form (not one line per field)."""
     from .external_text import form_title
@@ -81,6 +92,9 @@ def actions(data: dict, manifest: dict, independent: dict | None = None) -> list
         if detail and len(g["examples"]) < 5 and detail not in g["examples"]:
             g["examples"].append(detail)
     audit = manifest.get("rendered_audit") or {}
+    for m in manifest.get("draft_pages") or []:
+        if (m.get("source") or {}).get("untranscribed"):
+            add("studio", "untranscribed_form", "Transcribe prescribed forms placed as printed (fields not yet filled)", m.get("title"), "studio")
     for u in audit.get("unverified") or []:
         if u.get("reason") in ("studio_gap", "not_produced_yet"):
             add("studio", "production_gap", "Produce the planned documents Studio has not produced", u.get("title"), "studio")
@@ -88,6 +102,27 @@ def actions(data: dict, manifest: dict, independent: dict | None = None) -> list
         if f.get("code") != "planned_not_produced":
             add("studio", f.get("code"), "Correct the rendered document: " + (f.get("code") or "").replace("_", " "),
                 f.get("detail"), "studio")
+    # independent visual signals, grouped: one action per document family (never one per signal); signals on original
+    # evidence are the issuer's print, recorded but not an action
+    vis = (((independent or {}).get("stages") or {}).get("visual") or {}).get("result") or {}
+    parts = manifest.get("draft_pages") or []
+    fam_pages: dict = {}
+    for v in vis.get("findings") or []:
+        part = next((m for m in parts if m.get("volume") == v.get("volume") and (m.get("page_from") or 0) <= (v.get("page") or -1) <= (m.get("page_to") or 0)), None)
+        if part is None:
+            fam = "Front matter (cover, letter, contents, index)"
+        elif str(part.get("key", "")).startswith(("evidence-", "security")):
+            continue
+        else:
+            fam = _family(part)
+        g = fam_pages.setdefault((fam, v.get("code")), set())
+        g.add(v.get("page"))
+    for (fam, code), pages in sorted(fam_pages.items(), key=lambda x: -len(x[1])):
+        what = {"small_text": "text below 7 pt", "possible_overlap": "possible overlapping text", "clipped_text": "text beyond the page edge",
+                "unexpected_blank": "an unexpected blank page"}.get(code, (code or "").replace("_", " "))
+        pg = sorted(x for x in pages if x)
+        for _ in pg or [None]:  # counted per page, shown once
+            add("studio", f"visual:{code}", f"Check {what}: {fam}", "pages " + ", ".join(str(p) for p in pg[:12]) + (" …" if len(pg) > 12 else ""), "review")
     # the independent discovery check: information Studio holds but did not use is Studio's defect, not missing evidence
     util = (((independent or {}).get("stages") or {}).get("utilisation") or {}).get("result") or {}
     for r in util.get("rows") or []:

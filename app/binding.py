@@ -336,6 +336,8 @@ def projects(facts) -> dict[str, dict]:
 
 
 PROJECT_COLUMNS = [
+    (r"starting|start(ing)? year", ["start_year", "start_date", "award_date"]),
+    (r"ending|end(ing)? year", ["end_year", "completion_year", "completion_date", "end_date"]),
     (r"identification|contract name|project|name of contract", ["contract_name", "name", "_name"]),
     (r"award", ["award_date", "start_date", "start_year"]),
     (r"completion", ["completion_date", "completion_year", "end_year", "end_date"]),

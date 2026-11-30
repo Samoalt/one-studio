@@ -170,7 +170,7 @@ def letterhead(p, data, fm, br):
     p.draw_rect(fitz.Rect(48, 96, W - 48, 98.2), color=None, fill=br["dark"])
 
 
-def covering_letter(pdf, data, fm, br, stage, fot_page=None):
+def covering_letter(pdf, data, fm, br, stage, fot_page=None, has_boq=True, has_security=None):
     p = pdf.new_page(width=W, height=H)
     letterhead(p, data, fm, br)
     x, wd = 56, W - 112
@@ -192,11 +192,15 @@ def covering_letter(pdf, data, fm, br, stage, fot_page=None):
     body = [
         f"We are pleased to submit our tender for the above works, prepared in accordance with the Instructions to Tenderers "
         f"and all addenda issued by the Procuring Entity.",
-        f"Our tender price is as stated in the Form of Tender{where} and the priced Bills of Quantities that follow it."
+        # 2.0: the letter states only what the volume contains
+        (f"Our tender price is as stated in the Form of Tender{where} and the priced Bills of Quantities that follow it."
+         if has_boq else f"Our tender price is as stated in the Form of Tender{where}.")
         + (f" Our tender remains valid for {fm['validity']}." if fm.get("validity") else ""),
     ]
     if fm.get("security_line"):
-        body.append(f"We enclose a tender security of {fm['security_line']}.")
+        enclosed = has_security if has_security is not None else bool((data.get("security") or {}).get("document"))
+        body.append(f"We enclose a tender security of {fm['security_line']}." if enclosed else
+                    f"The tender security required ({fm['security_line']}) is issued by our bank or insurer and accompanies this tender.")
     body.append("The tender is arranged in the order the tender document requires. The contents and the compliance index that "
                 "follow give the page of every document requested.")
     who = fm.get("signatory")

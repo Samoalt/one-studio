@@ -134,7 +134,7 @@ def test_required_instances_come_from_the_tender_requirements():
         s.flush()
         tid, jid = t.id, j.id
     applied = te.apply_templates(tid)
-    assert not applied["not_found"] and len(applied["applied"]) == 16
+    assert not applied["not_found"] and len(applied["applied"]) == 17
     assert set(fr.apply(tid)) == {"bidder_form"}
     instances.compile_instances(jid)
     with session_scope() as s:

@@ -62,6 +62,36 @@ def test_regenerate_with_form_rules_produces_per1_equ_con2_without_ai(monkeypatc
     assert sum(t.split(":")[0].startswith("Equipment") or "EQU" in t for t in titles) >= 8
     gaps = [u["title"] for u in manifest["rendered_audit"]["unverified"] if u["reason"] == "studio_gap"]
     assert not [g for g in gaps if g.startswith(("PER-1", "EQU", "CON-2"))], gaps
+    # review findings on the 61-page benchmark, fixed universally:
+    import fitz
+    vol = manifest["draft_volumes"][0]
+    with session_scope() as s:
+        from app.models import SubmissionRevision  # noqa: F401
+    import io
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(_["draft.zip"]))
+    pdf = z.read(f"draft/{vol['name']}")
+    with fitz.open(stream=pdf, filetype="pdf") as d:
+        text = [p.get_text() for p in d]
+    full = "\n".join(text)
+    assert "field register unavailable" not in full.lower()              # 1: EXP-4.1 is a template; no stub forms
+    assert "priced Bills of Quantities" not in text[1]                    # 5: the letter states only what the volume holds
+    assert "FORMOFTENDERSECURITY" not in full and not any("TENDER SECURITY - Demand" in m["title"] for m in manifest["draft_pages"])  # 6
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        forms = prep.job_forms(s, job).all()
+        se = next(f for f in forms if f.instance_label == "Structural Engineer")
+        pos = next(x for x in se.fields if "title of position" in x.label.lower())
+        assert s.query(Answer).filter_by(job_id=jid, field_id=pos.id).one().value == "Structural Engineer"   # 2
+        itt = [x for f in forms for x in f.fields if x.label == "ITT No. and title"]
+        vals = {s.query(Answer).filter_by(job_id=jid, field_id=x.id).one().value for x in itt}
+        assert itt and vals == {"2682756-2026/2027 — Nyamache forms benchmark"}, vals                            # 3
+    rows = {m["title"]: m for m in manifest["draft_pages"]}
+    per2_se = next(m for m in manifest["draft_pages"] if "PER-2" in m["title"] and "Structural Engineer" in m["title"])
+    idx = " ".join(text[4:12])
+    key = next(r["key"] for r in data["requirements"] if (r.get("label") or "").endswith("Structural Engineer"))
+    assert key in (per2_se["source"].get("requirement_keys") or [])
+    assert str(per2_se["global_from"]) in idx                                                                # 4: index cites the PER-2 page
 
 
 def test_internal_identifiers_never_reach_the_tender():

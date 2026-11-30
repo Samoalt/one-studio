@@ -425,11 +425,40 @@ def render_inputs(jid,org,data):
             if form.blocks: renderer.render_form(form,{f.field_key:f for f in fields},answers,lh)
             elif fields: renderer.render_field_list(form,fields,answers)
             else:
-                renderer.doc.add_heading(form.title,level=1)
-                renderer.doc.add_paragraph('Form field register unavailable. Review original tender.')
+                # 2.0: a prescribed form Studio has not transcribed is placed as the tender prints it (its own pages), never
+                # as an 'unavailable' stub; transcribing it is Studio's action, not the contractor's
+                from .external_text import form_title
+                orig=_original_form_pages(s,form)
+                inputs.append(dict(kind='forms',title=form_title(form.code,form.title,form.instance_label),key=f'form-{form.id}',
+                                   source=dict(row,untranscribed=True),**({'pdf':orig} if orig else {'docx':_form_text_docx(s,form)})))
+                continue
             from .external_text import form_title
             inputs.append(dict(kind='forms',title=form_title(form.code,form.title,form.instance_label),key=f'form-{form.id}',docx=renderer.bytes(),source=row))
     return inputs
+
+
+def _original_form_pages(s,form):
+    """The form's own pages from the tender PDF, when the file is readable; None otherwise."""
+    d=s.get(Document,form.document_id) if form.document_id else None
+    if not d or not d.path or not form.page_start: return None
+    try:
+        raw=Path(d.path).read_bytes()
+        return extract_pages(raw,list(range(form.page_start,(form.page_end or form.page_start)+1)))
+    except Exception: return None
+
+
+def _form_text_docx(s,form):
+    """The form reconstructed from the tender's own text (no PDF available): heading and every printed line, with
+    blank answer lines kept, so nothing the tender asks is lost."""
+    from docx import Document as Docx_
+    d=s.get(Document,form.document_id) if form.document_id else None
+    pages=(d.pages or [])[(form.page_start or 1)-1:(form.page_end or form.page_start or 1)] if d else []
+    doc=Docx_(); doc.add_heading(form.title or form.code,level=1)
+    for t in pages:
+        for ln in [re.sub(r'\s+',' ',x).strip() for x in (t or '').splitlines()]:
+            if ln and not re.fullmatch(r'\d{1,3}',ln): doc.add_paragraph(ln+(' ______________________' if ln.endswith(':') else ''))
+    if not pages: doc.add_paragraph('The form as printed in the tender document, pages %s–%s.'%(form.page_start,form.page_end))
+    b=io.BytesIO(); doc.save(b); return b.getvalue()
 
 
 def cv_inputs(jid,org,data):
@@ -1009,7 +1038,11 @@ def compose(data,sections,opt,stage='draft',fm=None):
             hits=[e for e in parts if row['key'] in ((e['part'].get('source') or {}).get('requirement_keys') or [])
                   or (row['ref'] and dd.clean_title(e['title']).startswith(row['ref']+':'))]
             if hits:
-                row['page']=str(min(e['page'] for e in hits))
+                # 2.0: the page that answers THIS requirement - a part carrying fewer requirements (the role's own PER-2) before a
+                # schedule shared by many (PER-1); the shared page is still named in the evidence
+                spec=min(len((e['part'].get('source') or {}).get('requirement_keys') or []) or 999 for e in hits)
+                best=[e for e in hits if (len((e['part'].get('source') or {}).get('requirement_keys') or []) or 999)==spec]
+                row['page']=str(min(e['page'] for e in best))
                 ev=[]
                 for e in hits:
                     t=dd.clean_title(e['title']); t=t.split(':',1)[1].strip() if dd.code_of(t) else t
@@ -1031,7 +1064,8 @@ def compose(data,sections,opt,stage='draft',fm=None):
         with fitz.open() as pdf:
             if opt['cover']: dd.cover(pdf,data,fm,br,vn,len(plans),stage,total)
             if vn==1:
-                dd.covering_letter(pdf,data,fm,br,stage,fot); roles[len(pdf)-1]=('Covering letter',None,False)
+                dd.covering_letter(pdf,data,fm,br,stage,fot,has_boq=any(p_['key'] in ('priced-boq','boq-grand-summary') for p_ in sections.get('pricing') or []),
+                                   has_security=any(p_['key']=='security' for p_ in sections.get('security') or [])); roles[len(pdf)-1]=('Covering letter',None,False)
                 dd.glance(pdf,data,fm,br,fm.get('glance') or [])
                 roles[len(pdf)-1]=('Front matter',None,True)
             front_refs='Covering letter 2 - Tender at a glance 3' + (f' - Compliance index {g+int(opt["cover"])+2+pl["ntoc"]+1}' if pl['nidx'] else '') if vn==1 else ''

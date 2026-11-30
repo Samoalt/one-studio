@@ -166,7 +166,8 @@ def classify(forms: list[Form], pages_by_doc: dict, reg: dict) -> dict:
 
 
 STATUS = {"not_in_tender": "excluded", "post_award": "excluded", "alternative": "excluded", "duplicate": "duplicate",
-          "evaluation_table": "reference", "reference": "reference"}
+          "evaluation_table": "reference", "reference": "reference",
+          "instrument": "routed"}  # 2.0: issued by the bank or insurer in this format - an external document, never a bidder form
 
 
 def apply(tender_id: int) -> dict:

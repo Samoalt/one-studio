@@ -602,11 +602,34 @@ TENDER_ALIASES = {
 }
 
 
+class _RecordFact:
+    """A tender identifier the tender record itself holds (its reference and title as registered in Studio), used when
+    the Tender Master has no fact for it. Cited as tender:<id>."""
+    def __init__(self, value, tender_id):
+        self.value, self.id, self.ref, self.tender_id = value, None, f"tender:{tender_id}", tender_id
+
+
+def with_tender_record(tf: dict, tender) -> dict:
+    """2.0 WS2: every form asking for the tender's number or name gets the same identifiers - the Tender Master's,
+    else the tender record's (never left blank while Studio knows them)."""
+    out = dict(tf)
+    if tender is not None:
+        if "tender_reference" not in out and (tender.reference or "").strip():
+            out["tender_reference"] = _RecordFact(tender.reference.strip(), tender.id)
+        if "tender_title" not in out and (tender.title or "").strip():
+            out["tender_title"] = _RecordFact(tender.title.strip(), tender.id)
+    return out
+
+
+def _ref(x) -> str:
+    return getattr(x, "ref", None) or f"tender_fact:{x.id}"
+
+
 def _resolve_tender_field(f: Field, tf: dict[str, TenderFact]) -> dict:
     keys = [TENDER_ALIASES.get(k.split(".")[-1], k.split(".")[-1]) for k in re.split(r"[,;/]|\band\b", f.attribute_hint or "") if k.strip()]
     keys = [k.strip() for k in keys]
     if len(keys) > 1 and all(k in tf for k in keys):  # e.g. "ITT No. and title"
-        return dict(status="populated", value=" — ".join(tf[k].value for k in keys), refs=[f"tender_fact:{tf[k].id}" for k in keys],
+        return dict(status="populated", value=" — ".join(tf[k].value for k in keys), refs=[_ref(tf[k]) for k in keys],
                     derivation="Tender Master", reason=None)
     key = (f.attribute_hint or "").split(".")[-1]
     key = TENDER_ALIASES.get(key, key)
@@ -618,8 +641,18 @@ def _resolve_tender_field(f: Field, tf: dict[str, TenderFact]) -> dict:
                 break
     if key in tf:
         x = tf[key]
-        return dict(status="populated", value=x.value, refs=[f"tender_fact:{x.id}"], derivation="Tender Master", reason=None)
+        return dict(status="populated", value=x.value, refs=[_ref(x)], derivation="Tender Master" if x.id else "Tender record", reason=None)
     return dict(status="missing_evidence", value=None, refs=[], derivation=None, reason=f"'{key or f.label}' not found in Tender Master")
+
+
+def _form_role(form, ctx: dict) -> str | None:
+    """The tender role a personnel form is for: its instance label, or - for the tender's own copy - the first role."""
+    if form.instance_label and (form.instance_key or "").startswith("key_personnel:"):
+        return form.instance_label
+    if (form.template_family or "") == "PER-2" and not form.instance_of:
+        slug = _FIRST_ROLE.get("slug")
+        return next((r for r, _q, _x in ctx.get("roles") or [] if _role_slug(r) == slug), None)
+    return None
 
 
 def _base_key(k: str | None) -> str:
@@ -1428,6 +1461,7 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
         facts = snapshot_facts(s, job)
         tf = tender_facts(s, job.tender_id)
         tender = s.get(Tender, job.tender_id)
+        tf = with_tender_record(tf, tender)
         crits = criteria_for(s, job.tender_id)
         responses = latest_responses(s, job_id)
         questions = {q.question_key: q for q in s.query(Question).filter_by(job_id=job_id).all()}
@@ -1558,6 +1592,11 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
             got = _resolve_decision_fields(job, form, decision_fields, eff, eff_q, facts, task_id, ctx, use_ai=not recompile)
             for fid, u in got.items():
                 _mark_proposed(u, props)
+            role = _form_role(form, ctx)
+            for f in decision_fields:  # 2.0 WS2: the position a personnel form is for is known from the tender, named or not
+                if role and _base_key(f.decision_key) == "key_personnel" and re.search(r"title of (the )?position|^position\b", f.label or "", re.I):
+                    got[f.id] = dict(status="populated", value=role, refs=[f"tender:{job.tender_id}"],
+                                     derivation="The position this form is for (the tender's personnel requirement)", reason=None)
             updates.update(got)
             record("tender_response_master", got)
         for f in fields:
