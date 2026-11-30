@@ -72,10 +72,13 @@ def section_of(secs: dict, page: int) -> str | None:
 
 def canonical(code: str, title: str, family: str | None) -> str:
     """One key per canonical form: 'FORMFIN–3.2', 'FormFIN-3.2' and 'FIN-3.2' are the same form."""
-    c = (family or code or "").split("#")[0]
-    m = re.search(r"(ELI|PER|EXP|FIN|CON|EQU|SD|MAN|CBQ)\s*[-–]?\s*(\d+(?:\.\d+)?)?\s*(\([a-z]\))?", c.replace("FORM", " "), re.I)
-    if m and (m.group(2) or m.group(1).upper() in ("EQU", "CBQ")):
-        return (m.group(1).upper() + "-" + (m.group(2) or "") + (m.group(3) or "").lower()).strip("-")
+    # the family first, then the code: a bare family ('FIN', 'EXP') must not hide the number the code carries
+    # ('FORMFIN-3.1' is FIN-3.1) - otherwise the plan cannot route the tender's own forms to their requirements
+    for c in (family, code):
+        c = (c or "").split("#")[0]
+        m = re.search(r"(ELI|PER|EXP|FIN|CON|EQU|SD|MAN|CBQ)\s*[-–]?\s*(\d+(?:\.\d+)?)?\s*(\([a-z]\))?", c.replace("FORM", " "), re.I)
+        if m and (m.group(2) or m.group(1).upper() in ("EQU", "CBQ")):
+            return (m.group(1).upper() + "-" + (m.group(2) or "") + (m.group(3) or "").lower()).strip("-")
     t = squash(title)
     for k, rx in (("FORM OF TENDER", r"formoftender(?!securing)"), ("SECURING DECLARATION", r"securingdeclaration"),
                   ("CITD", r"independenttenderdetermination"), ("CBQ", r"confidentialbusinessquestionnaire"),

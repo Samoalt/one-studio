@@ -49,3 +49,13 @@ def test_i03_roles_reconcile_without_merging_distinct_roles():
     from app.preparation import same_role
     assert same_role("Site Agent", "Site agent (civil works)") and same_role("Quantity Surveyor", "QS")
     assert not same_role("Site Agent", "Site Engineer") and not same_role("Electrical Engineer", "Mechanical Engineer")
+
+
+def test_form_codes_route_even_when_the_family_is_a_bare_word():
+    # PAVICON acceptance: forms coded 'FORMFIN-3.1' with family 'FIN' were keyed 'formfin31', so FIN-3.x, EXP-4.x and
+    # ELI-1.1 were never routed to the requirements that call for them (left in the general forms section)
+    from app.form_register import canonical
+    assert canonical("FORMFIN-3.1", "Financial Situation", "FIN") == "FIN-3.1"
+    assert canonical("FORMEXP-4.2(a)", "Specific Construction Experience", "experience") == "EXP-4.2(a)"
+    assert canonical("FORMELI-1.1", "Tenderer Information Form", "ELI") == "ELI-1.1"
+    assert canonical("PER-2#site_agent", "Resume", "PER") == "PER-2"

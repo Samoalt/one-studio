@@ -687,7 +687,9 @@ def section_inputs(data,blobs,forms=(),opt=None,stage='draft'):
         sections['forms']=list(forms)
         evidence_part('evidence',data['evidence'])
     if 'pricing_pdf' in blobs:
-        sections['pricing'].append(dict(kind='pricing',title='Priced bill of quantities',key='priced-boq',pdf=blobs['pricing_pdf'],source=data['pricing']))
+        price_keys=[r['key'] for r in data.get('requirements') or [] if r.get('workflow')=='pricing']  # the index cites these pages
+        sections['pricing'].append(dict(kind='pricing',title='Priced bill of quantities',key='priced-boq',pdf=blobs['pricing_pdf'],
+                                        source=dict(data['pricing'] or {},requirement_keys=price_keys)))
     sec=data.get('security') or {}
     sec_keys=[r['key'] for r in data.get('requirements') or [] if r.get('workflow')=='security']  # the index cites this page for them
     if sec.get('document') and blobs.get('security'):
@@ -988,7 +990,7 @@ def compose(data,sections,opt,stage='draft',fm=None):
         ntoc=len(dd.toc_chunks(dd.toc_rows(entries),True))
         idx=[]
         if first:
-            for r in reqs: idx.append(dict(ref=r.get('label') or '',requirement=dd.short(r.get('text') or '',140),evidence='',page='-',key=r.get('key'),status=r.get('status')))
+            for r in reqs: idx.append(dict(ref=r.get('label') or '',requirement=dd.short(r.get('text') or '',140),evidence='',page='-',key=r.get('key'),status=r.get('status'),workflow=r.get('workflow')))
         nidx=len(dd.index_chunks(idx)) if idx else 0
         front=nfixed+ntoc+nidx
         for e in entries: e['page']=g+front+e['rel']+1
@@ -1009,6 +1011,9 @@ def compose(data,sections,opt,stage='draft',fm=None):
                     t=t.split(' - ')[-1] if ' - ' in t else t
                     if t not in ev: ev.append(t)
                 row['evidence']=dd.short('; '.join(ev),120)
+            elif row.get('workflow')=='submission':  # a presentation rule: met by the document as a whole
+                row['page']=f'1–{total}'
+                row['evidence']=f'Applied throughout: one bound volume, pages numbered 1 to {total}'
             else:
                 st=row.get('status') or ''
                 row['evidence']=('Not in this document — ' if stage=='execution' else '')+INDEX_STATUS.get(st,'To be provided')
@@ -1120,6 +1125,7 @@ def compile_package(jid,org,opt,progress=None):
             summary=dict(kind='pricing',title='Grand summary',key='boq-grand-summary',
                          pdf=dd.boq_summary_pdf(data,fm,dd.brand_from(opt['theme'],THEMES,fm.get('brand')),bills,_approved_discount(jid,org,fm.get('discount'))),
                          source={'generated':'grand summary','run_id':pricing['run_id'],
+                                 'requirement_keys':[r['key'] for r in data.get('requirements') or [] if r.get('workflow')=='pricing'],
                                  'reconciled':bool(pricing.get('summary',{}).get('reconciliation'))})
             sections['pricing'].insert(0,summary)
     pm.bind_artifacts(plan, sections)
