@@ -829,6 +829,23 @@ def _resolve_decision_fields(job: Job, form: Form, fields: list[Field], response
                                 reason=f"Awaiting customer decision: {q.text if q else effective_key(f)}")
             continue
         base = _base_key(effective_key(f))
+        if base == "tender_price" and "commitments" in ctx:
+            t = (ctx.get("commitments") or {}).get("tender_sum")
+            w = (ctx.get("commitments") or {}).get("amount_in_words")
+            outside = bool(t and t["status"] == "confirmed" and not any(s_.get("kind") == "qs_run" for s_ in t["sources"]))
+            if t is None or (t["status"] != "approved" and not outside):
+                result[f.id] = dict(status="awaiting_decision", value=None, refs=[f"response:{r.id}"], derivation=None,
+                                    reason="Tender sum not approved: " + ((t or {}).get("note") or (t or {}).get("status") or "no pricing"))
+                continue
+            refs = [f"response:{r.id}"] + [s_["ref"] for s_ in t["sources"] if s_.get("kind") == "qs_run"]
+            if re.search(r"\bwords\b", f.label, re.I):
+                result[f.id] = dict(status="populated", value=(w or {}).get("value", {}).get("text"), refs=refs,
+                                    derivation="Tender commitment: approved tender sum in words (commit:amount_in_words)", reason=None)
+            else:
+                result[f.id] = dict(status="populated", value=str(r.value) if outside else f"KES {t['value']['amount']:,.2f}", refs=refs,
+                                    derivation=("Tender commitment: the tenderer's stated price (priced outside Studio)" if outside else
+                                                "Tender commitment: approved reconciled tender sum (commit:tender_sum)"), reason=None)
+            continue
         if base == "tender_price" and re.search(r"\bwords\b", f.label, re.I) and amount_in_words(str(r.value)):
             result[f.id] = dict(status="populated", value=amount_in_words(str(r.value)), refs=[f"response:{r.id}"],
                                 derivation="Approved tender price written in words (calculated)", reason=None)
@@ -1341,6 +1358,13 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
     eff = {**props, **responses}  # a customer answer always outranks a proposal
     eff_q = _pseudo_questions(props, questions)
     ctx = {"assess": assess, "crits": crits, "roles": required_roles(tf, crits)}
+    # I02: the Form of Tender's price, words and discount come from the canonical tender commitments
+    try:
+        from . import commitments as _cm
+        with session_scope() as s_cm:
+            ctx["commitments"] = {x["key"]: x for x in _cm.build(s_cm, s_cm.get(Job, job_id))}
+    except Exception:  # noqa: BLE001  (the commitment record is unavailable: the price waits, nothing is invented)
+        ctx["commitments"] = {}
     updates: dict[int, dict] = {}
     traces: dict[int, list] = {}
     recovered: list = []  # facts the Form Agent found in the original evidence, for the Company Master

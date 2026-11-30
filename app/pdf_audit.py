@@ -84,7 +84,43 @@ def inspect(volumes, mapping, sections, production):
                     verified_ids.add(oid)
         elif linked:
             verified_ids.add(oid)
+    # D1: every planned output that is not verified in the PDF says why; a Studio gap is an engineering finding
+    placed_keys = {a["key"]: a for a in production["artifacts"]}
+    unverified_out, completeness = [], []
+    for oid, entry in production["outputs"].items():
+        if oid in verified_ids:
+            continue
+        linked = [a for a in production["artifacts"] if oid in a["output_ids"]]
+        state, kind = entry.get("state"), entry.get("kind")
+        if entry.get("placement") in ("editable", "internal"):
+            why = "outside_volume"   # an editable copy or an internal review document, by design not in the tender
+        elif any(a.get("placeholder") for a in linked) and not any(not a.get("placeholder") for a in linked):
+            why = "placeholder"
+        elif linked and any(a["key"] in unverified for a in linked):
+            why = "image_only"
+        elif linked:
+            why = "not_rendered"
+        elif kind in ("rule", "unresolved") or (kind == "generated" and not entry.get("artifact_key") and oid.startswith("job")):
+            why = "not_a_document"
+        elif state in ("customer", "missing") and kind in ("original", "form") or state == "customer":
+            why = "customer_evidence_missing"
+        elif state == "external":
+            why = "external"
+        elif state in ("blocked", "conflicting"):
+            why = "blocked"
+        elif entry.get("artifact_key") and entry["artifact_key"] not in placed_keys and state in ("missing", "proposed", "ready"):
+            why = "studio_gap" if state != "missing" or oid.startswith("job") and ":qs:" not in oid else "not_produced_yet"
+        else:
+            why = "studio_gap"
+        unverified_out.append(dict(output_id=oid, title=entry.get("title"), kind=kind, state=state, reason=why))
+        if why == "studio_gap":   # completeness, not assembly: never fails the execution assembly gate
+            completeness.append({"code": "planned_not_produced", "key": oid,
+                                 "detail": f"Planned output not produced: {entry.get('title')} ({kind}, {state})"})
+    reasons = {}
+    for u in unverified_out:
+        reasons[u["reason"]] = reasons.get(u["reason"], 0) + 1
     return {"schema": "studio.rendered-audit.v1", "scope": "assembly and extractable text only",
+            "unverified": unverified_out, "unverified_by_reason": reasons, "completeness_findings": completeness,
             "findings": findings, "text_verified_artifacts": sorted(verified),
             "unverified_image_artifacts": sorted(unverified),
             "text_verified_output_ids": sorted(verified_ids),

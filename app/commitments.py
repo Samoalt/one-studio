@@ -136,7 +136,14 @@ def build(s, job: Job, assessment: dict | None = None) -> list[dict]:
     run, approved = qs.latest_run(s, job.id, completed=True), qs.approved_run(s, job.id)
     gs = qs.grand_summary(run, approved)
     price_resp, price_src = response("tender_price")
-    if gs is None:
+    if gs is None and price_resp is not None and price_resp.respondent == "customer" and _money(price_resp.value):
+        # priced outside Studio: the tenderer's own stated price is the commitment (no Studio bill to reconcile)
+        amt = _money(price_resp.value)
+        add("tender_sum", "Tender sum", dict(amount=amt, currency="KES"), "confirmed", [price_src], requirements=req.get("pricing", []),
+            derivation="Stated by the tenderer (not priced in Studio)", note="Priced outside Studio: the bill is not reconciled here")
+        add("amount_in_words", "Tender sum in words", dict(text=amount_in_words(qs.format_kes(amt))), "confirmed", [price_src],
+            derivation="The tender sum written in words (calculated, never typed)", deps=["commit:tender_sum"], requirements=req.get("pricing", []))
+    elif gs is None:
         add("tender_sum", "Tender sum", None, "unresolved", [], requirements=req.get("pricing", []),
             note="Price the bill of quantities; the reconciled total of the approved pricing revision is the tender sum")
     else:
@@ -170,11 +177,21 @@ def build(s, job: Job, assessment: dict | None = None) -> list[dict]:
 
     disc, disc_src = response("discount")
     meth, meth_src = response("discount_method")
+    from .models import CommercialConfirmation
+    conf = s.query(CommercialConfirmation).filter_by(job_id=job.id, kind="discount").order_by(CommercialConfirmation.id.desc()).first()
     if disc is None:
         add("discount", "Discount", None, "unresolved", [], note="State whether any discount is offered (none is a valid answer)")
+    elif re.fullmatch(r"\s*(none|nil|n/?a|no|0\s*%?|no discount\.?)\s*\.?\s*", str(disc.value), re.I):
+        add("discount", "Discount", dict(text="None offered", amount=0), "confirmed" if disc.respondent == "customer" else "proposed",
+            [disc_src])
     else:
-        add("discount", "Discount", dict(text=str(disc.value), method=str(meth.value) if meth else None),
-            "confirmed" if disc.respondent == "customer" else "proposed", [x for x in (disc_src, meth_src) if x])
+        basis = (conf.basis or {}) if conf else {}
+        same = bool(conf and str(basis.get("discount", "")).strip() == str(disc.value).strip())
+        add("discount", "Discount", dict(text=str(disc.value), method=str(meth.value) if meth else None, percent=basis.get("percent") if same else None,
+                                         evaluated=basis.get("evaluated") if same else None),
+            "approved" if same else ("confirmed" if disc.respondent == "customer" else "proposed"),
+            [x for x in (disc_src, meth_src) if x] + ([dict(kind="commercial_confirmation", ref=f"confirmation:{conf.id}")] if same else []),
+            note=None if same else "A discount is offered: confirm it (Submission Studio) before it is applied to any total")
 
     # applicability: what kind of contract, and whether security is called for at all
     from .technical_scope import NON_WORKS

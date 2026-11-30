@@ -78,18 +78,43 @@ def bind_artifacts(plan, sections):
                         coverage[oid] = sorted(actual)
             part["source"] = dict(source, output_ids=sorted(ids), requirement_keys=sorted(keys), output_pages=coverage)
 
+# D2: a plan node and the specialist output that produce the same document are one output. The plan's generic
+# title -> the specialist output(s) (by key suffix) that produce it.
+EQUIVALENT = {
+    "Priced bills of quantities": ["qs:boq-priced"],
+    "Works programme (Gantt, critical path)": ["technical:programme", "technical:gantt"],
+    "Works methodology": ["technical:methodology"],
+    "Quality, risk mitigation and management plan": ["technical:quality", "technical:risk"],
+    "Environmental and site safety plan": ["technical:environment", "technical:safety"],
+}
+
+
 def extend_specialists(plan, outputs):
-    """Accept the specialist producer contract when the specialist branch is integrated.
-    Preserve original plan nodes until their equivalence is explicitly established.
-    """
+    """Accept the specialist producer contract. A plan node with an established specialist equivalent (EQUIVALENT) is
+    replaced by it: its requirements move to the specialist output(s), so one document is counted once."""
     for entry in outputs:
         oid = entry["output_id"]
         if oid in plan["outputs"]:
             raise ValueError("Duplicate specialist output ID")
         plan["outputs"][oid] = dict(entry, kind="generated")
         for key in entry.get("requirement_keys", []):
-            if key in plan["requirements"]:
+            if key in plan["requirements"] and oid not in plan["requirements"][key]:
                 plan["requirements"][key].append(oid)
+    by_suffix = {oid.split(":", 1)[1]: oid for oid in plan["outputs"] if oid.startswith("job") and ":" in oid}
+    plan.setdefault("equivalences", {})
+    for oid, out in list(plan["outputs"].items()):
+        targets = [by_suffix[t] for t in EQUIVALENT.get(out.get("title"), []) if t in by_suffix]
+        if out.get("kind") != "generated" or oid.startswith("job") or not targets:
+            continue
+        for key in out.get("requirement_keys", []):
+            ids = plan["requirements"].get(key, [])
+            plan["requirements"][key] = [x for x in ids if x != oid] + [t for t in targets if t not in ids]
+            for t in targets:
+                rk = plan["outputs"][t].setdefault("requirement_keys", [])
+                if key not in rk:
+                    rk.append(key)
+        plan["equivalences"][oid] = targets
+        del plan["outputs"][oid]
 
 def capture(plan, sections):
     artifacts = []

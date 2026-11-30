@@ -431,6 +431,42 @@ def render_inputs(jid,org,data):
     return inputs
 
 
+def specialist_inputs(jid,org,data):
+    """I04: the specialist documents placed in the tender (technical section, by applicability) and the specialist files
+    kept beside it. Placed: the programme bar chart, the long-lead procurement schedule and the equipment deployment
+    schedule, when the tender is a works contract with a programme. Editable only (E1): the grand summary (the volume
+    carries the one core grand-summary page) and the resource register (the engine's Resources document is placed).
+    Internal (review/): the commercial and delivery risk register, the FIN data with every reason, the commercial
+    reconciliation (E2). Nothing here is a prescribed form: the FIN forms are bound through the form engine (I01)."""
+    place,files=[],{}
+    try:
+        from . import specialist_docs as sdoc, technical_scope as tsc, technical_studio as ts_
+        content=sdoc.data(jid,org)
+        with session_scope() as s:
+            row=ts_.latest(s,jid)
+        works=bool((data.get('technical') or {}).get('revision')) and content.get('procurement',{}).get('applicable',False)
+        gantt=tsc.gantt_pdf(row.result if row else None,f"Work programme — revision {row.revision}" if row else "Work programme") if works else None
+        if gantt:
+            place.append(dict(kind='technical',title='Programme bar chart',key='technical-gantt',pdf=gantt,
+                              source={'technical_revision':row.revision,'producer':'specialist'}))
+        for key,title in (('procurement','Procurement schedule — long-lead items'),('equipment-deployment','Equipment deployment schedule')):
+            c=content.get(key)
+            if works and c and (c.get('items')):
+                place.append(dict(kind='technical',title=title,key=f'specialist-{key}',docx=sdoc.docx(key,c,'clean'),source={'producer':'specialist'}))
+        for key in ('grand-summary','resources'):
+            if key in content: files[f'editable/specialist-{key}.docx']=sdoc.docx(key,content[key],'clean')
+        for key in ('risk-register','fin-3.1','fin-3.2'):
+            if key in content: files[f'review/specialist-{key}-review.docx']=sdoc.docx(key,content[key],'review')
+        pricing=data.get('pricing') or {}
+        files['review/commercial-reconciliation.json']=json.dumps(dict(
+            run_id=pricing.get('run_id'),approved=pricing.get('approved'),
+            reconciliation=(pricing.get('summary') or {}).get('reconciliation'),
+            grand_summary=content.get('grand-summary')),indent=2,ensure_ascii=False,default=str).encode()
+    except Exception as e:  # noqa: BLE001  (a specialist failure never stops the draft; it is recorded)
+        files['review/specialist-error.txt']=f'Specialist documents unavailable: {e}'.encode()
+    return place,files
+
+
 def technical_inputs(technical):
     """The technical proposal as editable Word documents (rendered to PDF with the rest): method statements by work
     package, the programme with how each duration was set, resources, and each written section."""
@@ -993,6 +1029,17 @@ def make_zip(files):
     return stream.getvalue()
 
 
+def _approved_discount(jid,org,disc):
+    """E3: the grand summary applies a discount only when the canonical commitment (commit:discount) is approved."""
+    if not disc: return None
+    try:
+        from . import commitments as cm
+        d=cm.get(jid,org,'discount')
+    except Exception:
+        return None
+    return disc if d and d.get('status')=='approved' else None
+
+
 def compile_package(jid,org,opt,progress=None):
     if progress: progress('Examining current tender response')
     data,blobs=examine(jid,org,include_bytes=True)
@@ -1009,7 +1056,8 @@ def compile_package(jid,org,opt,progress=None):
         if source_state(s_,j_,c_,t_)!=data['source_state']: raise ValueError('Sources changed during production planning')
     data['production_plan']=plan
     if progress: progress('Rendering prepared forms and technical documents')
-    inputs=render_inputs(jid,org,data)+technical_inputs(data['technical']); convert_docx(inputs)
+    spec_place,spec_files=specialist_inputs(jid,org,data)
+    inputs=render_inputs(jid,org,data)+technical_inputs(data['technical'])+spec_place; convert_docx([x for x in inputs if 'pdf' not in x])
     pm.bind_forms(plan, inputs)
     sections=section_inputs(data,blobs,[x for x in inputs if x['kind']=='forms'],opt)
     for item in inputs:
@@ -1024,7 +1072,7 @@ def compile_package(jid,org,opt,progress=None):
         bills=dd.bills_from_items(blobs.get('pricing_lines') or [])
         if bills:
             summary=dict(kind='pricing',title='Grand summary',key='boq-grand-summary',
-                         pdf=dd.boq_summary_pdf(data,fm,dd.brand_from(opt['theme'],THEMES,fm.get('brand')),bills,fm.get('discount')),
+                         pdf=dd.boq_summary_pdf(data,fm,dd.brand_from(opt['theme'],THEMES,fm.get('brand')),bills,_approved_discount(jid,org,fm.get('discount'))),
                          source={'generated':'grand summary','run_id':pricing['run_id'],
                                  'reconciled':bool(pricing.get('summary',{}).get('reconciliation'))})
             sections['pricing'].insert(0,summary)
@@ -1041,7 +1089,9 @@ def compile_package(jid,org,opt,progress=None):
     execution,execution_map=compose(data,exec_sections,opt,'execution',fm) if data['can_prepare_execution'] else ([],[])
     execution_audit=pdf_audit.inspect(execution,execution_map,exec_sections,pm.capture(plan,exec_sections)) if execution else None
     if execution_audit and execution_audit['findings']:
-        raise ValueError('Execution assembly audit failed; inspect draft and regenerate')
+        # D3: the draft stands; the execution copy is withheld with the audit's findings (never shipped unverified)
+        execution_audit=dict(execution_audit,withheld=True,reason='Execution assembly audit failed: the execution copy is withheld; the draft is kept')
+        execution,execution_map=[],[]
     from . import execution as xe
     with session_scope() as s:
         j,_,t=owned(s,jid,org)
@@ -1052,7 +1102,8 @@ def compile_package(jid,org,opt,progress=None):
               'evidence':data['evidence'],'pricing':data['pricing'],'forms':data['forms'],'execution':exec_plan,
               'production_manifest':production,'rendered_audit':audit,'execution_audit':execution_audit}
     files={f'draft/{x["name"]}':x['pdf'] for x in draft}
-    files.update({f'editable/{x["key"]}.docx':x['docx'] for x in inputs})
+    files.update({f'editable/{x["key"]}.docx':x['docx'] for x in inputs if x.get('docx')})
+    files.update(spec_files)   # E1/E2: the editable grand summary and the internal specialist diagnostics, never in the volume
     if 'pricing_xlsx' in blobs: files['editable/priced-boq.xlsx']=blobs['pricing_xlsx']
     files['review/manifest.json']=json.dumps(manifest,indent=2,ensure_ascii=False,default=str).encode()
     files['review/production-manifest.json']=json.dumps(production,indent=2,ensure_ascii=False,default=str).encode()

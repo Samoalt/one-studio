@@ -194,12 +194,16 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
         docs_src = {"grand-summary": "qs:boq-grand-summary", "fin-3.1": "financial:fin-3.1", "fin-3.2": "financial:fin-3.2",
                     "procurement": "technical:scope", "resources": "technical:scope", "risk-register": "commitments:tender-commitments",
                     "equipment-deployment": "technical:scope"}
+        # where each document goes (I04/E1): in the volume, editable beside it, or internal review only
+        placement = {"procurement": "volume", "equipment-deployment": "volume", "grand-summary": "editable", "resources": "editable",
+                     "fin-3.1": "internal", "fin-3.2": "internal", "risk-register": "internal"}
         for k, dep in docs_src.items():
             base = ids.get(dep)
             if base is None:
                 continue
             add("documents", k, TITLES[k], base["state"] if base["state"] != "blocked" else "proposed", dict(record=f"job{job_id}:{dep}"),
-                deps=[dep], artifact=f"specialist-{k}", data=None, requirements=base["requirement_keys"],
+                deps=[dep], artifact=f"specialist-{k}" if placement[k] == "volume" else None, data=None, requirements=base["requirement_keys"],
                 why=f"Word document from {dep}; GET /jobs/{job_id}/specialist/{k}.docx")
+            out[-1]["placement"] = placement[k]
         return dict(schema=SCHEMA, job_id=job_id, outputs=out,
                     counts={k: sum(1 for o in out if o["state"] == k) for k in STATES})
