@@ -1,0 +1,531 @@
+{
+  "schema": "studio.lab-run.v1",
+  "mode": "mocked",
+  "cases": [
+    {
+      "case_id": "construction",
+      "passed": false,
+      "counts": {
+        "production": {
+          "passed": 2,
+          "total": 10
+        },
+        "applicability": {
+          "passed": 2,
+          "total": 2
+        },
+        "field": {
+          "passed": 0,
+          "total": 3
+        },
+        "withholding": {
+          "passed": 0,
+          "total": 1
+        },
+        "dependency": {
+          "passed": 1,
+          "total": 2
+        },
+        "evidence_coverage": {
+          "passed": 0,
+          "total": 2
+        },
+        "execution": {
+          "passed": 1,
+          "total": 1
+        },
+        "draft": {
+          "passed": 1,
+          "total": 1
+        }
+      },
+      "failed": [
+        "production:form_of_tender",
+        "production:per_1",
+        "production:per_2:architect",
+        "production:per_2:engineer",
+        "production:equ:crane",
+        "production:methodology",
+        "production:programme",
+        "production:boq",
+        "field:company.legal_name",
+        "field:person:architect.qualification",
+        "field:person:engineer.qualification",
+        "withholding:fin_3_1:2024:assets",
+        "dependency:security_conflict",
+        "evidence_coverage:incorporation",
+        "evidence_coverage:accounts"
+      ],
+      "pages": 7
+    },
+    {
+      "case_id": "roads",
+      "passed": false,
+      "counts": {
+        "production": {
+          "passed": 0,
+          "total": 7
+        },
+        "applicability": {
+          "passed": 2,
+          "total": 2
+        },
+        "field": {
+          "passed": 0,
+          "total": 2
+        },
+        "withholding": {
+          "passed": 0,
+          "total": 1
+        },
+        "dependency": {
+          "passed": 0,
+          "total": 1
+        },
+        "evidence_coverage": {
+          "passed": 0,
+          "total": 1
+        },
+        "execution": {
+          "passed": 1,
+          "total": 1
+        },
+        "draft": {
+          "passed": 1,
+          "total": 1
+        }
+      },
+      "failed": [
+        "production:form_of_tender",
+        "production:per_2:site_agent",
+        "production:equ:grader",
+        "production:equ:roller",
+        "production:methodology",
+        "production:programme",
+        "production:boq",
+        "field:equ:grader.quantity",
+        "field:equ:roller.quantity",
+        "withholding:equ:grader.registration",
+        "dependency:equipment_ownership",
+        "evidence_coverage:grader_logbook"
+      ],
+      "pages": 4
+    },
+    {
+      "case_id": "supply",
+      "passed": false,
+      "counts": {
+        "production": {
+          "passed": 0,
+          "total": 4
+        },
+        "applicability": {
+          "passed": 3,
+          "total": 3
+        },
+        "field": {
+          "passed": 0,
+          "total": 1
+        },
+        "withholding": {
+          "passed": 0,
+          "total": 1
+        },
+        "dependency": {
+          "passed": 0,
+          "total": 1
+        },
+        "execution": {
+          "passed": 1,
+          "total": 1
+        },
+        "draft": {
+          "passed": 1,
+          "total": 1
+        }
+      },
+      "failed": [
+        "production:form_of_tender",
+        "production:price_schedule",
+        "production:delivery_schedule",
+        "production:technical_specification",
+        "field:delivery_days",
+        "withholding:tender_sum",
+        "dependency:price_approval"
+      ],
+      "pages": 4
+    },
+    {
+      "case_id": "consultancy",
+      "passed": false,
+      "counts": {
+        "production": {
+          "passed": 0,
+          "total": 5
+        },
+        "applicability": {
+          "passed": 2,
+          "total": 2
+        },
+        "field": {
+          "passed": 0,
+          "total": 2
+        },
+        "withholding": {
+          "passed": 0,
+          "total": 1
+        },
+        "dependency": {
+          "passed": 0,
+          "total": 1
+        },
+        "evidence_coverage": {
+          "passed": 0,
+          "total": 1
+        },
+        "execution": {
+          "passed": 1,
+          "total": 1
+        },
+        "draft": {
+          "passed": 1,
+          "total": 1
+        }
+      },
+      "failed": [
+        "production:technical_proposal",
+        "production:financial_proposal",
+        "production:cv:team_lead",
+        "production:cv:analyst",
+        "production:experience",
+        "field:person:team_lead.qualification",
+        "field:person:analyst.qualification",
+        "withholding:person:analyst.registration",
+        "dependency:analyst_certificate",
+        "evidence_coverage:team_lead_cv"
+      ],
+      "pages": 4
+    },
+    {
+      "case_id": "joint_venture",
+      "passed": false,
+      "counts": {
+        "production": {
+          "passed": 0,
+          "total": 5
+        },
+        "applicability": {
+          "passed": 1,
+          "total": 1
+        },
+        "field": {
+          "passed": 0,
+          "total": 2
+        },
+        "withholding": {
+          "passed": 0,
+          "total": 1
+        },
+        "dependency": {
+          "passed": 0,
+          "total": 1
+        },
+        "evidence_coverage": {
+          "passed": 0,
+          "total": 1
+        },
+        "execution": {
+          "passed": 1,
+          "total": 1
+        },
+        "draft": {
+          "passed": 1,
+          "total": 1
+        }
+      },
+      "failed": [
+        "production:eli:lead",
+        "production:eli:partner",
+        "production:fin:lead",
+        "production:fin:partner",
+        "production:jv_agreement",
+        "field:lead.legal_name",
+        "field:partner.legal_name",
+        "withholding:partner.turnover",
+        "dependency:partner_accounts",
+        "evidence_coverage:jv_agreement"
+      ],
+      "pages": 4
+    },
+    {
+      "case_id": "individual_uploads",
+      "passed": false,
+      "counts": {
+        "production": {
+          "passed": 0,
+          "total": 4
+        },
+        "applicability": {
+          "passed": 1,
+          "total": 1
+        },
+        "field": {
+          "passed": 0,
+          "total": 2
+        },
+        "evidence_coverage": {
+          "passed": 0,
+          "total": 2
+        },
+        "execution": {
+          "passed": 1,
+          "total": 1
+        },
+        "draft": {
+          "passed": 1,
+          "total": 1
+        }
+      },
+      "failed": [
+        "production:company_information",
+        "production:incorporation",
+        "production:tax_certificate",
+        "production:cv:manager",
+        "field:company.registration_number",
+        "field:company.tax_pin",
+        "evidence_coverage:incorporation",
+        "evidence_coverage:tax_certificate"
+      ],
+      "pages": 4
+    },
+    {
+      "case_id": "financial_conflict",
+      "passed": false,
+      "counts": {
+        "production": {
+          "passed": 1,
+          "total": 2
+        },
+        "applicability": {
+          "passed": 1,
+          "total": 1
+        },
+        "field": {
+          "passed": 0,
+          "total": 2
+        },
+        "withholding": {
+          "passed": 0,
+          "total": 2
+        },
+        "dependency": {
+          "passed": 0,
+          "total": 1
+        },
+        "evidence_coverage": {
+          "passed": 0,
+          "total": 1
+        },
+        "execution": {
+          "passed": 1,
+          "total": 1
+        },
+        "draft": {
+          "passed": 1,
+          "total": 1
+        }
+      },
+      "failed": [
+        "production:fin_3_2",
+        "field:fin:2023:current_liabilities",
+        "field:fin:2024:currency",
+        "withholding:fin:2024:total_assets",
+        "withholding:fin:2024:construction_turnover",
+        "dependency:financial_conflict",
+        "evidence_coverage:audited_accounts"
+      ],
+      "pages": 6
+    },
+    {
+      "case_id": "two_companies",
+      "passed": false,
+      "counts": {
+        "production": {
+          "passed": 0,
+          "total": 2
+        },
+        "applicability": {
+          "passed": 1,
+          "total": 1
+        },
+        "field": {
+          "passed": 0,
+          "total": 2
+        },
+        "withholding": {
+          "passed": 0,
+          "total": 1
+        },
+        "dependency": {
+          "passed": 0,
+          "total": 1
+        },
+        "evidence_coverage": {
+          "passed": 0,
+          "total": 1
+        },
+        "execution": {
+          "passed": 1,
+          "total": 1
+        },
+        "draft": {
+          "passed": 1,
+          "total": 1
+        }
+      },
+      "failed": [
+        "production:eli",
+        "production:per_2:manager",
+        "field:company.legal_name",
+        "field:person:manager.qualification",
+        "withholding:company.tax_pin",
+        "dependency:company_b_tax_certificate",
+        "evidence_coverage:company_b_incorporation"
+      ],
+      "pages": 4
+    },
+    {
+      "case_id": "scanned",
+      "passed": false,
+      "counts": {
+        "production": {
+          "passed": 0,
+          "total": 1
+        },
+        "dependency": {
+          "passed": 0,
+          "total": 1
+        },
+        "evidence_coverage": {
+          "passed": 0,
+          "total": 1
+        },
+        "evidence_assurance": {
+          "passed": 0,
+          "total": 1
+        },
+        "execution": {
+          "passed": 1,
+          "total": 1
+        },
+        "draft": {
+          "passed": 1,
+          "total": 1
+        }
+      },
+      "failed": [
+        "production:incorporation",
+        "dependency:manual_visual_verification",
+        "evidence_coverage:incorporation",
+        "evidence_assurance:incorporation"
+      ],
+      "pages": 4
+    },
+    {
+      "case_id": "incomplete",
+      "passed": false,
+      "counts": {
+        "production": {
+          "passed": 0,
+          "total": 3
+        },
+        "applicability": {
+          "passed": 1,
+          "total": 1
+        },
+        "field": {
+          "passed": 0,
+          "total": 1
+        },
+        "withholding": {
+          "passed": 0,
+          "total": 2
+        },
+        "dependency": {
+          "passed": 0,
+          "total": 2
+        },
+        "execution": {
+          "passed": 1,
+          "total": 1
+        },
+        "draft": {
+          "passed": 1,
+          "total": 1
+        }
+      },
+      "failed": [
+        "production:form_of_tender",
+        "production:per_1",
+        "production:per_2:manager",
+        "field:company.legal_name",
+        "withholding:person:manager.name",
+        "withholding:tender_sum",
+        "dependency:manager_assignment",
+        "dependency:price_approval"
+      ],
+      "pages": 4
+    },
+    {
+      "case_id": "addendum",
+      "passed": false,
+      "counts": {
+        "production": {
+          "passed": 0,
+          "total": 3
+        },
+        "applicability": {
+          "passed": 1,
+          "total": 1
+        },
+        "field": {
+          "passed": 0,
+          "total": 1
+        },
+        "withholding": {
+          "passed": 0,
+          "total": 1
+        },
+        "dependency": {
+          "passed": 0,
+          "total": 1
+        },
+        "evidence_coverage": {
+          "passed": 0,
+          "total": 1
+        },
+        "execution": {
+          "passed": 1,
+          "total": 1
+        },
+        "draft": {
+          "passed": 1,
+          "total": 1
+        }
+      },
+      "failed": [
+        "production:form_of_tender",
+        "production:addendum_acknowledgement",
+        "production:revised_price_schedule",
+        "field:tender.validity_days",
+        "withholding:tender_sum",
+        "dependency:reprice_after_addendum",
+        "evidence_coverage:addendum"
+      ],
+      "pages": 4
+    }
+  ],
+  "passed": 0,
+  "total": 11,
+  "note": "mocked: the AI steps are test doubles - a floor, not a product measure; live: the configured model."
+}
