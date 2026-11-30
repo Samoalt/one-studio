@@ -165,6 +165,25 @@ def test_kajiado_draft_package(engine_url, capsys):
     assert mr and mr == sorted(mr, key=lambda t: int(t[2:t.index(":")]))  # in the tender's own order
     assert any(t.startswith("Method statements") for t in titles) and "Priced bill of quantities" in titles
     assert "Tender security (to be inserted)" in titles
+    # 1.11: Regenerate draft - a fresh composition with the current code (form rules re-applied, no AI), the earlier
+    # revision kept, the new one opened, its build and upstream revisions recorded; an older build is flagged outdated
+    from app.version import BUILD
+    page = client.get(f"/jobs/{jid}/submission?rid={rid}").text
+    assert "Regenerate draft" in page and "Refresh intelligence" in page and f"Studio {BUILD}" in page
+    r2 = client.post(f"/jobs/{jid}/submission/regenerate", data={"rebind": "yes"}, follow_redirects=False)
+    rid2 = int(r2.headers["location"].split("rid=")[1])
+    assert rid2 > rid
+    run_pending()
+    with session_scope() as s:
+        new, old = s.get(SubmissionRevision, rid2), s.get(SubmissionRevision, rid)
+        assert new.status == "compiled" and old.status == "compiled", new.error
+        prov = new.snapshot["provenance"]
+        assert prov["build"] == BUILD and prov["rebind"] and prov["preparation"] and prov["compiled_at"]
+        assert new.options == old.options and sub.outdated(new) is None
+        old.snapshot = dict(old.snapshot, provenance=dict(old.snapshot.get("provenance") or {}, build="1.9.0+core2.6.3"))
+    with session_scope() as s:
+        assert sub.outdated(s.get(SubmissionRevision, rid)) == "Compiled by 1.9.0+core2.6.3"
+    assert "This draft is outdated" in client.get(f"/jobs/{jid}/submission?rid={rid}").text
     vol = client.get(f"/jobs/{jid}/submission/{rid}/download/draft-volume-01.pdf")
     assert vol.status_code == 200
     if os.getenv("SAVE_DRAFT_PDF"):

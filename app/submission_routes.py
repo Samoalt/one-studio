@@ -52,7 +52,9 @@ def studio(request:Request,jid:int,rid:int|None=None,live:bool=False):
                     stale=bool(exam and now['fingerprint']!=exam.get('fingerprint'))
                     exam=now
                 except Exception as e: err=str(e)
-            return page(request,'submission.html',job=job,company=company,tender=tender,revision=rev,revisions=revisions,exam=exam,manifest=manifest,events=ev,approved=any(e.kind=='execution_approved' for e in ev),released=any(e.kind=='final_released' for e in ev),stale=stale,err=err,busy=busy,tasks=tasks,theme_options=sub.THEMES,section_names=sub.TITLES,groups=sub.grouped(exam['findings']) if exam else [],opt=rev.options if rev else _org_default(s,org,sub.default_options(exam)),refresh=busy)
+            from .version import BUILD
+            prov=(rev.snapshot or {}).get('provenance') if rev and rev.snapshot else None
+            return page(request,'submission.html',outdated=sub.outdated(rev),prov=prov,current_build=BUILD,job=job,company=company,tender=tender,revision=rev,revisions=revisions,exam=exam,manifest=manifest,events=ev,approved=any(e.kind=='execution_approved' for e in ev),released=any(e.kind=='final_released' for e in ev),stale=stale,err=err,busy=busy,tasks=tasks,theme_options=sub.THEMES,section_names=sub.TITLES,groups=sub.grouped(exam['findings']) if exam else [],opt=rev.options if rev else _org_default(s,org,sub.default_options(exam)),refresh=busy)
     except (LookupError,ValueError) as e: raise failure(e)
 
 
@@ -69,6 +71,22 @@ def generate(request:Request,jid:int,theme:str=Form('forest'),order:str=Form(','
     try:
         opt=sub.options(theme,[x.strip() for x in order.split(',') if x.strip()],[x.strip() for x in breaks.split(',') if x.strip()],cover=='yes',dividers=='yes',numbering,arrangement)
         rid=sub.queue(jid,org,actor,opt)
+        return RedirectResponse(f'/jobs/{jid}/submission?rid={rid}',303)
+    except (LookupError,ValueError) as e: raise failure(e)
+
+
+@router.post('/jobs/{jid}/submission/regenerate')
+def regenerate(request:Request,jid:int,rebind:str=Form('')):
+    """A fresh composition with the current application code from the existing preparation records, the design options
+    of the latest revision kept. No AI, no approval needed; every earlier revision is kept. rebind=yes first re-runs the
+    deterministic form bindings (instances and field bindings, no AI) so rule fixes reach the forms."""
+    org,actor=identity(request)
+    try:
+        with session_scope() as s:
+            sub.owned(s,jid,org)
+            last=s.query(SubmissionRevision).filter_by(job_id=jid,org_id=org).order_by(SubmissionRevision.id.desc()).first()
+            opt=dict(last.options) if last and last.options else _org_default(s,org,sub.default_options())
+        rid=sub.queue(jid,org,actor,opt,rebind=rebind=='yes')
         return RedirectResponse(f'/jobs/{jid}/submission?rid={rid}',303)
     except (LookupError,ValueError) as e: raise failure(e)
 

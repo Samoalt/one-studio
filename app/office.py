@@ -170,7 +170,7 @@ def bid(s, job: Job, company: Company | None = None, tender: Tender | None = Non
         entity=pe.value if pe else (tender.office or {}).get("procuring_entity"), closing=closing, closing_text=fmt_date(closing),
         days=days_to(closing), historical=historical, stage=stage, stage_name=STAGES[stage], label=label, next=nxt, group=group,
         outcome=outcome, outcome_label=OUTCOMES.get(outcome), assignee=office.get("assignee"), project=proj,
-        latest=latest, building=building, revisions=len([r for r in revs if r.status == "compiled"]), events=kinds,
+        latest=latest, building=building, revisions=max([r.id for r in revs if r.status == "compiled"], default=0), events=kinds,
         qs=qs, qs_approved=qs_ok, tech=tech, open_questions=open_q, running=running, failed=failed, blocking=blocking,
         updated=max([x for x in [job.created_at, latest.created_at if latest else None, qs.created_at if qs and getattr(qs, "created_at", None) else None,
                                  proj.updated_at if proj else None] if x] or [job.created_at]),

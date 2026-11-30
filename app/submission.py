@@ -1227,7 +1227,33 @@ def read_blob(r,meta):
     return raw
 
 
-def queue(jid,org,actor,opt):
+def provenance(s,j):
+    """What a compiled revision was built from: the application build and the upstream data revisions (preparation run,
+    priced bill, technical proposal, tender commitments). Shown with the revision; a different build marks it outdated."""
+    from .models import CommitmentRevision, RunSnapshot
+    from .version import BUILD, VERSION
+    snap=s.query(RunSnapshot).filter_by(job_id=j.id).order_by(RunSnapshot.id.desc()).first()
+    run=qs.latest_run(s,j.id,completed=True); ap=qs.approved_run(s,j.id)
+    tech=ts.latest(s,j.id)
+    com=s.query(CommitmentRevision).filter_by(job_id=j.id).order_by(CommitmentRevision.id.desc()).first()
+    return {'app_version':VERSION,'build':BUILD,
+            'preparation':{'snapshot':snap.id,'kind':snap.kind,'build':snap.build,'at':snap.created_at.isoformat() if snap.created_at else None} if snap else None,
+            'pricing':{'run':run.id,'approved':bool(ap and ap.id==run.id)} if run else None,
+            'technical':{'revision':getattr(tech,'revision',None) or getattr(tech,'id',None),'state':getattr(tech,'state',None)} if tech else None,
+            'commitments':{'revision':com.revision} if com else None}
+
+
+def outdated(r):
+    """Why a compiled revision no longer reflects the application: it was built by another application build
+    (or before builds were recorded). Source-data changes are reported separately (stale)."""
+    from .version import BUILD
+    if not r or r.status!='compiled': return None
+    built=((r.snapshot or {}).get('provenance') or {}).get('build')
+    if built==BUILD: return None
+    return f"Compiled by {built}" if built else "Compiled before this build recorded its version"
+
+
+def queue(jid,org,actor,opt,rebind=False):
     if not actor: raise ValueError('Authenticated actor required')
     with session_scope() as s:
         j,c,t=owned(s,jid,org)
@@ -1236,7 +1262,7 @@ def queue(jid,org,actor,opt):
         if running: return int(running.payload['revision_id'])
         r=SubmissionRevision(org_id=org,job_id=jid,created_by=actor[:300],status='queued',options=opt)
         s.add(r); s.flush()
-        s.add(Task(job_id=jid,kind='submission_compile',payload={'revision_id':r.id,'org_id':org},max_attempts=2))
+        s.add(Task(job_id=jid,kind='submission_compile',payload={'revision_id':r.id,'org_id':org,'rebind':bool(rebind)},max_attempts=2))
         return r.id
 
 
@@ -1247,12 +1273,22 @@ def compile_task(task,progress=None):
         if r.status=='compiled': return {'revision':rid,'already_compiled':True}
         r.status='rendering'; r.error=None; opt=r.options
     try:
+        if (task.payload or {}).get('rebind'):
+            # deterministic only, no AI: repeat-form instances and every field binding re-run with the current code;
+            # customer answers and edits are kept (the same path as the job's Recompile)
+            from .instances import compile_instances
+            if progress: progress('Re-binding forms with the current rules (no AI)')
+            compile_instances(task.job_id)
+            prep.recompile(task.job_id)
         data,manifest,artifacts=compile_package(task.job_id,org,opt,progress)
+        with session_scope() as s:
+            j_,_,_=owned(s,task.job_id,org)
+            prov=dict(provenance(s,j_),compiled_at=datetime.now(timezone.utc).isoformat(),rebind=bool((task.payload or {}).get('rebind')))
         with session_scope() as s:
             r=record(s,task.job_id,org,rid,lock=True)
             if r.status=='compiled': return {'revision':rid,'already_compiled':True}
             r.artifacts={name:persist_blob(r,name,raw) for name,raw in artifacts.items()}
-            r.snapshot=serializable({'examiner':data,'manifest':manifest,'execution':manifest.get('execution') or {}}); r.status='compiled'; r.completed_at=datetime.now(timezone.utc); r.error=None
+            r.snapshot=serializable({'examiner':data,'manifest':manifest,'execution':manifest.get('execution') or {},'provenance':prov}); r.status='compiled'; r.completed_at=datetime.now(timezone.utc); r.error=None
         return {'revision':rid,'findings':len(data['findings']),'execution_candidate':data['can_prepare_execution']}
     except Exception as e:
         with session_scope() as s:
