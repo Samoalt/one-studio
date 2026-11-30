@@ -23,7 +23,7 @@ from .kb import signature
 from .match import Library, set_knowledge, _work, _seq, attrs
 
 ORDER = ["user", "fixed", "learned", "matched", "converted", "built_up", "scaled", "derived", "agent", "market", "closest", "policy",
-         "included", "none"]
+         "included", "descriptive", "none"]
 
 
 def _num_key(text):
@@ -472,13 +472,21 @@ class Pricer:
                 it["basis"] = ["Percentage line with no sums above it"]
         # preliminaries: % of measured works shared across the priceable clauses
         pre = pol.get("preliminaries", {})
+        from .structure import NEVER_PRICED, cost_text, prelim_class
         prelims = [i for i in items if i["kind"] == "prelim" and i["status"] == "pending_policy"]
+        for it in prelims:
+            it.setdefault("row_class", prelim_class(it))
+        for it in [i for i in prelims if i["row_class"] in NEVER_PRICED]:
+            # the parties, the site, definitions, instructions: not payable rows; nothing is written against them
+            self._done(it, "descriptive", None, ["Descriptive clause - not a payable item; never priced"])
+        prelims = [i for i in prelims if i["row_class"] not in NEVER_PRICED]
         weights = {}
         for it in prelims:
-            t = (it["text"] + " " + (it.get("leadin") or "")).lower()
+            title, body = cost_text(it)
             w = 0
             for rx, wt in (pre.get("priceable") or {}).items():
-                if re.search(rx, t):
+                # the clause title decides when it has one ("Lighting and Power"); otherwise the body without party names
+                if re.search(rx, title.lower()) or (not title and re.search(rx, body.lower())):
                     w = max(w, float(wt))
             weights[it["id"]] = w
         total_w = sum(weights.values())

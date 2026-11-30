@@ -270,7 +270,7 @@ def extract(doc, pages=None):
                     leadin.append((refs[0] + " " if refs else "") + text)
                 continue
             if kind == "prelim" and not anchors:
-                # preliminaries: each referenced clause is priced as a lump sum
+                # preliminaries: each referenced clause is a row; structure.classify decides whether it is payable
                 if len(blk) == 1 and is_heading(text) and not refs:
                     _set_heading(ctx, text)
                     continue
@@ -348,7 +348,8 @@ def extract(doc, pages=None):
     resolve_ditto(items)
     for n, it in enumerate(items, 1):
         it["id"] = f"I{n:04d}"
-    return {"items": items, "totals": totals, "columns": page_cols}
+    from .structure import classify
+    return classify({"items": items, "totals": totals, "columns": page_cols})
 
 
 def _q(a):

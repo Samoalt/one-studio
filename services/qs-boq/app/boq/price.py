@@ -72,15 +72,15 @@ def overlay(doc, items, totals, review=False):
     """Rates and amounts on the original pages. review=True adds match colours and notes."""
     green, amber, red, blue = (0.36, 0.74, 0.45), (0.93, 0.62, 0.12), (0.86, 0.2, 0.2), (0.18, 0.66, 0.79)
     col = {"matched": green, "learned": green, "user": green, "converted": green, "built_up": blue, "scaled": blue,
-           "derived": blue, "market": (0.45, 0.25, 0.65), "agent": (0.05, 0.5, 0.6), "closest": amber, "policy": amber, "included": (0.6, 0.6, 0.6), "none": red, "fixed": blue}
+           "derived": blue, "market": (0.45, 0.25, 0.65), "agent": (0.05, 0.5, 0.6), "closest": amber, "policy": amber, "included": (0.6, 0.6, 0.6), "descriptive": (0.75, 0.75, 0.75), "none": red, "fixed": blue}
     page_sum = {}
     for it in items:
         if it["amount"] is not None:
             page_sum[it["page"]] = page_sum.get(it["page"], 0) + it["amount"]
         page = doc[it["page"] - 1]
         rb, ab = it.get("rate_box"), it.get("amount_box")
-        if it["kind"] == "fixed":
-            continue                      # the employer's printed sum stays as printed
+        if it["kind"] == "fixed" or it["status"] == "descriptive":
+            continue                      # the employer's printed sum stays as printed; descriptive rows carry nothing
         if it["amount"] is not None:
             if rb:
                 rate_txt = it.get("display_rate") or money(it["rate"])

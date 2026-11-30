@@ -59,6 +59,9 @@ def run(pdf_bytes, library_bytes, library_name, tender_name="tender.pdf", overri
               "summary": summary, "pages": [p + 1 for p in pages], "items": clean, "learned_now": learned,
               "totals": boq["totals"],
               "needs_qs": [it for it in clean if it["status"] in ("agent", "market", "closest", "none", "policy")]}
+    from .structure import reconcile, structure
+    report["structure"] = structure(boq, fitz.open(stream=pdf_bytes, filetype="pdf"))
+    report["reconciliation"] = reconcile(clean, report["structure"], rates_include_vat=kb.policy.get("rates_include_vat"))
     return outs, report
 
 
@@ -86,7 +89,7 @@ def reprice_fast(report, library_bytes, company_bytes, company_name, overrides, 
             pricer.price(it, overrides.get(it["id"]))
             it["why"] = it.get("basis", [])
         elif it["id"] not in overrides and (it["kind"] in ("prelim", "percent") or it.get("allowance")) \
-                and it["status"] in ("policy", "none", "pending_policy", "included"):
+                and it["status"] in ("policy", "none", "pending_policy", "included", "descriptive"):
             it.update(status="pending_policy", rate=None, amount=None)
     pricer.policy_pass(items)
     for it in items:
@@ -98,6 +101,9 @@ def reprice_fast(report, library_bytes, company_bytes, company_name, overrides, 
     xlsx = build(items, summary, report["tender"], report["library"], report.get("region"), kb.policy.get("rates_include_vat"))
     rep = dict(report, items=clean, summary=summary, policy=kb.policy, learned_now=[], pdfs="pending",
                needs_qs=[it for it in clean if it["status"] in NEEDS_QS])
+    if report.get("structure"):
+        from .structure import reconcile
+        rep["reconciliation"] = reconcile(clean, report["structure"], rates_include_vat=kb.policy.get("rates_include_vat"))
     return {"priced_boq.xlsx": xlsx}, rep
 
 

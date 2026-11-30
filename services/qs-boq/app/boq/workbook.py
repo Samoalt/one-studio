@@ -30,12 +30,12 @@ LABEL = OrderedDict([
     ("matched", "Matched"), ("converted", "Converted unit"), ("built_up", "Built-up rate"),
     ("scaled", "Scaled (size/class)"), ("derived", "Extra-over (derived)"), ("agent", "Agent proposal - confirm"), ("market", "Market price - confirm"),
     ("closest", "Closest - check"),
-    ("policy", "Policy allowance"), ("included", "Included"), ("none", "No rate - QS to price"),
+    ("policy", "Policy allowance"), ("included", "Included"), ("descriptive", "Not payable (descriptive)"), ("none", "No rate - QS to price"),
 ])
 FILL = {"QS rate": "E3F4E7", "Sum stated in tender": "DDF0F6", "Learned (QS decision)": "E3F4E7", "Matched": "E3F4E7",
         "Converted unit": "E3F4E7", "Built-up rate": "E6EEF8", "Scaled (size/class)": "E6EEF8",
         "Extra-over (derived)": "E6EEF8", "Market price - confirm": "EFE6F8", "Agent proposal - confirm": "E8F4F8", "Closest - check": "FDEFD6", "Policy allowance": "FDEFD6",
-        "Included": "F2F2F2", "No rate - QS to price": "F9DADA"}
+        "Included": "F2F2F2", "Not payable (descriptive)": "F7F7F7", "No rate - QS to price": "F9DADA"}
 UNIT = {"m2": "m2", "m3": "m3", "m": "m", "nr": "No", "kg": "kg", "item": "Item", "sum": "Sum", "lot": "Lot",
         "pct": "%", "pair": "Pr", "set": "Set", "l": "Ltr", "t": "t", "month": "Month"}
 

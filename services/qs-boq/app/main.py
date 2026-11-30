@@ -180,11 +180,13 @@ async def boq_extract(tender_pdf: UploadFile = File(...), x_api_key: str | None 
         doc = fitz.open(stream=data, filetype="pdf")
     except Exception as e:  # noqa: BLE001
         raise HTTPException(422, f"Not a readable PDF: {e}") from e
+    from .boq.structure import structure
     b = extract(doc)
     for it in b["items"]:
         it["full_description"] = full_description(it)
-    return {"items": b["items"], "summary": {"items": len(b["items"]), "by_kind": Counter(i["kind"] for i in b["items"]),
-            "groups": Counter(i["group"] for i in b["items"])}}
+    return {"items": b["items"], "structure": structure(b, doc),
+            "summary": {"items": len(b["items"]), "by_kind": Counter(i["kind"] for i in b["items"]),
+                        "by_class": Counter(i["row_class"] for i in b["items"]), "groups": Counter(i["group"] for i in b["items"])}}
 
 
 @app.post("/v1/boq/price", status_code=201)

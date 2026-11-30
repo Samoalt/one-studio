@@ -260,8 +260,10 @@ def examine(model: dict, ctx: dict) -> dict:
     if not acts:
         flag("empty", "No work packages")
     if not lines:
-        flag("no_boq", "No priced bill of quantities: price the BoQ first (Pricing tab)")
-    if lines and not ctx.get("approved_qs"):
+        flag("no_boq", "No bill of quantities read from the tender: the work packages come from it")
+    if lines and (ctx.get("qs") or {}).get("source") == "structural":
+        flag("qs_unpriced", "Prepared from the tender's bill before pricing: costs and the cash flow follow once the BoQ is priced")
+    elif lines and not ctx.get("approved_qs"):
         flag("qs_approval", "The QS run is not approved: costs are indicative until it is")
     for a in acts:
         k = str(a["id"])

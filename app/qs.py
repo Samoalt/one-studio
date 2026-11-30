@@ -23,7 +23,7 @@ REVIEW_STATUSES = "market,closest,none,policy"
 STATUS_GROUP = {  # INTEGRATION.md colours
     "matched": "ok", "learned": "ok", "converted": "ok", "user": "ok", "fixed": "ok",
     "built_up": "derived", "scaled": "derived", "derived": "derived", "market": "market",
-    "closest": "review", "policy": "review", "included": "muted", "none": "missing",
+    "closest": "review", "policy": "review", "included": "muted", "descriptive": "muted", "none": "missing",
 }
 FILES = ("priced_boq.xlsx", "tender_priced.pdf", "boq_pages.pdf", "boq_review.pdf")
 
@@ -265,3 +265,58 @@ def tender_pdfs(s, job: Job) -> list[Document]:
     docs = s.query(Document).filter_by(owner_type="tender", owner_id=job.tender_id).all()
     pdfs = [d for d in docs if d.filename.lower().endswith(".pdf")]
     return sorted(pdfs, key=lambda d: -(d.page_count or 0))  # the full tender (largest) first
+
+
+# ------------------------------------------------------------------ the structural bill (no pricing)
+NEVER_WORK = ("descriptive", "instruction")
+
+
+def boq_document(s, job: Job) -> Document | None:
+    """The tender document that holds the bills: the Tender Master's BoQ section, else the largest tender PDF."""
+    from .models import Tender
+    t = s.get(Tender, job.tender_id)
+    for x in (t.sections or []) if t else []:
+        if x.get("section_type") == "boq" and x.get("document_id"):
+            d = s.get(Document, x["document_id"])
+            if d is not None and d.owner_type == "tender" and d.owner_id == job.tender_id:
+                return d
+    def billness(d):
+        text = " ".join((d.pages or [])[:400])
+        return len(re.findall(r"bills?\s+of\s+quantities|\bbill\s+no\b|carried\s+to\s+(?:collection|summary)|"
+                              r"\bqty\b.{0,40}\brate\b|grand\s+summary", text, re.I))
+    pdfs = [d for d in tender_pdfs(s, job) if d.path and os.path.isfile(d.path) and os.path.getsize(d.path) > 0]
+    pdfs.sort(key=lambda d: (-billness(d), -(d.page_count or 0)))
+    return pdfs[0] if pdfs else None
+
+
+def _structure_cache(sha: str) -> str:
+    d = os.path.join(settings.storage_dir, "qs-structure")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, f"{sha}.json")
+
+
+def structural_boq(s, job: Job, fetch: bool = True) -> dict | None:
+    """The tender's bill read by the QS engine without pricing: every row with its class (payable, employer's sum,
+    descriptive...), the bills in the tender's order, the grand summary and its VAT treatment.
+    The same reader as pricing, so item ids match a later priced run. Cached by the document's hash.
+    fetch=False reads the cache only (never calls the engine)."""
+    import json as _json
+    doc = boq_document(s, job)
+    if doc is None:
+        return None
+    path = _structure_cache(doc.sha256)
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            data = _json.load(f)
+    elif not fetch:
+        return None
+    else:
+        with open(doc.path, "rb") as f:
+            data = _call("POST", "/v1/boq/extract", timeout=900, data=_key(),
+                         files={"tender_pdf": (doc.filename, f, "application/pdf")}).json()
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            _json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    return dict(data, document_id=doc.id, sha256=doc.sha256, filename=doc.filename)
+

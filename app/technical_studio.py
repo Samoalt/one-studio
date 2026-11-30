@@ -47,19 +47,32 @@ class Conflict(ValueError):
 
 # ------------------------------------------------------------------ context: what the proposal rests on
 
-def _boq(s, job_id: int) -> tuple[list[dict], dict]:
+def _boq(s, job_id: int, fetch: bool = True) -> tuple[list[dict], dict]:
+    """The bill the proposal rests on: the latest priced run when there is one, otherwise the structural bill
+    (scope, quantities and units read from the tender without any rate). Pricing approval is not a precondition:
+    methods, work breakdown, programme and resources come from the scope; costs are reconciled once priced."""
     run = qs.latest_run(s, job_id, completed=True)
     approved = qs.approved_run(s, job_id)
     info = dict(run_id=run.id if run else None, approved=bool(run and approved and approved.id == run.id),
-                total=run.total if run else None)
+                total=run.total if run else None, source="priced" if run and run.service_id else None)
     if not run or not run.service_id:
-        return [], info
-    try:
-        items = qs.items(run.service_id)
-    except Exception as e:  # noqa: BLE001
-        raise RuntimeError("The QS engine is not reachable: the saved proposal is kept; try again shortly") from e
+        try:
+            st = qs.structural_boq(s, s.get(Job, job_id), fetch=fetch)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError("The QS engine is not reachable: the saved proposal is kept; try again shortly") from e
+        if not st:
+            return [], info
+        info.update(source="structural", document_id=st.get("document_id"), structure=st.get("structure"))
+        items = st["items"]
+    else:
+        try:
+            items = qs.items(run.service_id)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError("The QS engine is not reachable: the saved proposal is kept; try again shortly") from e
     out = []
     for b in items:
+        if b.get("row_class") in qs.NEVER_WORK:
+            continue  # the parties, definitions and instructions of the preliminaries are not work
         heads = [h for h in (b.get("headings") or []) if h and not re.match(r"bill\s*no", h, re.I) and h != b.get("building")]
         element = next((h for h in reversed(heads) if re.match(r"element|section|series|part\b", h, re.I)), heads[-1] if heads else "")
         if not element and b.get("leadin"):
@@ -71,7 +84,7 @@ def _boq(s, job_id: int) -> tuple[list[dict], dict]:
                 element = last
         out.append(dict(id=str(b["id"]), ref=b.get("ref"), bill=b.get("group") or "General", element=(element or "")[:120],
                         description=(b.get("resolved") or b.get("text") or "")[:400], qty=b.get("qty"), unit=b.get("unit"),
-                        amount=b.get("amount"), rate=b.get("rate"), kind=b.get("kind")))
+                        amount=b.get("amount"), rate=b.get("rate"), kind=b.get("kind"), row_class=b.get("row_class")))
     return out, info
 
 
@@ -94,13 +107,14 @@ def read_completion_period(s, tender_id: int) -> tuple[str | None, str | None]:
     return (best[1], best[2]) if best else (None, None)
 
 
-def context(s, job_id: int, org_id: int) -> dict:
+def context(s, job_id: int, org_id: int, fetch: bool = False) -> dict:
+    """fetch=True may ask the QS engine to read the structural bill (worker only); pages read the cache."""
     from .preparation import latest_responses, tender_facts
     job = s.get(Job, job_id)
     company, tender = (s.get(Company, job.company_id), s.get(Tender, job.tender_id)) if job else (None, None)
     if not job or not company or not tender or company.org_id != org_id or tender.org_id != org_id:
         raise ValueError("Workspace not in your organisation")
-    boq, qsinfo = _boq(s, job_id)
+    boq, qsinfo = _boq(s, job_id, fetch=fetch)
     tf = tender_facts(s, tender.id)
     a = ei.assess(job_id, org_id)
     responses = latest_responses(s, job_id)
@@ -178,7 +192,9 @@ def context(s, job_id: int, org_id: int) -> dict:
     if qs.stale_approval(s, job_id):
         warnings.append("The QS approval is stale: the bill was re-priced after it was approved")
     if not boq:
-        warnings.append("No priced bill yet: price the BoQ in the Pricing tab")
+        warnings.append("No bill of quantities read yet: the tender's BoQ could not be found or read")
+    elif qsinfo.get("source") == "structural":
+        warnings.append("Prepared from the tender's bill before pricing: costs and cash flow follow once the BoQ is priced")
     period, period_src = (tf["max_completion_period"].value, f"Tender Master (p{tf['max_completion_period'].page})") \
         if "max_completion_period" in tf else read_completion_period(s, tender.id)
     equipment_rows = [dict(subject=r.get("subject"), quantities=r.get("quantities"), label=r["label"]) for r in a["rows"]
@@ -389,7 +405,15 @@ def queue(job_id: int, org_id: int, actor: str, base_revision: int | None) -> in
             raise Conflict("The Technical Agent is already working on this proposal")
         ctx = context(s, job_id, org_id)
         if not ctx["boq"]:
-            raise ValueError("Price the bill of quantities first: the work packages come from it")
+            # no priced run and nothing cached: read the tender's bill now (extraction only, no pricing)
+            try:
+                st = qs.structural_boq(s, s.get(Job, job_id), fetch=True)
+            except qs.QsUnavailable:
+                raise
+            except Exception:  # noqa: BLE001  (not a PDF, no bill in it)
+                st = None
+            if not st or not [b for b in st.get("items") or [] if b.get("row_class") not in qs.NEVER_WORK]:
+                raise ValueError("No bill of quantities could be read from the tender: the work packages come from it")
         row = latest(s, job_id)
         if (row.revision if row else None) != base_revision:
             raise Conflict("The proposal changed since you opened it: reload")
@@ -436,7 +460,9 @@ def propose_task(task, progress=None) -> dict:
     time for completion; (4) one call per document section."""
     p, jid = task.payload, task.job_id
     with session_scope() as s:
-        ctx = context(s, jid, p["org_id"])
+        ctx = context(s, jid, p["org_id"], fetch=True)
+        if not ctx["boq"]:
+            raise ValueError("No bill of quantities could be read from the tender: the work packages come from it")
         row = latest(s, jid)
         base = row.revision if row else None
         model = json.loads(json.dumps(row.model)) if row else eng.seed(ctx)

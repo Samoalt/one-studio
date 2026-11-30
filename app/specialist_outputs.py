@@ -1,0 +1,138 @@
+"""Specialist outputs for the Draft Production Manifest (Draft Factory, specialist stream).
+
+The structural bill, the priced bill and its reconciliation, the grand summary and each technical proposal
+document, described in the shared producer interface (docs/draft-factory/ENGINEERING_CONTRACT.md):
+
+  output_id        stable and job-scoped ("job12:qs:boq-structure", "job12:technical:programme")
+  requirement_keys the Tender Master requirement rows the output answers (many-to-many)
+  producer         qs | technical
+  source           record ids and revisions the output rests on
+  dependencies     other output ids it needs
+  state            missing | proposed | blocked | external | unverified | ready
+  artifact_key     the key the Submission Composer gives the rendered part (sections[...][n]["key"]), or None
+  content_hash     sha256 of the structured content, so a change is detectable without rendering
+
+Structured data is exposed separately from rendering (data=...); nothing here renders, prices or approves.
+Read-only: it never calls the QS engine unless fetch=True.
+"""
+import hashlib
+import json
+import re
+
+from . import qs
+from . import technical as eng
+from . import technical_studio as ts
+from .db import session_scope
+from .models import Job
+
+SCHEMA = "studio.specialist-outputs.v1"
+STATES = ("missing", "proposed", "blocked", "external", "unverified", "ready")
+
+
+def _hash(x) -> str:
+    return hashlib.sha256(json.dumps(x, sort_keys=True, default=str, ensure_ascii=False).encode()).hexdigest()
+
+
+def _requirements(assessment) -> dict:
+    """Requirement rows by the workflow that answers them (pricing, technical), with the technical documents a row
+    names. assessment: evidence_intel.assess(...) result (passed in so this module adds no second assessment)."""
+    rows = {"pricing": [], "technical": {}}
+    for r in (assessment or {}).get("rows") or []:
+        wf = (r.get("clause") or {}).get("workflow") or r.get("workflow")
+        text = f"{r.get('label') or ''} {r.get('text') or ''}"
+        if wf == "pricing":
+            rows["pricing"].append(r["key"])
+        if wf == "technical" or r.get("category") == "technical":
+            docs = [k for k, rx in ts.DOC_PATTERNS.items() if re.search(rx, text, re.I)] or ["methodology", "programme"]
+            for k in docs:
+                rows["technical"].setdefault(k, []).append(r["key"])
+    return rows
+
+
+def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: bool = False) -> dict:
+    with session_scope() as s:
+        job = s.get(Job, job_id)
+        if job is None:
+            raise ValueError("No such workspace")
+        req = _requirements(assessment)
+        out = []
+
+        def add(producer, key, title, state, source, deps=(), artifact=None, data=None, requirements=(), why=None):
+            assert state in STATES, state
+            out.append(dict(output_id=f"job{job_id}:{producer}:{key}", producer=producer, title=title, state=state,
+                            requirement_keys=list(dict.fromkeys(requirements)), source=source,
+                            dependencies=[f"job{job_id}:{d}" for d in deps], artifact_key=artifact,
+                            content_hash=_hash(data) if data is not None else None, why=why, data=data))
+
+        # ---------------------------------------------------------------- the structural bill
+        try:
+            st = qs.structural_boq(s, job, fetch=fetch)
+        except Exception as e:  # noqa: BLE001  (engine not reachable: reported, never invented)
+            st, err = None, str(e)
+        else:
+            err = None
+        doc = qs.boq_document(s, job)
+        if st:
+            struct = st.get("structure") or {}
+            add("qs", "boq-structure", "Structural bill of quantities", "ready",
+                dict(document_id=st["document_id"], sha256=st["sha256"]), data=struct, requirements=req["pricing"],
+                why=f"{struct.get('payable', 0)} payable rows, {struct.get('never_priced', 0)} descriptive rows never priced, "
+                    f"{len(struct.get('bills') or [])} bills")
+        else:
+            add("qs", "boq-structure", "Structural bill of quantities", "missing",
+                dict(document_id=doc.id if doc else None), requirements=req["pricing"],
+                why=err or ("Not read yet" if doc else "No bill of quantities found in the tender documents"))
+
+        # ---------------------------------------------------------------- the priced bill and its reconciliation
+        run, approved = qs.latest_run(s, job_id, completed=True), qs.approved_run(s, job_id)
+        rec = None
+        if run and run.service_id and fetch:
+            try:
+                rec = qs._call("GET", f"/v1/boq/{run.service_id}", timeout=60).json().get("reconciliation")
+            except Exception:  # noqa: BLE001
+                rec = None
+        if not run:
+            state, why = "missing", "Not priced yet"
+        elif rec and not rec.get("complete") and any(f["severity"] == "critical" for f in rec.get("findings") or []):
+            state, why = "blocked", "; ".join(f["detail"] for f in rec["findings"] if f["severity"] == "critical")[:300]
+        elif approved and approved.id == run.id and not qs.stale_approval(s, job_id):
+            state, why = "ready", f"Approved: KES {run.total:,.2f}" if run.total else "Approved"
+        else:
+            state, why = "proposed", "Priced, not approved" + (f": KES {run.total:,.2f}" if run.total else "")
+        priced = dict(run_id=run.id if run else None, service_id=run.service_id if run else None, total=run.total if run else None,
+                      approved_run_id=approved.id if approved else None, reconciliation=rec)
+        add("qs", "boq-priced", "Priced bill of quantities", state, dict(run_id=priced["run_id"], approved_run_id=priced["approved_run_id"]),
+            deps=["qs:boq-structure"], artifact="priced-boq", data=priced if run else None, requirements=req["pricing"], why=why)
+        add("qs", "boq-grand-summary", "Grand summary", "missing" if not run else state,
+            dict(run_id=priced["run_id"]), deps=["qs:boq-priced"], artifact="boq-grand-summary",
+            data=dict(total=run.total, order=((st or {}).get("structure") or {}).get("grand_summary_order"),
+                      tax=((st or {}).get("structure") or {}).get("tax")) if run else None,
+            requirements=req["pricing"], why=why if run else "Follows the priced bill")
+
+        # ---------------------------------------------------------------- technical proposal documents
+        row = ts.latest(s, job_id)
+        model = (row.model if row else None) or {}
+        result = (row.result if row else None) or {}
+        docs = dict(model.get("documents") or {})
+        have = {"method-statements": bool(model.get("activities")), "programme": bool(result.get("schedule")),
+                "resources": bool(model.get("activities"))}
+        wanted = set(ts.CORE_DOCUMENTS) | {"programme", "resources"} | set(req["technical"])
+        for k in ["methodology", "method-statements", "programme", "mobilisation", "organisation", "resources",
+                  *[x for x in eng.DOCUMENTS if x not in ("methodology", "programme", "mobilisation", "organisation", "resources")]]:
+            if k not in wanted and k != "method-statements":
+                continue
+            title = "Method statements by work package" if k == "method-statements" else eng.DOCUMENTS.get(k, k)
+            present = have.get(k) if k in have else bool(str(docs.get(k) or "").strip())
+            if not row or not present:
+                state, why = "missing", "Not drafted yet" if not row else "Not in the current proposal"
+            elif row.state == "approved":
+                state, why = "ready", f"Approved revision {row.revision}"
+            else:
+                state, why = "proposed", f"Draft revision {row.revision}: review and approve"
+            content = (result.get("schedule") if k == "programme" else model.get("activities") if k in ("method-statements", "resources")
+                       else docs.get(k))
+            add("technical", k, title, state, dict(technical_revision=row.revision if row else None, state=row.state if row else None),
+                deps=["qs:boq-structure"], artifact=f"technical-{k}", data=content if present else None,
+                requirements=req["technical"].get(k, []), why=why)
+        return dict(schema=SCHEMA, job_id=job_id, outputs=out,
+                    counts={k: sum(1 for o in out if o["state"] == k) for k in STATES})

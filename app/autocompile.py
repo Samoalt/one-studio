@@ -283,9 +283,11 @@ def _later_steps(s, p, j, t, c, mark, later):
             mark("technical", "done" if st == "approved" else "needs_you",
                  f"Programme drafted{f': {days} working days' if days else ''}." + ("" if st == "approved" else " Review and approve it."),
                  [] if st == "approved" else ["Approve the technical proposal"])
-        elif steps_done(s, j, "pricing") and not auto:
+        elif boq and not auto:
             mark("technical", "needs_you", "Not drafted yet: start the Technical Agent in the technical workspace.", ["Draft the technical proposal"])
-        elif steps_done(s, j, "pricing"):
+        elif boq:
+            # the programme, methods and resources come from the tender's scope (the structural bill), not from
+            # approved rates: drafting starts in parallel with pricing; costs reconcile once the bill is priced
             def propose(jid=j.id, org=p.org_id):
                 try:
                     ts.queue(jid, org, "AutoCompile", None)
@@ -294,7 +296,7 @@ def _later_steps(s, p, j, t, c, mark, later):
             later.append(propose)
             mark("technical", "running", "Drafting methods, sequencing, resources and the programme.")
         else:
-            mark("technical", "waiting", "Waits for the priced BoQ: the work packages come from it.")
+            mark("technical", "waiting", "Waits for the tender's bill of quantities to be found: the work packages come from it.")
     # examiner and the working tender
     if forms_ready:
         revs = s.query(SubmissionRevision).filter_by(job_id=j.id, org_id=p.org_id).order_by(SubmissionRevision.id.desc()).all()

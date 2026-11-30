@@ -131,7 +131,7 @@ def test_kajiado_building_proposal(engine_url):
         s.add(TenderFact(tender_id=tid, key="max_completion_period", value="52 weeks", page=3))
     # before pricing: the page explains what is needed
     page = client.get(f"/jobs/{jid}/technical").text
-    assert "Price the bill first" in page
+    assert "No bill of quantities read from the tender yet" in page  # this tender's documents hold no bill
     assert "err=" in client.post(f"/jobs/{jid}/technical/generate", data={"revision": ""}, follow_redirects=False).headers["location"]
     rb = _rate_book("Sample rate library", "SAMPLE_rate_library.xlsx", open(os.path.join(FX, "SAMPLE_rate_library.xlsx"), "rb").read())
     _price(jid, tid, rb, "kajiado_boq_sample.pdf", open(os.path.join(FX, "kajiado_boq_sample.pdf"), "rb").read())
