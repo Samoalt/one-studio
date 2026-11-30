@@ -1094,6 +1094,21 @@ def _approved_discount(jid,org,disc):
     return disc if d and d.get('status')=='approved' else None
 
 
+def independent_report(package,sources):
+    """The independent assurance bridge over an actual package (None when the package is not installed or fails: the
+    draft never depends on it). Its findings are evidence for review, never a release decision."""
+    try:
+        from independent_assurance.bridge import run_package
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        rep=run_package(package,sources=sources or None)
+        rep['scope']='Independent read-only audit of this package (ChatGPT engineering, independent_assurance/). Not a submission certification.'
+        return rep
+    except Exception as e:  # noqa: BLE001
+        return {'schema':'studio.independent-convergence.v1','error':str(e)[:500],'summary':{'stages_failed':['bridge'],'submission_certified':False}}
+
+
 def compile_package(jid,org,opt,progress=None):
     if progress: progress('Examining current tender response')
     data,blobs=examine(jid,org,include_bytes=True)
@@ -1176,6 +1191,13 @@ def compile_package(jid,org,opt,progress=None):
     files['review/provenance.json']=json.dumps(prov,indent=2,ensure_ascii=False,default=str).encode()
     files['README.txt']=(b'INTERNAL DRAFT PACK. Review files and editable sources are not submission attachments. The draft volume(s) are not for submission.\n'
                          +f"Built by ONE STUDIO {prov['build']} at commit {prov['commit']} ({prov.get('branch') or ''}), {prov['compiled_at']}. Upstream revisions: review/provenance.json\n".encode())
+    # 2.0 WS7: ChatGPT's independent assurance (independent_assurance/, separate code) audits the actual package read-only,
+    # with the original evidence bytes; its report travels in the pack and never gates or certifies anything
+    ia=independent_report(make_zip(files),{int(k[4:]):v for k,v in blobs.items() if k.startswith('doc:') and isinstance(v,(bytes,bytearray))})
+    if ia is not None:
+        files['review/independent-quality-report.json']=json.dumps(ia,indent=2,ensure_ascii=False,default=str).encode()
+        manifest['independent_assurance']=ia.get('summary')
+        files['review/manifest.json']=json.dumps(manifest,indent=2,ensure_ascii=False,default=str).encode()
     artifacts={'draft.zip':make_zip(files),'draft-examiner-report.pdf':files['review/examiner-report.pdf']}
     artifacts.update({f'draft-{x["name"]}':x['pdf'] for x in draft})
     artifacts.update({f'execution-{x["name"]}':x['pdf'] for x in execution})

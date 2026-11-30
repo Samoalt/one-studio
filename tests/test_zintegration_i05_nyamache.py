@@ -1,5 +1,6 @@
 """Integration I05 (A2): Nyamache prepared forms composed into an actual draft - PER-1 once, PER-2 for every role,
 EQU for every equipment item, placed under the requirements that call for them and verified in the rendered PDF."""
+import json
 import shutil
 
 import pytest
@@ -65,3 +66,10 @@ def test_a2_nyamache_prepared_forms_are_composed_and_verified():
     name = f"draft/{manifest['draft_volumes'][0]['name']}"
     files[name] = files[name][:-10] + b"tampered!!"
     assert {f["code"] for f in pdf_audit.verify_stored(manifest, files)["findings"]} >= {"volume_changed"}
+
+    # 2.0 WS7: the independent assurance report travels in the pack, read-only, never a certification
+    ia = json.loads(z.read("review/independent-quality-report.json"))
+    assert ia["summary"]["submission_certified"] is False and ia["stages"]["assembly"]["state"] == "completed"
+    assert manifest["independent_assurance"]["submission_certified"] is False
+    prov = json.loads(z.read("review/provenance.json"))
+    assert prov["commit"] and prov["build"] and prov["compiled_at"]
