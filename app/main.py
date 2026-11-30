@@ -1156,7 +1156,8 @@ app.include_router(settings_router)
 
 @app.get("/api/version")
 def api_version():
-    return {"version": VERSION, "core": CORE_VERSION, "name": BUILD_NAME}
+    from .version import BRANCH, COMMIT
+    return {"version": VERSION, "core": CORE_VERSION, "name": BUILD_NAME, "commit": COMMIT, "branch": BRANCH}
 
 
 @app.get("/health")

@@ -6,3 +6,4 @@ storage/
 .pytest_cache/
 .DS_Store
 services/qs-boq/.pytest_cache/
+BUILD_COMMIT

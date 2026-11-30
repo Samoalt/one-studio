@@ -1154,7 +1154,9 @@ def compile_package(jid,org,opt,progress=None):
         j,_,t=owned(s,jid,org)
         exec_plan=xe.prepare(s,j,t,{x['name']:x['pdf'] for x in execution},execution_map)
     # Immutable manifest references actual byte hashes; internal review files never enter the submission volume.
-    manifest={'schema':'studio.submission.v1','examiner_fingerprint':data['fingerprint'],'options':opt,'tender_constraints':applied,'draft_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in draft],
+    with session_scope() as s_:
+        prov=dict(provenance(s_,owned(s_,jid,org)[0]),compiled_at=datetime.now(timezone.utc).isoformat())
+    manifest={'schema':'studio.submission.v1','provenance':prov,'examiner_fingerprint':data['fingerprint'],'options':opt,'tender_constraints':applied,'draft_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in draft],
               'draft_pages':mapping,'execution_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in execution],'execution_pages':execution_map,
               'evidence':data['evidence'],'pricing':data['pricing'],'forms':data['forms'],'execution':exec_plan,
               'production_manifest':production,'rendered_audit':audit,'execution_audit':execution_audit}
@@ -1171,7 +1173,9 @@ def compile_package(jid,org,opt,progress=None):
                                                                               'findings':(tech.get('result') or {}).get('findings')} if tech else None)
     files['review/examiner.json']=json.dumps(slim,indent=2,ensure_ascii=False,default=str).encode()
     files['review/examiner-report.pdf']=examiner_pdf(data)
-    files['README.txt']=b'INTERNAL DRAFT PACK. Review files and editable sources are not submission attachments. The draft volume(s) are not for submission.'
+    files['review/provenance.json']=json.dumps(prov,indent=2,ensure_ascii=False,default=str).encode()
+    files['README.txt']=(b'INTERNAL DRAFT PACK. Review files and editable sources are not submission attachments. The draft volume(s) are not for submission.\n'
+                         +f"Built by ONE STUDIO {prov['build']} at commit {prov['commit']} ({prov.get('branch') or ''}), {prov['compiled_at']}. Upstream revisions: review/provenance.json\n".encode())
     artifacts={'draft.zip':make_zip(files),'draft-examiner-report.pdf':files['review/examiner-report.pdf']}
     artifacts.update({f'draft-{x["name"]}':x['pdf'] for x in draft})
     artifacts.update({f'execution-{x["name"]}':x['pdf'] for x in execution})
@@ -1236,12 +1240,13 @@ def provenance(s,j):
     """What a compiled revision was built from: the application build and the upstream data revisions (preparation run,
     priced bill, technical proposal, tender commitments). Shown with the revision; a different build marks it outdated."""
     from .models import CommitmentRevision, RunSnapshot
-    from .version import BUILD, VERSION
+    from .version import BRANCH, BUILD, COMMIT, VERSION
     snap=s.query(RunSnapshot).filter_by(job_id=j.id).order_by(RunSnapshot.id.desc()).first()
     run=qs.latest_run(s,j.id,completed=True); ap=qs.approved_run(s,j.id)
     tech=ts.latest(s,j.id)
     com=s.query(CommitmentRevision).filter_by(job_id=j.id).order_by(CommitmentRevision.id.desc()).first()
-    return {'app_version':VERSION,'build':BUILD,
+    return {'app_version':VERSION,'build':BUILD,'commit':COMMIT,'branch':BRANCH,
+            'company_master':{'version':j.company_master_version},'tender':{'version':j.tender_version},
             'preparation':{'snapshot':snap.id,'kind':snap.kind,'build':snap.build,'at':snap.created_at.isoformat() if snap.created_at else None} if snap else None,
             'pricing':{'run':run.id,'approved':bool(ap and ap.id==run.id)} if run else None,
             'technical':{'revision':getattr(tech,'revision',None) or getattr(tech,'id',None),'state':getattr(tech,'state',None)} if tech else None,
@@ -1251,10 +1256,12 @@ def provenance(s,j):
 def outdated(r):
     """Why a compiled revision no longer reflects the application: it was built by another application build
     (or before builds were recorded). Source-data changes are reported separately (stale)."""
-    from .version import BUILD
+    from .version import BUILD, COMMIT
     if not r or r.status!='compiled': return None
-    built=((r.snapshot or {}).get('provenance') or {}).get('build')
-    if built==BUILD: return None
+    prov=(r.snapshot or {}).get('provenance') or {}
+    built=prov.get('build')
+    if built==BUILD and (prov.get('commit') in (None,COMMIT) or COMMIT=='unknown'): return None
+    if built==BUILD: return f"Compiled by {built} at commit {str(prov.get('commit'))[:7]}; the application has changed since"
     return f"Compiled by {built}" if built else "Compiled before this build recorded its version"
 
 
@@ -1283,9 +1290,7 @@ def compile_task(task,progress=None):
             # customer answers and edits are kept (the same path as the job's Recompile)
             prep.deterministic_refresh(task.job_id,progress)
         data,manifest,artifacts=compile_package(task.job_id,org,opt,progress)
-        with session_scope() as s:
-            j_,_,_=owned(s,task.job_id,org)
-            prov=dict(provenance(s,j_),compiled_at=datetime.now(timezone.utc).isoformat(),rebind=bool((task.payload or {}).get('rebind')))
+        prov=dict(manifest.get('provenance') or {},rebind=bool((task.payload or {}).get('rebind')))
         with session_scope() as s:
             r=record(s,task.job_id,org,rid,lock=True)
             if r.status=='compiled': return {'revision':rid,'already_compiled':True}
