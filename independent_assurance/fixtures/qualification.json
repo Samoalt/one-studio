@@ -1,0 +1,98 @@
+{
+  "fields": [
+    {
+      "id": "a_degree",
+      "company_id": 1,
+      "entity_id": 101
+    },
+    {
+      "id": "b_degree",
+      "company_id": 1,
+      "entity_id": 102
+    },
+    {
+      "id": "permit",
+      "company_id": 1
+    },
+    {
+      "id": "jv",
+      "company_id": 1,
+      "applicable": false
+    },
+    {
+      "id": "other_company",
+      "company_id": 2
+    }
+  ],
+  "facts": [
+    {
+      "id": "a",
+      "company_id": 1,
+      "entity_id": 101,
+      "state": "verified",
+      "source": "degree.pdf p1",
+      "value": "BSc"
+    },
+    {
+      "id": "b",
+      "company_id": 1,
+      "entity_id": 102,
+      "state": "verified",
+      "source": "diploma.pdf p1",
+      "value": "Diploma"
+    },
+    {
+      "id": "p",
+      "company_id": 1,
+      "state": "verified",
+      "source": "permit.pdf p1",
+      "value": "P123"
+    }
+  ],
+  "candidates": {
+    "a_degree": [
+      {
+        "fact_id": "a",
+        "relevant": true
+      }
+    ],
+    "b_degree": [
+      {
+        "fact_id": "a",
+        "relevant": true
+      },
+      {
+        "fact_id": "b",
+        "relevant": true
+      }
+    ],
+    "permit": [
+      {
+        "fact_id": "p",
+        "relevant": true
+      }
+    ],
+    "other_company": [
+      {
+        "fact_id": "p",
+        "relevant": true
+      }
+    ]
+  },
+  "answers": {
+    "a_degree": {
+      "value": "BSc",
+      "state": "populated",
+      "fact_ids": [
+        "a"
+      ]
+    },
+    "b_degree": {
+      "value": "BSc",
+      "state": "populated",
+      "fact_ids": [
+        "a"
+      ]
+    }
+  }
+}
