@@ -472,23 +472,23 @@ class Pricer:
                 it["basis"] = ["Percentage line with no sums above it"]
         # preliminaries: % of measured works shared across the priceable clauses
         pre = pol.get("preliminaries", {})
-        from .structure import NEVER_PRICED, cost_text, prelim_class
+        from .structure import NEVER_PRICED, prelim_class, prelim_treatment
         prelims = [i for i in items if i["kind"] == "prelim" and i["status"] == "pending_policy"]
-        for it in prelims:
-            it.setdefault("row_class", prelim_class(it))
-        for it in [i for i in prelims if i["row_class"] in NEVER_PRICED]:
-            # the parties, the site, definitions, instructions: not payable rows; nothing is written against them
-            self._done(it, "descriptive", None, ["Descriptive clause - not a payable item; never priced"])
-        prelims = [i for i in prelims if i["row_class"] not in NEVER_PRICED]
         weights = {}
         for it in prelims:
-            title, body = cost_text(it)
-            w = 0
-            for rx, wt in (pre.get("priceable") or {}).items():
-                # the clause title decides when it has one ("Lighting and Power"); otherwise the body without party names
-                if re.search(rx, title.lower()) or (not title and re.search(rx, body.lower())):
-                    w = max(w, float(wt))
-            weights[it["id"]] = w
+            base = prelim_class(it)
+            if base in NEVER_PRICED:
+                # the parties, the site, definitions, instructions: not payable rows; nothing is written against them
+                it["row_class"] = base
+                self._done(it, "descriptive", None, ["Descriptive clause - not a payable item; never priced"])
+                continue
+            it["row_class"], weights[it["id"]] = prelim_treatment(it, pre.get("priceable") or {})
+            if it["row_class"] == "prelim_uncertain":
+                self._done(it, "none", None, ["QS review: an obligation that names a cost only in passing - price it, or mark it "
+                                              "included in the rates"])
+            elif it["row_class"] == "prelim_included":
+                self._done(it, "included", 0.0, ["Obligation without a cost head of its own - included in the rates"])
+        prelims = [i for i in prelims if i.get("row_class") == "prelim_obligation"]
         total_w = sum(weights.values())
         pot = measured * float(pre.get("total_pct_of_measured_works", 0)) / 100
         for it in prelims:
@@ -498,7 +498,7 @@ class Pricer:
                            [f"Policy: preliminaries {pre.get('total_pct_of_measured_works')}% of measured works (KES {measured:,.0f}), "
                             f"weight {w:g}/{total_w:g} for this clause"])
             else:
-                self._done(it, "included", 0.0, ["Informational clause - priced as included"])
+                self._done(it, "included", 0.0, ["Payable clause with no share of the allowance - priced as included"])
         return items
 
 

@@ -49,7 +49,7 @@ def _hdr(ws, row, cols, widths):
         ws.column_dimensions[get_column_letter(c)].width = w
 
 
-def build(items, summary, tender_name, library_name, region=None, vat_inclusive=None):
+def build(items, summary, tender_name, library_name, region=None, vat_inclusive=None, structure=None):
     wb = Workbook()
     ws = wb.active
     ws.title = "Priced BoQ"
@@ -61,9 +61,9 @@ def build(items, summary, tender_name, library_name, region=None, vat_inclusive=
     ws["A2"] = note + ". Rate column (blue) is editable; Amount = Qty x Rate; totals recalculate."
     ws["A2"].font = Font(name=F, size=9, italic=True)
     cols = ["Page", "Bill / building", "Ref", "Description", "Unit", "Qty", "Rate (KES)", "Amount (KES)",
-            "How priced", "Rate-book item", "Working / basis", "Line ID"]
+            "How priced", "Rate-book item", "Working / basis", "Line ID", "Grand summary bill"]
     HR = 4
-    _hdr(ws, HR, cols, [6, 24, 7, 66, 6, 11, 14, 16, 18, 10, 60, 8])
+    _hdr(ws, HR, cols, [6, 24, 7, 66, 6, 11, 14, 16, 18, 10, 60, 8, 10])
     r = HR
     for it in items:
         r += 1
@@ -85,6 +85,9 @@ def build(items, summary, tender_name, library_name, region=None, vat_inclusive=
         ws.cell(r, 10, m.get("code"))
         ws.cell(r, 11, "; ".join(it.get("basis") or [])[:400] or None)
         ws.cell(r, 12, it["id"])
+        ws.cell(r, 13, it.get("summary_bill"))
+        if it.get("status") == "descriptive":
+            ws.cell(r, 8, None)  # descriptive rows carry no amount, not even a formula
         if it["kind"] == "percent" and it.get("pct_base"):
             ws.cell(r, 6).comment = Comment("Qty = the prime cost / provisional sums this percentage applies to", "AutoBonds Studio")
         for c in range(1, len(cols) + 1):
@@ -100,7 +103,7 @@ def build(items, summary, tender_name, library_name, region=None, vat_inclusive=
         ws.conditional_formatting.add(f"I{HR + 1}:I{last}", FormulaRule(formula=[f'$I{HR + 1}="{k}"'],
                                       fill=PatternFill("solid", fgColor=v)))
     t = last + 2
-    ws.cell(t, 4, "TOTAL PRICE (all priced lines)").font = B
+    ws.cell(t, 4, "TOTAL PRICE (all priced lines" + (", before VAT)" if summary.get("tax") else ")")).font = B
     ws.cell(t, 8, f"=SUM(H{HR + 1}:H{last})").font = B
     ws.cell(t, 8).number_format = NUM
     ws.cell(t, 8).border = Border(top=Side(style="thin"), bottom=Side(style="double"))
@@ -118,6 +121,37 @@ def build(items, summary, tender_name, library_name, region=None, vat_inclusive=
         c = ws.cell(t + n, 8, "=" + f)
         c.font = N
         c.number_format = NUM if n < len(rows) else "0"
+
+    # ---------------- Grand summary in the tender's own structure: parent bills, tax, the one total
+    gs = wb.create_sheet("Grand summary", 1)
+    _hdr(gs, 1, ["Bill", "Description (as in the tender)", "Amount (KES)"], [8, 70, 20])
+    gr = 1
+    for b in (structure or {}).get("summary_bills") or []:
+        gr += 1
+        gs.cell(gr, 1, b["bill"]).font = N
+        gs.cell(gr, 2, b["text"]).font = N
+        c = gs.cell(gr, 3, f'=SUMIFS(\'Priced BoQ\'!H{HR + 1}:H{last},\'Priced BoQ\'!M{HR + 1}:M{last},"{b["bill"]}")')
+        c.number_format, c.font = NUM, N
+    first = 2
+    gr += 1
+    sub = gr
+    gs.cell(gr, 2, "Subtotal").font = B
+    gs.cell(gr, 3, f"=SUM(C{first}:C{gr - 1})" if gr > first else f"='Priced BoQ'!H{t}").number_format = NUM
+    rate = summary.get("tax_rate")
+    treatment = summary.get("tax_treatment")
+    if rate:
+        gr += 1
+        gs.cell(gr, 2, f"VAT at {rate:g}%").font = N
+        gs.cell(gr, 3, f"=ROUND(C{sub}*{rate}/100,2)").number_format = NUM
+    gr += 1
+    gs.cell(gr, 2, "TOTAL CARRIED TO FORM OF TENDER" + (" (VAT inclusive)" if treatment == "inclusive" else "")).font = B
+    c = gs.cell(gr, 3, f"=C{sub}+C{sub + 1}" if rate else f"=C{sub}")
+    c.number_format, c.font = NUM, B
+    c.border = Border(top=Side(style="thin"), bottom=Side(style="double"))
+    gs.cell(gr + 2, 2, f"Reconciled total (studio): {summary.get('total') or 0:,.2f}").font = N
+    for f in ((summary.get("reconciliation") or {}).get("findings") or [])[:20]:
+        gr += 1
+        gs.cell(gr + 3, 2, f"[{f['severity']}] {f['detail']}").font = N
 
     # ---------------- Build-ups
     bu = wb.create_sheet("Build-ups")

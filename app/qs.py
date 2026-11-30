@@ -245,6 +245,9 @@ def approve(job_id: int, run_id: int, user: str | None) -> str:
             raise ValueError(f"{unpriced} BoQ line(s) have no rate yet. Give each a rate before approving the total.")
         if run.total is None:
             raise ValueError("This run has no total")
+        stop = approval_blockers(run)
+        if stop:
+            raise ValueError("The bill does not reconcile: " + "; ".join(stop[:4]) + (f" (+{len(stop) - 4} more)" if len(stop) > 4 else ""))
         value = format_kes(run.total)
         q = s.query(Question).filter_by(job_id=job_id, question_key="tender_price").first()
         if q is None:
@@ -253,6 +256,15 @@ def approve(job_id: int, run_id: int, user: str | None) -> str:
         run.approved_at, run.approved_by = datetime.now(timezone.utc), user
     submit_responses(job_id, {qid: value}, respondent="qs")
     return value
+
+
+def approval_blockers(run: QsRun) -> list[str]:
+    """Critical and blocking findings of the engine's reconciliation (studio.boq-reconciliation.v1) for this run:
+    descriptive rows priced, employer's sums changed, VAT treatment contradicting the tender, rows carried to no
+    grand-summary bill, bills not adding up to the grand summary. The run's total is the reconciled total."""
+    rec = (run.summary or {}).get("reconciliation") or {}
+    return [f["detail"] for f in rec.get("findings") or [] if f.get("severity") in ("critical", "blocking")
+            and f.get("code") != "unpriced_payable"]  # unpriced lines: reported above, with the count
 
 
 def stale_approval(s, job_id: int) -> bool:
@@ -271,8 +283,9 @@ def tender_pdfs(s, job: Job) -> list[Document]:
 NEVER_WORK = ("descriptive", "instruction")
 
 
-def boq_document(s, job: Job) -> Document | None:
-    """The tender document that holds the bills: the Tender Master's BoQ section, else the largest tender PDF."""
+def boq_document(s, job: Job, require_bill: bool = False) -> Document | None:
+    """The tender document that holds the bills: the Tender Master's BoQ section, else the tender PDF whose text
+    reads most like a bill. require_bill: only a document that the Tender Master or its text marks as a bill."""
     from .models import Tender
     t = s.get(Tender, job.tender_id)
     for x in (t.sections or []) if t else []:
@@ -281,11 +294,21 @@ def boq_document(s, job: Job) -> Document | None:
             if d is not None and d.owner_type == "tender" and d.owner_id == job.tender_id:
                 return d
     def billness(d):
-        text = " ".join((d.pages or [])[:400])
+        pages = d.pages or []
+        if not pages and d.path and os.path.isfile(d.path):
+            try:  # not extracted yet: the file's own text (local and fast; no engine call)
+                import pymupdf as fitz
+                with fitz.open(d.path) as pdf:
+                    pages = [pdf[i].get_text() for i in range(min(len(pdf), 400))]
+            except Exception:  # noqa: BLE001
+                pages = []
+        text = " ".join(pages[:400])
         return len(re.findall(r"bills?\s+of\s+quantities|\bbill\s+no\b|carried\s+to\s+(?:collection|summary)|"
                               r"\bqty\b.{0,40}\brate\b|grand\s+summary", text, re.I))
     pdfs = [d for d in tender_pdfs(s, job) if d.path and os.path.isfile(d.path) and os.path.getsize(d.path) > 0]
     pdfs.sort(key=lambda d: (-billness(d), -(d.page_count or 0)))
+    if require_bill:
+        pdfs = [d for d in pdfs if billness(d)]
     return pdfs[0] if pdfs else None
 
 

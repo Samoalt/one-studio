@@ -119,3 +119,14 @@ No change to the Draft Plan, the Submission Composer, instances, models or migra
   - the financial matrix, tracing first why `quality.py`'s existing rules missed the baseline anomalies;
   - the implied minimum tender sum when security is capped as a percentage.
 - **Not done here:** no real PAVICON draft. The PAVICON records and the user's database are not in this environment, so the real-data run must happen on the product owner's machine.
+
+## Specialist build 02 (cross-audit B01–B06)
+This build resolves all six findings in ChatGPT's cross-audit; see `audits/M1_SPECIALIST_DEFECT_RESOLUTION.md`.
+- **One commercial total.** The reconciled total is the QS run total, and the workbook gains a Grand summary sheet.
+- **Approval enforces reconciliation.** QS approval refuses while critical or blocking reconciliation findings remain.
+- **Bill hierarchy.** Sections → parent bills → the tender's grand-summary lines. On Nyamache, 18 sections fall into the 5 bills with no orphans.
+- **Isolation.** The specialist adapter checks the workspace belongs to the organisation.
+- **Worker-only extraction.** The bill is read by the worker, never during a request.
+- **Preliminaries treatment.** Each obligation is payable, included in the rates, or left for the QS; an uncertain clause is never auto-priced.
+
+Tests: QS 54; main app 117 on SQLite and on PostgreSQL.

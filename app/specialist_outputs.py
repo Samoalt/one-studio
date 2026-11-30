@@ -23,7 +23,7 @@ from . import qs
 from . import technical as eng
 from . import technical_studio as ts
 from .db import session_scope
-from .models import Job
+from .models import Company, Job, Tender
 
 SCHEMA = "studio.specialist-outputs.v1"
 STATES = ("missing", "proposed", "blocked", "external", "unverified", "ready")
@@ -52,8 +52,11 @@ def _requirements(assessment) -> dict:
 def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: bool = False) -> dict:
     with session_scope() as s:
         job = s.get(Job, job_id)
-        if job is None:
-            raise ValueError("No such workspace")
+        company = s.get(Company, job.company_id) if job else None
+        tender = s.get(Tender, job.tender_id) if job else None
+        # the same isolation rule as the submission and technical services: the company and the tender are the org's
+        if not company or not tender or company.org_id != org_id or tender.org_id != org_id:
+            raise LookupError("Workspace not found")
         req = _requirements(assessment)
         out = []
 

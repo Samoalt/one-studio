@@ -1,6 +1,9 @@
 """Structural BoQ: row classes, payable rows only, the tender's own summary structure, reconciliation.
 The Nyamache extract (6 pages of a public county tender) is a regression fixture; the rules are generic."""
+import io
 import os
+
+import openpyxl
 
 import pymupdf as fitz
 
@@ -53,7 +56,7 @@ def test_nyamache_grand_summary_structure_and_vat():
     assert [x["bill"] for x in s["grand_summary_order"]] == ["1", "2", "3", "4", "5"]
     assert "PRELIMINARIES" in s["grand_summary_order"][0]["text"] and "MECHANICAL" in s["grand_summary_order"][-1]["text"]
     assert s["tax"]["treatment"] == "inclusive" and s["grand_summary_page"] == 6
-    assert s["never_priced"] >= 7 and s["payable"] >= 9
+    assert s["never_priced"] >= 7 and s["payable"] + s["row_classes"].get("prelim_included", 0) >= 9
     rec = st.reconcile([], s, rates_include_vat=False)
     assert any(f["code"] == "rates_exclude_vat" for f in rec["findings"])
 
@@ -92,3 +95,78 @@ def test_reconciliation_rules():
     g = [x for x in summ if x["kind"] == "grand_summary"][0]
     assert g["tax"] == dict(treatment="added", rate=16.0, text=g["tax"]["text"]) and [x["bill"] for x in g["bills"]] == ["1", "2"]
     assert any(f["code"] == "vat_twice" for f in st.reconcile([], {"bills": [], "tax": g["tax"]}, rates_include_vat=True)["findings"])
+
+
+# ---------------------------------------------------------------- specialist build 02 (cross-audit B01, B03, B06)
+HI = open(os.path.join(FX, "nyamache_boq_hierarchy.pdf"), "rb").read()
+
+
+def test_b03_sections_carry_to_the_tenders_five_bills():
+    """Nyamache's internal sections -> parent bills (closed by 'carried to grand summary') -> the grand summary's five
+    lines, in the tender's own order; every row carries to exactly one bill."""
+    doc = fitz.open(stream=HI, filetype="pdf")
+    b = extract(doc)
+    s = st.structure(b, doc)
+    assert [(x["bill"], x["text"]) for x in s["summary_bills"]] == [
+        ("1", "1 PRELIMINARIES"), ("2", "2 BUILDER'S WORK"), ("3", "3 PRIME COST & PROVISIONAL SUMS"),
+        ("4", "4 ELECTRICAL WORKS"), ("5", "5 MECHANICAL WORKS")]
+    assert not s["hierarchy_findings"]
+    assert all(it.get("summary_bill") for it in b["items"])
+    pc = next(x for x in s["summary_bills"] if x["bill"] == "3")
+    assert {b["items"][int(i[1:]) - 1]["row_class"] for sec in pc["sections"] for i in sec["items"]} == {"provisional_sum"}
+    elec = next(x for x in s["summary_bills"] if x["bill"] == "4")
+    assert "Carried to Grand Summary".upper() in elec["closed_by"].upper()
+    rec = st.reconcile(b["items"], s)
+    assert [x["bill"] for x in rec["summary_bills"]] == ["1", "2", "3", "4", "5"]
+    assert not [f for f in rec["findings"] if f["code"] in ("orphan_rows", "hierarchy_mismatch")]
+    assert rec["summary_bills"][2]["amount"] == 0                      # employer's sums are not priced by extraction
+    # the shorter extract: one parent bill closed, four grand-summary lines with no pages -> reported, never guessed
+    doc2 = fitz.open(stream=NY, filetype="pdf")
+    s2 = st.structure(extract(doc2), doc2)
+    assert [x["bill"] for x in s2["summary_bills"]] == ["1"]
+    assert sum(1 for f in s2["hierarchy_findings"] if f["code"] == "summary_line_without_bill") == 4
+
+
+def test_b01_one_commercial_total():
+    """The reconciled total is the pricing summary's total, the workbook's grand summary and what the app records."""
+    outs, rep = run(HI, LIB, "SAMPLE_rate_library.xlsx", "nyamache.pdf")
+    assert rep["summary"]["total"] == rep["reconciliation"]["total"]
+    assert rep["summary"]["line_sum"] == round(sum(i["amount"] or 0 for i in rep["items"]), 2)
+    assert [b["bill"] for b in rep["summary"]["reconciliation"]["summary_bills"]] == ["1", "2", "3", "4", "5"]
+    wb = openpyxl.load_workbook(io.BytesIO(outs["priced_boq.xlsx"]))
+    gs = wb["Grand summary"]
+    assert [gs.cell(r, 1).value for r in range(2, 7)] == ["1", "2", "3", "4", "5"]
+    assert all("SUMIFS" in gs.cell(r, 3).value for r in range(2, 7))
+    last = max(r for r in range(1, gs.max_row + 1) if (gs.cell(r, 2).value or "").startswith("TOTAL CARRIED TO FORM OF TENDER"))
+    assert "VAT inclusive" in gs.cell(last, 2).value
+    # tax added by the tender: the one total includes it
+    rec = st.reconcile([dict(id="I1", row_class="measured", amount=1000.0, group="B")],
+                       st.structure({"items": [dict(id="I1", page=1, kind="measured", row_class="measured", group="B")], "totals": []}),
+                       tax_rate=16)
+    summ = st.authority({"total": 1000.0}, rec)
+    assert summ["total"] == 1160.0 and summ["subtotal"] == 1000.0 and summ["line_sum"] == 1000.0 and summ["tax"] == 160.0
+
+
+def test_b06_payable_included_or_for_the_qs():
+    """An obligation is not automatically a payable item. Separately payable, included in the rates, or (when the
+    cost is named only in passing) left for the QS - never auto-priced."""
+    def cls(text):
+        it = {"text": text, "kind": "prelim"}
+        return st.row_class(it)
+    cases = {
+        "Architect County Architect, Department of Public Works, P.O. Box 1": "descriptive",                  # identification
+        "Site Office The Contractor shall provide and maintain a site office for the Engineer": "prelim_obligation",  # temporary facilities
+        "Working Hours The Contractor shall comply with the working hours of good employers in the trade": "prelim_included",  # in the rates
+        "Insurance of the Works Allow for insuring the works against all risks": "prelim_obligation",          # separately priced
+        "The Contractor shall comply with all regulations including those on safety of workpeople": "prelim_uncertain",  # ambiguous
+    }
+    for text, want in cases.items():
+        assert cls(text) == want, (text, cls(text))
+    # the printed provisional sum is the employer's, kept as printed
+    assert st.row_class({"kind": "fixed", "text": "Allow a provisional sum of KSh 500,000 for testing", "leadin": ""}) == "provisional_sum"
+    # an uncertain clause is never priced by policy: left for the QS, and it blocks reconciliation until decided
+    outs, rep = run(NY, LIB, "SAMPLE_rate_library.xlsx", "nyamache.pdf")
+    unc = [i for i in rep["items"] if i.get("row_class") == "prelim_uncertain"]
+    assert all(i["status"] == "none" and i["amount"] is None and "QS review" in i["basis"][0] for i in unc)
+    inc = [i for i in rep["items"] if i.get("row_class") == "prelim_included"]
+    assert all(i["status"] == "included" for i in inc)

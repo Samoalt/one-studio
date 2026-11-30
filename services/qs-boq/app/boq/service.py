@@ -28,6 +28,10 @@ def run(pdf_bytes, library_bytes, library_name, tender_name="tender.pdf", overri
     key = library_key(library_name, region)
     _, boq, summary = price_boq(pdf_bytes, rates, tender_name, overrides, kb=kb, library_key=key, company_rates=company)
     items = boq["items"]
+    from .structure import authority, reconcile, structure
+    struct = structure(boq, fitz.open(stream=pdf_bytes, filetype="pdf"))
+    rec = reconcile(items, struct, rates_include_vat=kb.policy.get("rates_include_vat"))
+    summary = authority(summary, rec)
     learned = []
     if remember and overrides:
         for it in items:
@@ -40,7 +44,7 @@ def run(pdf_bytes, library_bytes, library_name, tender_name="tender.pdf", overri
             d = {k: v for k, v in d.items() if k in ("code", "rate", "factor", "note")}
             kb.remember(key, signature(it), dict(d, example=(it.get("resolved") or it["text"])[:120], unit=it["unit"]))
             learned.append(it["id"])
-    xlsx = build(items, summary, tender_name, library_name, region, kb.policy.get("rates_include_vat"))
+    xlsx = build(items, summary, tender_name, library_name, region, kb.policy.get("rates_include_vat"), struct)
     full = overlay(fitz.open(stream=pdf_bytes, filetype="pdf"), items, boq["totals"])
     review = overlay(fitz.open(stream=pdf_bytes, filetype="pdf"), items, boq["totals"], review=True)
     item_pages = {it["page"] - 1 for it in items}
@@ -59,9 +63,7 @@ def run(pdf_bytes, library_bytes, library_name, tender_name="tender.pdf", overri
               "summary": summary, "pages": [p + 1 for p in pages], "items": clean, "learned_now": learned,
               "totals": boq["totals"],
               "needs_qs": [it for it in clean if it["status"] in ("agent", "market", "closest", "none", "policy")]}
-    from .structure import reconcile, structure
-    report["structure"] = structure(boq, fitz.open(stream=pdf_bytes, filetype="pdf"))
-    report["reconciliation"] = reconcile(clean, report["structure"], rates_include_vat=kb.policy.get("rates_include_vat"))
+    report["structure"], report["reconciliation"] = struct, rec
     return outs, report
 
 
@@ -97,13 +99,17 @@ def reprice_fast(report, library_bytes, company_bytes, company_name, overrides, 
             it["status"] = "none"
             it["why"] = it.get("basis", [])
     summary = summarise(items)
+    rec = None
+    if report.get("structure"):
+        from .structure import authority, reconcile
+        rec = reconcile(items, report["structure"], rates_include_vat=kb.policy.get("rates_include_vat"))
+        summary = authority(summary, rec)
     clean = [{k: v for k, v in it.items() if not k.startswith("_")} for it in items]
-    xlsx = build(items, summary, report["tender"], report["library"], report.get("region"), kb.policy.get("rates_include_vat"))
+    xlsx = build(items, summary, report["tender"], report["library"], report.get("region"), kb.policy.get("rates_include_vat"), report.get("structure"))
     rep = dict(report, items=clean, summary=summary, policy=kb.policy, learned_now=[], pdfs="pending",
                needs_qs=[it for it in clean if it["status"] in NEEDS_QS])
-    if report.get("structure"):
-        from .structure import reconcile
-        rep["reconciliation"] = reconcile(clean, report["structure"], rates_include_vat=kb.policy.get("rates_include_vat"))
+    if rec is not None:
+        rep["reconciliation"] = rec
     return {"priced_boq.xlsx": xlsx}, rep
 
 

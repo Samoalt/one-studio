@@ -16,14 +16,15 @@ import re
 from collections import Counter, OrderedDict
 
 # ------------------------------------------------------------------ row classes
-PAYABLE = ("measured", "lump_sum", "prelim_obligation", "percentage")       # the tenderer prices these
+PAYABLE = ("measured", "lump_sum", "prelim_obligation", "prelim_uncertain", "percentage")   # the tenderer prices these
+INCLUDED = ("prelim_included",)                                             # an obligation whose cost sits in the rates
 EMPLOYER_SUMS = ("provisional_sum", "pc_sum", "fixed_sum")                  # printed by the employer, kept as printed
 NEVER_PRICED = ("descriptive", "instruction")
 TOTAL_CLASSES = ("carry_forward", "brought_forward", "collection", "bill_total", "grand_summary", "tax")
 
 # a preliminary clause that commits the contractor to something that costs money (or may: the QS decides)
 OBLIGATION = re.compile(
-    r"\b(shall|will|is to|are to|must)\s+(?:also\s+|\w+ly\s+|at\s+his\s+own\s+\w+\s+)?(provide|allow|supply|furnish|erect|maintain|keep|pay|insure|find|obtain|procure|perform|execute|"
+    r"\b(shall|will|is to|are to|must)\s+(?:also\s+|\w+ly\s+|at\s+his\s+own\s+\w+\s+)?(provide|allow|supply|furnish|erect|maintain|keep|pay|insure|find|obtain|procure|perform|execute|comply|observe|conform|ensure|"
     r"effect|take\s+out|make\s+good|clear|remove|protect|deposit|submit|employ|engage|bear|meet|afford|arrange|construct|"
     r"install|carry\s+out|be\s+(?:entirely\s+|fully\s+|solely\s+)?responsible\s+for|be\s+deemed\s+to\s+have\s+allowed)|"
     r"\ballow\s+for\b|\bat\s+(?:his|its|the\s+contractor.?s)\s+own\s+(?:risk|cost|expense)|\bcost\s+of\b|\bcharges?\b|\bfees?\b|"
@@ -74,11 +75,46 @@ def cost_text(it):
     return title, body
 
 
+EXPLICIT_COST = re.compile(r"\ballow\s+for\b|\bat\s+(?:his|its|the\s+contractor.?s)\s+own\s+(?:risk\s+and\s+)?(?:cost|expense)|"
+                           r"\bshall\s+(?:\w+\s+)?(?:provide|supply|erect|maintain|insure|pay)\b|\bcost\s+of\b|\bcharges?\b|\blev(?:y|ies)\b", re.I)
+_DEFAULT_PRICEABLE = None
+
+
+def default_priceable():
+    global _DEFAULT_PRICEABLE
+    if _DEFAULT_PRICEABLE is None:
+        import json
+        import os
+        with open(os.path.join(os.path.dirname(__file__), "knowledge", "policy.json"), encoding="utf-8") as f:
+            _DEFAULT_PRICEABLE = (json.load(f).get("preliminaries") or {}).get("priceable") or {}
+    return _DEFAULT_PRICEABLE
+
+
+def prelim_treatment(it, priceable=None):
+    """For an obligation clause: (class, weight).
+      prelim_obligation  separately payable: the clause title names a cost head of the preliminaries policy, or the
+                         clause names one and says plainly that it costs (allow for, at his own cost, shall provide...)
+      prelim_included    an obligation with no cost head: its cost sits in the rates ('Included')
+      prelim_uncertain   a cost head appears only in passing, without cost language: the QS decides (never auto-priced)"""
+    priceable = default_priceable() if priceable is None else priceable
+    title, body = cost_text(it)
+    tw = max([float(w) for rx, w in priceable.items() if title and re.search(rx, title.lower())] or [0])
+    bw = max([float(w) for rx, w in priceable.items() if re.search(rx, body.lower())] or [0])
+    if tw:
+        return "prelim_obligation", tw
+    if bw and EXPLICIT_COST.search(body):
+        return "prelim_obligation", bw
+    if bw:
+        return "prelim_uncertain", 0.0
+    return "prelim_included", 0.0
+
+
 def row_class(it):
     k = it.get("kind")
     t = ((it.get("leadin") or "") + " " + (it.get("text") or "")).lower()
     if k == "prelim":
-        return prelim_class(it)
+        c = prelim_class(it)
+        return prelim_treatment(it)[0] if c == "prelim_obligation" else c
     if k == "fixed":
         if re.search(r"provisional\s+sum|contingenc", t):
             return "provisional_sum"
@@ -191,6 +227,97 @@ def summary_pages(doc, boq):
     return out
 
 
+# ------------------------------------------------------------------ parent bills: sections -> grand summary lines
+CLOSES = re.compile(r"carried\s+(?:forward\s+)?to\s+(?:the\s+)?(?:main\s+)?grand\s+summary|to\s+(?:the\s+)?grand\s+summary|"
+                    r"carried\s+to\s+grand|grand\s+summary\s+page\s+of\s+the\s+main", re.I)
+STOP = {"TOTAL", "BILL", "BILLS", "CARRIED", "GRAND", "SUMMARY", "WORKS", "WORK", "INSTALLATION", "INSTALLATIONS", "PAGE", "MAIN",
+        "CONTRACT", "DOCUMENT", "COST", "AMOUNT", "FORWARD", "THE", "AND", "FROM", "KSHS", "SCHEDULE", "COLLECTION", "PROPOSED"}
+# trade vocabulary: a section's words point to the summary line of its trade (generic building/civil practice)
+TRADES = {
+    "PRELIMINARIES": ("PRELIMINAR", "GENERAL ITEMS", "PRELIMS"),
+    "PROVISIONAL": ("PROVISIONAL", "PRIME COST", "P.C.", "CONTINGENC", "DAYWORK"),
+    "ELECTRICAL": ("ELECTRIC", "LIGHTING", "POWER", "CABLING", "LIGHTNING", "EARTHING", "RETICULATION", "PAVA", "CCTV", "DATA"),
+    "MECHANICAL": ("MECHANICAL", "PLUMBING", "DRAINAGE", "SANITARY", "HVAC", "VENTILATION", "AIR CONDITION", "MEDICAL GAS", "FIRE",
+                   "HOSEREEL", "BOOSTER", "PUMP", "MGPS"),
+    "BUILDER": ("BUILDER", "BUILDING", "SUBSTRUCTURE", "SUPERSTRUCTURE", "CONCRETE", "WALLING", "ROOFING", "FINISHES", "DOORS", "WINDOWS"),
+    "ROADS": ("ROAD", "PAVEMENT", "EARTHWORK", "CULVERT", "GRAVEL", "BITUMEN"),
+}
+
+
+def _trades(text):
+    t = (text or "").upper()
+    return {k for k, words in TRADES.items() if any(w in t for w in words)}
+
+
+def _tokens(text):
+    return {w for w in re.findall(r"[A-Z]{4,}", (text or "").upper()) if w not in STOP}
+
+
+def _score(seg_text, line_text):
+    tl, ts = _trades(line_text), _trades(seg_text)
+    return 3 * len(tl & ts) + len(_tokens(line_text) & _tokens(seg_text))
+
+
+def parents(doc, boq, final_page, lines):
+    """The tender's own hierarchy: every page of the bill belongs to the parent bill closed by the next
+    'carried to grand summary' line; each parent maps to one grand-summary line (in order when the counts
+    agree, by name otherwise). Sets it['summary_bill'] on every item; returns the parents and any findings."""
+    items = boq["items"]
+    if not items or not lines or doc is None:
+        return [], []
+    lo = min(it["page"] for it in items)
+    hi = final_page or max(it["page"] for it in items)
+    closes = []
+    for p in range(lo, hi):
+        flat = re.sub(r"\s+", " ", doc[p - 1].get_text())
+        m = CLOSES.search(flat)
+        if m:
+            closes.append((p, flat[max(0, m.start() - 120):m.end()]))
+    item_pages = {it["page"] for it in items}
+    segs, start = [], lo
+    for p, text in closes + [(hi, "")]:
+        pages = list(range(start, p + 1))
+        if any(x in item_pages for x in pages):
+            titles = [re.sub(r"\s+", " ", doc[x - 1].get_text()).strip()[:80] for x in pages
+                      if x not in item_pages and len(doc[x - 1].get_text().strip()) < 160]
+            heads = [h for it in items if it["page"] in pages for h in (it.get("headings") or [])[:2]] + \
+                    [it.get("building") or "" for it in items if it["page"] in pages]
+            segs.append(dict(pages=[pages[0], pages[-1]], close_text=text, text=" ".join([text] + titles + heads[:40])))
+        start = p + 1
+    findings, out = [], []
+    if len(segs) == len(lines):
+        pairs = list(zip(segs, lines))
+        for sg, ln in pairs:
+            best = max(lines, key=lambda l: _score(sg["text"], l["text"]))
+            if _score(sg["text"], best["text"]) > _score(sg["text"], ln["text"]):
+                findings.append(dict(code="summary_name_mismatch", severity="review",
+                                     detail=f"Pages {sg['pages'][0]}-{sg['pages'][1]} read as '{best['text']}' but fall in the place of '{ln['text']}'", items=[]))
+    else:
+        pairs, free = [], list(lines)
+        for sg in segs:
+            best = max(free, key=lambda l: _score(sg["text"], l["text"])) if free else None
+            if best is not None and _score(sg["text"], best["text"]) > 0:
+                pairs.append((sg, best))
+                free.remove(best)
+            else:
+                findings.append(dict(code="section_not_in_summary", severity="blocking",
+                                     detail=f"Pages {sg['pages'][0]}-{sg['pages'][1]} carry to no grand-summary line", items=[]))
+        for ln in free:
+            findings.append(dict(code="summary_line_without_bill", severity="review", detail=f"'{ln['text']}' has no priced pages", items=[]))
+    for sg, ln in pairs:
+        a, b = sg["pages"]
+        mine = [it for it in items if a <= it["page"] <= b]
+        for it in mine:
+            it["summary_bill"] = ln["bill"]
+        sections = OrderedDict()
+        for it in mine:
+            g = it.get("group") or "General"
+            sections.setdefault(ln["text"] if g == "General" else g, []).append(it["id"])
+        out.append(dict(bill=ln["bill"], text=ln["text"], pages=sg["pages"], closed_by=sg["close_text"][-120:].strip(),
+                        sections=[dict(name=k, items=v) for k, v in sections.items()], items=len(mine)))
+    return out, findings
+
+
 def structure(boq, doc=None):
     """The unpriced, structural bill: bills in the tender's order, their pages, row classes, the employer's
     sums and the total lines. Usable before any rate exists (technical programme, work breakdown)."""
@@ -223,15 +350,28 @@ def structure(boq, doc=None):
         next((s for s in reversed(summ) if s["kind"] == "grand_summary" and len(s["bills"]) > 1), None)
     tax = (final or {}).get("tax") or next((s["tax"] for s in summ if s.get("tax") and s["tax"]["treatment"] != "unclear"), None) or \
         next((s["tax"] for s in summ if s.get("tax")), None)
+    hierarchy, h_findings = parents(doc, boq, (final or {}).get("page"), (final or {}).get("bills") or [])
     classes = Counter(it["row_class"] for it in boq["items"])
     return {"schema": "studio.boq-structure.v1", "bills": list(bills.values()), "row_classes": dict(classes),
             "payable": sum(classes[c] for c in PAYABLE), "never_priced": sum(classes[c] for c in NEVER_PRICED),
             "employer_sums": round(sum(b["employer_sums"] for b in bills.values()), 2),
             "summary_pages": summ, "grand_summary_page": (final or {}).get("page"), "grand_summary_order": (final or {}).get("bills") or [],
+            "summary_bills": hierarchy, "hierarchy_findings": h_findings,
             "tax": tax, "total_lines": len(totals)}
 
 
 # ------------------------------------------------------------------ reconciliation of a priced bill
+def authority(summary, rec):
+    """One commercial total: the reconciled figure replaces the pricing summary's sum everywhere it is read
+    (workbook, QS run total, approval, Form of Tender). The raw sum of amounts is kept for comparison."""
+    summary = dict(summary)
+    summary["line_sum"] = summary.get("total")
+    summary.update(total=rec["total"], subtotal=rec["subtotal"], tax=rec["tax"], tax_rate=rec["tax_rate"], tax_treatment=rec["tax_treatment"],
+                   reconciliation=dict(complete=rec["complete"], findings=[{k: f[k] for k in ("code", "severity", "detail")} for f in rec["findings"]],
+                                       summary_bills=[{k: b[k] for k in ("bill", "text", "amount")} for b in rec.get("summary_bills") or []]))
+    return summary
+
+
 def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None):
     """Items -> bills -> grand total, deterministically, with the defects a QS would reject.
     Never prices anything; reports. tax_rate: the tender's stated rate (percent), or struct['tax']."""
@@ -262,10 +402,28 @@ def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None):
         payable = [r for r in rows if r.get("row_class") in PAYABLE]
         bills.append(dict(name=b["name"], amount=amt, payable=len(payable), unpriced=sum(1 for r in payable if r.get("amount") is None),
                           employer_sums=b["employer_sums"]))
-        if not amt:
+        if not amt and payable:
             find("bill_zero", "blocking", f"{b['name']}: the bill totals zero")
         grand += amt
     grand = round(grand, 2)
+    parents_out = []
+    if struct.get("summary_bills"):
+        counted = set()
+        for pb in struct["summary_bills"]:
+            secs = []
+            for sec in pb["sections"]:
+                counted.update(sec["items"])
+                secs.append(dict(name=sec["name"], amount=round(sum(by_id[i].get("amount") or 0 for i in sec["items"] if i in by_id
+                                                                    and by_id[i].get("row_class") not in NEVER_PRICED), 2)))
+            parents_out.append(dict(bill=pb["bill"], text=pb["text"], pages=pb["pages"], sections=secs,
+                                    amount=round(sum(x["amount"] for x in secs), 2)))
+        orphans = [it["id"] for it in items if it["id"] not in counted and it.get("row_class") not in NEVER_PRICED]
+        if orphans:
+            find("orphan_rows", "blocking", f"{len(orphans)} row(s) carry to no grand-summary bill", orphans)
+        top = round(sum(x["amount"] for x in parents_out), 2)
+        if abs(top - grand) > 0.5 and not orphans:
+            find("hierarchy_mismatch", "critical", f"Grand-summary bills total {top:,.2f} but the rows total {grand:,.2f}")
+        findings.extend(struct.get("hierarchy_findings") or [])
     t = struct.get("tax") or {}
     rate = tax_rate if tax_rate is not None else (t.get("rate") if t.get("treatment") == "added" else None)
     treatment = "added" if rate else (t.get("treatment") or "not_stated")
@@ -278,6 +436,6 @@ def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None):
         find("vat_twice", "blocking", "The grand summary adds VAT but the pricing policy's rates already include it: VAT would be counted twice")
     tax = round(grand * rate / 100, 2) if rate else None
     order = [x["bill"] for x in struct.get("grand_summary_order") or []]
-    return {"schema": "studio.boq-reconciliation.v1", "bills": bills, "subtotal": grand, "tax_treatment": treatment, "tax_rate": rate, "tax": tax,
+    return {"schema": "studio.boq-reconciliation.v1", "summary_bills": parents_out, "bills": bills, "subtotal": grand, "tax_treatment": treatment, "tax_rate": rate, "tax": tax,
             "total": round(grand + (tax or 0), 2), "grand_summary_order": order,
             "complete": not any(f["severity"] in ("critical", "blocking") for f in findings), "findings": findings}

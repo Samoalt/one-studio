@@ -404,16 +404,10 @@ def queue(job_id: int, org_id: int, actor: str, base_revision: int | None) -> in
         if s.query(Task).filter(Task.job_id == job_id, Task.kind == "technical_propose", Task.status.in_(["pending", "running"])).first():
             raise Conflict("The Technical Agent is already working on this proposal")
         ctx = context(s, job_id, org_id)
-        if not ctx["boq"]:
-            # no priced run and nothing cached: read the tender's bill now (extraction only, no pricing)
-            try:
-                st = qs.structural_boq(s, s.get(Job, job_id), fetch=True)
-            except qs.QsUnavailable:
-                raise
-            except Exception:  # noqa: BLE001  (not a PDF, no bill in it)
-                st = None
-            if not st or not [b for b in st.get("items") or [] if b.get("row_class") not in qs.NEVER_WORK]:
-                raise ValueError("No bill of quantities could be read from the tender: the work packages come from it")
+        if not ctx["boq"] and qs.boq_document(s, s.get(Job, job_id), require_bill=True) is None:
+            # no priced run, nothing read yet and no document that holds a bill: nothing for the worker to read.
+            # (A bill that exists is read by the worker, never in this request.)
+            raise ValueError("No bill of quantities could be read from the tender: the work packages come from it")
         row = latest(s, job_id)
         if (row.revision if row else None) != base_revision:
             raise Conflict("The proposal changed since you opened it: reload")
@@ -459,6 +453,9 @@ def propose_task(task, progress=None) -> dict:
     (2) any package still without a method or duration, again; (3) the overall sequence across all packages within the
     time for completion; (4) one call per document section."""
     p, jid = task.payload, task.job_id
+    with session_scope() as s:
+        if progress and not qs.latest_run(s, jid, completed=True) and not qs.structural_boq(s, s.get(Job, jid), fetch=False):
+            progress("Reading the tender's bill of quantities (no pricing needed)")
     with session_scope() as s:
         ctx = context(s, jid, p["org_id"], fetch=True)
         if not ctx["boq"]:

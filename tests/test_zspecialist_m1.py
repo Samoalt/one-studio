@@ -93,3 +93,66 @@ def test_no_bill_still_refuses(engine_url):
     jid, _ = _road_job()
     r = client.post(f"/jobs/{jid}/technical/generate", data={"revision": ""}, follow_redirects=False)
     assert "err=" in r.headers["location"]
+
+
+# ---------------------------------------------------------------- specialist build 02 (cross-audit B02, B04, B05)
+def test_b04_outputs_are_isolated_by_organisation(engine_url):
+    from app.models import Organisation
+    jid, _ = _road_job()
+    with session_scope() as s:
+        org = s.get(Company, s.get(Job, jid).company_id).org_id
+        other = Organisation(name="Another office (isolation test)")
+        s.add(other)
+        s.flush()
+        other_id = other.id
+    assert so.outputs(jid, org)["job_id"] == jid
+    for bad in (other_id, org + 10_000):
+        with pytest.raises(LookupError):
+            so.outputs(jid, bad)
+    with pytest.raises(LookupError):
+        so.outputs(10_000_000, org)
+
+
+def test_b05_queue_never_reads_the_bill_in_the_request(engine_url, monkeypatch):
+    jid, tid = _road_job()
+    store_upload("tender", tid, "road_bill.pdf", _road_pdf())
+    with session_scope() as s:
+        org = s.get(Company, s.get(Job, jid).company_id).org_id
+
+    def no_engine(*a, **k):
+        raise AssertionError("the request must not call the QS engine")
+    monkeypatch.setattr(qs, "_call", no_engine)
+    task_id = ts.queue(jid, org, "tester", None)                     # accepted: a bill exists; the worker reads it
+    monkeypatch.undo()
+    with session_scope() as s:
+        assert s.get(Task, task_id).status == "pending"
+    run_pending()
+    with session_scope() as s:
+        t = s.get(Task, task_id)
+        assert t.status == "completed", t.error
+        assert qs.structural_boq(s, s.get(Job, jid), fetch=False) is not None   # read by the worker, cached
+
+
+def test_b02_approval_enforces_the_reconciliation(engine_url):
+    from app.models import QsRun, RateBook
+    jid, _ = _road_job()
+    with session_scope() as s:
+        org = s.get(Company, s.get(Job, jid).company_id).org_id
+        rb = RateBook(org_id=org, name="x", filename="x.csv", path="/dev/null", sha256="0" * 64)
+        s.add(rb)
+        s.flush()
+        bad = dict(total=1000.0, by_status={"matched": 3},
+                   reconciliation=dict(complete=False, findings=[
+                       dict(code="employer_sum_changed", severity="critical", detail="1 provisional / PC sum(s) differ from the printed amount"),
+                       dict(code="tax_not_stated", severity="review", detail="VAT treatment not stated")]))
+        run = QsRun(job_id=jid, rate_book_id=rb.id, document_id=0, status="completed", service_id="t1", summary=bad, total=1000.0)
+        s.add(run)
+        s.flush()
+        rid = run.id
+    with pytest.raises(ValueError, match="does not reconcile: 1 provisional"):
+        qs.approve(jid, rid, "qs@test.example")
+    with session_scope() as s:
+        r = s.get(QsRun, rid)
+        assert r.approved_at is None
+        r.summary = dict(bad, reconciliation=dict(complete=True, findings=[bad["reconciliation"]["findings"][1]]))
+    assert qs.approve(jid, rid, "qs@test.example") == "KES 1,000.00"   # a review-level finding does not block
