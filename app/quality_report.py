@@ -54,10 +54,12 @@ def _party(f: dict) -> str:
         return "procuring_entity"
     if d in ("workspace", "masters") and re.search(r"snapshot|refresh|running", m, re.I):
         return "studio"
+    if re.search(r"source (file )?unavailable|not a readable pdf|internal identifier|could not (render|read)", m, re.I):
+        return "studio"  # Studio could not read or render something it holds: never the contractor's task
     return "contractor"
 
 
-def actions(data: dict, manifest: dict) -> list[dict]:
+def actions(data: dict, manifest: dict, independent: dict | None = None) -> list[dict]:
     """Open items grouped into actions: one action per party, kind and form (not one line per field)."""
     from .external_text import form_title
     groups: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -86,6 +88,15 @@ def actions(data: dict, manifest: dict) -> list[dict]:
         if f.get("code") != "planned_not_produced":
             add("studio", f.get("code"), "Correct the rendered document: " + (f.get("code") or "").replace("_", " "),
                 f.get("detail"), "studio")
+    # the independent discovery check: information Studio holds but did not use is Studio's defect, not missing evidence
+    util = (((independent or {}).get("stages") or {}).get("utilisation") or {}).get("result") or {}
+    for r in util.get("rows") or []:
+        if r.get("status") == "available_not_used":
+            add("studio", "available_not_used", "Use company information Studio already holds", r.get("attribute"), "studio")
+        elif r.get("status") == "conflicting_candidates":
+            add("contractor", "conflicting_candidates", "Choose between conflicting company records", r.get("attribute"), "exception")
+        elif r.get("status") == "answer_value_mismatch":
+            add("studio", "answer_value_mismatch", "Correct answers that differ from the company's records", r.get("attribute"), "studio")
     jid = data.get("job_id")
     for f in data.get("findings") or []:
         party, m = _party(f), f.get("message") or ""
@@ -104,8 +115,8 @@ def actions(data: dict, manifest: dict) -> list[dict]:
     return out
 
 
-def report(data: dict, manifest: dict, answers=None) -> dict:
-    acts = actions(data, manifest)
+def report(data: dict, manifest: dict, answers=None, independent: dict | None = None) -> dict:
+    acts = actions(data, manifest, independent)
     by_party = OrderedDict((p, sum(a["count"] for a in acts if a["party"] == p)) for p in PARTIES)
     return {"schema": "studio.quality-report.v1", "measures": measures(data, manifest, answers), "actions": acts,
             "open_items_by_party": by_party,

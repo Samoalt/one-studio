@@ -1094,7 +1094,7 @@ def _approved_discount(jid,org,disc):
     return disc if d and d.get('status')=='approved' else None
 
 
-def independent_report(package,sources):
+def independent_report(package,sources,discovery_input=None):
     """The independent assurance bridge over an actual package (None when the package is not installed or fails: the
     draft never depends on it). Its findings are evidence for review, never a release decision."""
     try:
@@ -1102,7 +1102,7 @@ def independent_report(package,sources):
     except Exception:  # noqa: BLE001
         return None
     try:
-        rep=run_package(package,sources=sources or None)
+        rep=run_package(package,sources=sources or None,discovery_input=discovery_input)
         rep['scope']='Independent read-only audit of this package (ChatGPT engineering, independent_assurance/). Not a submission certification.'
         return rep
     except Exception as e:  # noqa: BLE001
@@ -1193,7 +1193,11 @@ def compile_package(jid,org,opt,progress=None):
                          +f"Built by ONE STUDIO {prov['build']} at commit {prov['commit']} ({prov.get('branch') or ''}), {prov['compiled_at']}. Upstream revisions: review/provenance.json\n".encode())
     # 2.0 WS7: ChatGPT's independent assurance (independent_assurance/, separate code) audits the actual package read-only,
     # with the original evidence bytes; its report travels in the pack and never gates or certifies anything
-    ia=independent_report(make_zip(files),{int(k[4:]):v for k,v in blobs.items() if k.startswith('doc:') and isinstance(v,(bytes,bytearray))})
+    from .assurance_adapter import LIMITATION, discovery_input
+    with session_scope() as s_:
+        disc=discovery_input(s_,jid)
+    ia=independent_report(make_zip(files),{int(k[4:]):v for k,v in blobs.items() if k.startswith('doc:') and isinstance(v,(bytes,bytearray))},disc)
+    if ia is not None: ia.setdefault('limitations',[]).append(LIMITATION)
     if ia is not None:
         files['review/independent-quality-report.json']=json.dumps(ia,indent=2,ensure_ascii=False,default=str).encode()
         manifest['independent_assurance']=ia.get('summary')
@@ -1201,7 +1205,7 @@ def compile_package(jid,org,opt,progress=None):
     from . import quality_report
     with session_scope() as s_:
         ans=[(a.status,a.value) for a in s_.query(Answer).filter_by(job_id=jid)]
-    quality=quality_report.report(data,manifest,ans)
+    quality=quality_report.report(data,manifest,ans,ia)
     manifest['quality']={k:quality[k] for k in ('measures','open_items_by_party','actions')}
     files['review/quality-report.json']=json.dumps(quality,indent=2,ensure_ascii=False,default=str).encode()
     files['review/manifest.json']=json.dumps(manifest,indent=2,ensure_ascii=False,default=str).encode()
