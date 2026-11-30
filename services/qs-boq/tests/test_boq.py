@@ -127,7 +127,8 @@ def test_workbook_has_live_formulas_and_pdf_has_rates():
     total_row = next(r for r in range(5, ws.max_row + 1) if (ws.cell(r, 4).value or "").startswith("TOTAL PRICE"))
     assert ws.cell(total_row, 8).value.startswith("=SUM(H5:")
     assert "SUMIFS" in wb["By bill"]["B4"].value
-    assert set(wb.sheetnames) == {"Priced BoQ", "Grand summary", "Build-ups", "By bill", "QS review"}
+    assert {"Priced BoQ", "Grand summary", "Build-ups", "By bill", "QS review"} <= set(wb.sheetnames) <= \
+        {"Priced BoQ", "Grand summary", "Build-ups", "By bill", "QS review", "Rate book gaps"}
     page = fitz.open(stream=outs["boq_pages.pdf"], filetype="pdf")[1]
     assert "18,500.00" in page.get_text()                                # C02 rate written on the page
     assert rep["summary"]["by_status"].get("matched", 0) >= 20

@@ -676,3 +676,22 @@ def unpriced_rows(items):
     return dict(payable=payable, priced=priced, firm=firm, coverage_pct=round(100 * priced / payable, 1) if payable else None,
                 firm_pct=round(100 * firm / payable, 1) if payable else None,
                 by_reason=dict(by_reason), by_bill=dict(by_bill), rows=rows)
+
+
+def rate_book_gaps(rows):
+    """The unpriced rows grouped as rate-book work: by trade (the row's bill) and unit, with how many rows and the
+    best candidate, so the rates to add are known. From unpriced_rows(...)["rows"]."""
+    g = OrderedDict()
+    for r in rows:
+        if r["reason"] not in ("rate_book_gap", "too_far", "market_candidate"):
+            continue
+        trade = re.sub(r"\s+", " ", (r.get("group") or "General")).split(" / ")[-1][:70]
+        k = (trade, r.get("unit") or "-", r["reason"])
+        x = g.setdefault(k, dict(trade=trade, unit=k[1], reason=r["reason"], rows=0, examples=[], best=None))
+        x["rows"] += 1
+        if len(x["examples"]) < 3:
+            x["examples"].append(r["text"][:90])
+        c = (r.get("candidates") or [None])[0]
+        if c and (x["best"] is None or (c.get("score") or 0) > (x["best"].get("score") or 0)):
+            x["best"] = c
+    return sorted(g.values(), key=lambda x: -x["rows"])

@@ -51,6 +51,16 @@ def _scale(fact) -> int:
     return 1
 
 
+def _currency(c):
+    t = (c or "").strip().upper()
+    if not t:
+        return None
+    if re.search(r"KES|KSH|KENYA|SHILLING", t):
+        return "KES"
+    m = re.search(r"\b(USD|EUR|GBP|UGX|TZS|RWF|ZAR|CNY|INR)\b|US\s*DOLLAR|DOLLAR|EURO|POUND", t)
+    return {"US DOLLAR": "USD", "DOLLAR": "USD", "EURO": "EUR", "POUND": "GBP"}.get(m.group(0), m.group(0)) if m else t[:8]
+
+
 def matrix(s, company_id: int) -> dict:
     """Every financial period on file with every metric, its sources, state, checks and ratios. Latest year first."""
     facts = s.query(CompanyFact).filter(CompanyFact.company_id == company_id, CompanyFact.superseded_in.is_(None)).all()
@@ -138,6 +148,14 @@ def matrix(s, company_id: int) -> dict:
             for y2, b in vals[i + 1:]:
                 if a == b and a:
                     find("same_figure_two_years", "blocking", y1, f"{k.replace('_', ' ')} is {binding.fmt(a)} in both {y2} and {y1}", [k])
+    for r in out:
+        cur = _currency(r.get("currency"))
+        r["currency"] = cur
+        if cur not in (None, "KES"):
+            find("foreign_currency", "review", r["year"], f"{r['year']}: figures in {cur}: the Kenya Shilling equivalent needs the exchange "
+                 "rate the tender prescribes (ITT)", list(r["metrics"]))
+    if len({_currency(r.get("currency")) for r in out} - {None}) > 1:
+        find("mixed_currencies", "review", None, "Statements on file are in different currencies: years are not comparable without conversion")
     years = [r["year"] for r in out]
     gaps = [y for y in range(min(years), max(years)) if y not in years] if years else []
     if gaps:
@@ -222,7 +240,11 @@ def assess(s, job: Job) -> dict:
         else:
             turnover.append(dict(year=p["year"], value=None, basis=None, state="missing"))
     ty = rq["turnover_years"] or n
-    usable = [x for x in turnover[:ty] if x["value"] is not None]
+    cur = {p["year"]: p.get("currency") for p in mx["periods"]}
+    for x in turnover:
+        if x["value"] is not None and cur.get(x["year"]) not in (None, "KES"):
+            x.update(kes=None, currency=cur[x["year"]], note=f"In {cur[x['year']]}: needs the tender's exchange rate for the KES equivalent")
+    usable = [x for x in turnover[:ty] if x["value"] is not None and cur.get(x["year"]) in (None, "KES")]
     avg = round(mean(x["value"] for x in usable), 2) if len(usable) == ty and ty else None
     checks = []
     if len(mx["periods"]) < n:

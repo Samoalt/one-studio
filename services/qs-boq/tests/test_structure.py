@@ -266,3 +266,14 @@ def test_c01_element_summary_and_closing_lines_reconcile():
     assert round(sum(e["amount"] for e in els), 2) == bill["amount"]
     assert not [x for x in w if x["line"].strip() in ("SUMMARY", "BILL NO. 1 - SUMMARY", "GRAND SUMMARY")]   # headings
     assert all(x["amount"] is not None for x in closes + els)
+
+
+
+def test_c05_rate_book_gaps_sheet():
+    outs, rep = run(HI, LIB, "SAMPLE_rate_library.xlsx", "nyamache.pdf")
+    gaps = st.rate_book_gaps(rep["reconciliation"]["unpriced"])
+    assert gaps and sum(g["rows"] for g in gaps) == sum(1 for r in rep["reconciliation"]["unpriced"]
+                                                         if r["reason"] in ("rate_book_gap", "too_far", "market_candidate"))
+    wb = openpyxl.load_workbook(io.BytesIO(outs["priced_boq.xlsx"]))
+    gx = wb["Rate book gaps"]
+    assert gx.cell(1, 1).value == "Trade / section" and gx.max_row == len(gaps) + 1

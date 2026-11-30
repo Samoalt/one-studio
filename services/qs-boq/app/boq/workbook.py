@@ -153,6 +153,20 @@ def build(items, summary, tender_name, library_name, region=None, vat_inclusive=
         gr += 1
         gs.cell(gr + 3, 2, f"[{f['severity']}] {f['detail']}").font = N
 
+    # ---------------- Rate-book gaps: the rates to add so more rows price from the company's own book
+    from .structure import rate_book_gaps, unpriced_rows
+    gaps = rate_book_gaps(unpriced_rows(items)["rows"])
+    if gaps:
+        gx = wb.create_sheet("Rate book gaps")
+        _hdr(gx, 1, ["Trade / section", "Unit", "Why unpriced", "Rows", "Examples", "Nearest rate-book item (score)"], [40, 8, 18, 7, 80, 50])
+        why = {"rate_book_gap": "No rate in this unit", "too_far": "Nearest rate too different", "market_candidate": "Supplied product: market price"}
+        for n, x in enumerate(gaps, 2):
+            b = x.get("best") or {}
+            for col, v in enumerate([x["trade"], UNIT.get(x["unit"], x["unit"]), why[x["reason"]], x["rows"], " | ".join(x["examples"]),
+                                     f"{b.get('code') or ''} {b.get('description') or ''} ({b.get('score')})" if b else ""], 1):
+                c = gx.cell(n, col, v)
+                c.font, c.alignment = N, Alignment(vertical="top", wrap_text=col in (1, 5, 6))
+
     # ---------------- Build-ups
     bu = wb.create_sheet("Build-ups")
     _hdr(bu, 1, ["Line ID", "Page", "Ref", "Bill item", "How", "Component (rate-book item)", "Unit", "Rate",

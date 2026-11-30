@@ -123,3 +123,31 @@ def test_c03_conflicting_statements_scales_and_qualification():
     assert fin.schedule(a, "FIN-3.3")["family"] == "FIN-3.3"
     with pytest.raises(ValueError):
         fin.schedule(a, "FIN-9.9")
+
+
+def test_c07_foreign_currency_and_two_companies_on_one_tender():
+    """A year in USD is never averaged as shillings; two companies preparing the same tender keep separate matrices."""
+    usd = {2023: dict(construction_turnover=5_000_000, total_assets=9_000_000, total_liabilities=3_000_000, net_worth=6_000_000),
+           2024: dict(construction_turnover=6_000_000, total_assets=9_500_000, total_liabilities=3_000_000, net_worth=6_500_000)}
+    extra = [dict(entity_name=f"FY{y}", attribute="currency", value="USD") for y in (2023, 2024)]
+    cid, jid, tid, _ = _company("Dollar Builders Ltd", usd, extra)
+    with session_scope() as s:
+        a = fin.assess(s, s.get(Job, jid))
+        assert {p["currency"] for p in a["matrix"]["periods"]} == {"USD"}
+        assert any(f["code"] == "foreign_currency" for f in a["matrix"]["findings"])
+        assert a["average_turnover"] is None and all("exchange rate" in (x.get("note") or "") for x in a["turnover"] if x.get("value"))
+        # a second company of the same office bids the same tender with its own figures
+        c1 = s.get(Company, cid)
+        cid2 = _onboard([("profile.txt", "legal_name: Shilling Builders Ltd")])
+        c2 = s.get(Company, cid2)
+        c2.org_id = c1.org_id
+        for y in (2023, 2024):
+            s.add(CompanyFact(company_id=cid2, version=c2.master_version, entity_type="financial_period", entity_name=f"FY{y}",
+                              attribute="construction_turnover", value=f"{400_000_000 + y:,}"))
+        j2 = Job(company_id=cid2, tender_id=tid, company_master_version=c2.master_version, tender_version=1, spend_limit_usd=1.0)
+        s.add(j2)
+        s.flush()
+        a2 = fin.assess(s, j2)
+    assert {p["currency"] for p in a2["matrix"]["periods"]} == {None}
+    assert [x["value"] for x in a2["turnover"] if x["value"]] == [400_002_024, 400_002_023]
+    assert all(x["value"] is None or x["value"] < 10_000_000 for x in a["turnover"])          # no leakage between companies
