@@ -268,7 +268,7 @@ def examine(jid,org,*,include_bytes=False):
         for cq in clar.for_tender(s,t.id):
             if cq['open']:
                 issue('clarifications','blocking' if cq['severity']=='critical' else 'exception',cq['key'],
-                      f'Tender clarification open: {cq["title"]} (pages {", ".join(str(x["page"]) for x in cq["statements"])}) — {cq["safe"]}')
+                      f'Tender clarification open - the tender\'s statements conflict: {cq["title"]} (pages {", ".join(str(x["page"]) for x in cq["statements"])}) — {cq["safe"]}')
         # Read routed obligations; routing is not satisfaction.
         routed={r.get('workflow') for r in register if r['status']=='routed'}
         run=qs.latest_run(s,jid,completed=True); approved=qs.approved_run(s,jid)
@@ -343,6 +343,10 @@ def examine(jid,org,*,include_bytes=False):
                 amount=tf['tender_security_amount'].value if 'tender_security_amount' in tf else None
                 security=dict(required=True,amount=amount,validity=tf['tender_security_validity_days'].value if 'tender_security_validity_days' in tf else None,
                               source='external provider (handoff)',document=None)
+                from . import clarifications as clar_
+                conflict=next((x for x in clar_.for_tender(s,t.id) if x.get('kind')=='security_amount' and x.get('open')),None)
+                if conflict:  # 2.0: the tender states two amounts - none is printed as the tender security until it is clarified
+                    security.update(amount=None,amount_conflict=conflict.get('title') or 'The tender states more than one security amount')
                 gd=s.query(Document).filter_by(owner_type='tender',owner_id=t.id,doc_type='tender_security').order_by(Document.id.desc()).first()
                 if gd:
                     try:
@@ -801,7 +805,7 @@ def section_inputs(data,blobs,forms=(),opt=None,stage='draft'):
                                          source={'document_id':sec['document'],'sha256':sec.get('sha256'),'provider':'external','requirement_keys':sec_keys}))
     elif sec.get('required') and not sec.get('document') and stage!='execution':
         sections['security'].append(dict(kind='security',title='Tender security (to be inserted)',key='security-placeholder',
-                                         pdf=_notice_pdf('Tender security',[f"Amount: {sec.get('amount') or 'as stated in the tender data sheet'}",
+                                         pdf=_notice_pdf('Tender security',[f"Amount: {sec.get('amount') or (('not settled - ' + sec['amount_conflict'] + '; awaiting the procuring entity') if sec.get('amount_conflict') else 'as stated in the tender data sheet')}",
                                                                          f"Validity: {sec.get('validity') or 'as stated in the tender data sheet'}",
                                                                          'Obtain the guarantee from your bank or insurer (AutoBonds can arrange it as an external provider); the issued guarantee replaces this page.',
                                                                          'This page is a placeholder in the draft and is never part of an execution copy.']),
@@ -1038,11 +1042,12 @@ def front_matter(jid,org,data):
             signatory=signatory, contact=contact.split(',')[0].strip() if contact else None,
             validity=validity,
             security_line=(f"{sec.get('amount')}" + (f", valid for {sec.get('validity')}" if sec.get('validity') else '')) if sec.get('required') and sec.get('amount') else None,
+            security_conflict=sec.get('amount_conflict'),
             packaging=dd.short(tv('submission_method') or '',70) or None)
         rows=[("Tender price","As stated in the Form of Tender (see contents)"),
               ("Discount",(f"{discount_text} - confirmed" if disc else f"{discount_text} - to be confirmed") if discount_text else "None offered"),
               ("Tender validity",validity or "As required by the tender"),
-              ("Tender security",fm['security_line'] or ("Tender-securing declaration" if res.get('tender_security_route') and res['tender_security_route'].value=='declaration' else "As required by the tender")),
+              ("Tender security",fm['security_line'] or (f"Amount not settled: {fm['security_conflict']} - awaiting clarification" if fm.get('security_conflict') else None) or ("Tender-securing declaration" if res.get('tender_security_route') and res['tender_security_route'].value=='declaration' else "As required by the tender")),
               ("Time for completion"," - ".join(x for x in [tv('max_completion_period'),(f"our programme: {tech['working_days']} working days" if tech.get('working_days') else None)] if x) or "As stated in the tender"),
               ("Authorised signatory",f"{signatory['name']}, {signatory['position']}" if signatory else "To be named (Stamps & signatures)"),
               ("Bidding as",{'sole':'Sole tenderer','joint_venture':'Joint venture'}.get(bidder,bidder or 'Not stated')),
@@ -1234,6 +1239,12 @@ def independent_report(package,sources,discovery_input=None,extra=None):
     return rep
 
 
+def commercial_not_run(rep):
+    """The independent workbook examination did not run (no priced workbook), in either stage shape."""
+    st=((rep or {}).get('stages') or {}).get('commercial') or {}
+    return st.get('state')=='not_run' or (st.get('result') or {}).get('state')=='not_run'
+
+
 def critical_findings(rep):
     """Verified critical defects in the independent report that must stop final execution (never the draft): an approved
     priced workbook whose independently recomputed total or line amounts disagree with what Studio reports."""
@@ -1339,10 +1350,14 @@ def compile_package(jid,org,opt,progress=None):
     ia=independent_report(make_zip(files),{int(k[4:]):v for k,v in blobs.items() if k.startswith('doc:') and isinstance(v,(bytes,bytearray))},disc,extra)
     if ia is not None:
         ia.setdefault('limitations',[]).append(LIMITATION)
-        com=((ia.get('stages') or {}).get('commercial') or {}).get('result') or {}
-        if com.get('state')=='not_run' and any(r.get('workflow')=='pricing' for r in data.get('requirements') or []):
-            ia.setdefault('findings',[]).append({'stage':'commercial','code':'required_workbook_missing','severity':'blocking',
+        if commercial_not_run(ia) and any(r.get('workflow')=='pricing' for r in data.get('requirements') or []):
+            # recorded as a production finding (outside the examiner stages) and the summary recomputed, so it is counted
+            ia.setdefault('findings',[]).append({'stage':'production','code':'required_workbook_missing','severity':'blocking',
                                                  'detail':'The tender requires a priced BoQ; the package has none (production gap)'})
+            try:
+                from independent_assurance.qualification_fixes import summarise
+                summarise(ia)
+            except Exception: pass  # noqa: BLE001
         if ia.get('critical'):
             # verified critical defects stop final execution: the execution copy is withheld; the draft stands
             manifest['execution_withheld_by_assurance']=ia['critical']

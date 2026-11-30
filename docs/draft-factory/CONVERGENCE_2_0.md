@@ -214,3 +214,28 @@ These corrections stay within the existing runner and the frozen 2.0 scope.
 - **Regression tests (`tests/test_zxml_safe.py`):** the cleaning rule; every python-docx text path; Studio's renderers (form heading, canonical organisation, identifier cleaning); and an end-to-end composition whose form title and customer answer carry forbidden characters. The draft is produced and the stored answer is unchanged.
 - **Resuming:** `scripts/lab_runner.py OUT --mode live --resume [--case X]` re-composes a case from its existing laboratory database. It makes no upload, no analysis and no AI call; it re-applies the setup responses (idempotently), then runs the deterministic refresh, the composition and the observation. The report is written to `lab-report-resumed.json`, and the case files carry `"resumed": true`.
 - **Suites:** SQLite 167 passed and 1 skipped; PostgreSQL 167 passed and 1 skipped.
+
+## 11. Live construction audit (61e16a9) – production fixes and L09–L11 integration
+
+**Cross-review of `engineering/convergence-qualification-fixes` (472cf6e).** The branch is integrated with two adaptations:
+- `stage()` now returns `{'state':'not_run','reason':…}` for a stage that did not run. The quality report and the required-workbook check read both shapes (`commercial_not_run`), so a missing workbook is still a blocking production gap, not a silent pass.
+- `lab_runner._own_content` delegates to `qualification_fixes.own_content`. Note: its patterns include role words from the synthetic corpus (e.g. architect / structural engineer). They are acceptable for an observer, but must never move into the product.
+
+**Root causes and fixes (universal; no case-specific code):**
+
+| # | Defect | Root cause | Fix |
+|---|---|---|---|
+| 2 | One PER-2 | Instances compiled only from validated templates; live forms were AI-discovered | A tender's own active form whose fields carry the family key is used as the instance parent |
+| 3 | Name printed as position and qualification | Person decisions recorded as text questions went through the "simple" resolver | Person resolution by decision key: position gets the role, name gets the person, attributes are never filled with the name |
+| 4 | Generic EQU | Same as 2, plus no label binding | Equipment-type fields on an instance get the instance label |
+| 6 | Conflicting security printed as settled | Amount fact used even with an open clarification | An open security-amount clarification clears the amount; the glance, placeholder and letter say "not settled" |
+| 7 | Letter claims guarantee is enclosed | Unconditional wording | Letter claims a security only when one is enclosed |
+| 8 | No methodology, programme or priced BoQ | **The laboratory never initiated the workflows**; engine performance was not tested | Lab now initiates technical generation and records the outcome; pricing is recorded as not initiated (no rate book in the corpus, A10) |
+
+**Examiner corrections:** artifact recognition is content-aware (L09), the security conflict is recognised from the clarification finding (L10), and summaries are recalculated (L11). The field record now keeps presence (`printed`/`absent`) separate from semantic accuracy (`consistent`/`suspect`/`unknown`).
+
+**Not fixed – needs the live database, possibly renewed AI analysis:** Defect 1 (two mandatory requirements; forms not linked to requirements) and defect 5 (financial accounts absent). With no AI, the requirement reader finds nothing in the synthetic prose, so the live result depends on what the AI extracted. These are diagnosed from the existing `lab.db` first. Only if the extracted criteria themselves are wrong is a new paid analysis needed; that will be stated before it is run.
+
+**Regression tests (`tests/test_zlab_live_defects.py`):** AI-shaped PER-2 and EQU forms with text-type person decisions (two PER-2s, correct position, name and qualification, EQU type) and a tender with conflicting security amounts (no settled amount, no enclosure claim, conflict recognised by the observer).
+
+**Suites:** SQLite 169 passed and 1 skipped; PostgreSQL 169 passed and 1 skipped on two fresh databases (one earlier run had a single failure that did not recur and is being watched); QS 61 passed; independent assurance 93 OK.

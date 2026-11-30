@@ -34,6 +34,8 @@ ap.add_argument("out")
 ap.add_argument("--mode", required=True, choices=["mocked", "live"])
 ap.add_argument("--case", action="append")
 ap.add_argument("--resume", action="store_true", help="re-compose the cases already prepared in OUT's own laboratory database")
+ap.add_argument("--initiate-technical", action="store_true",
+                help="with --resume: also start the Technical Agent (a paid AI step in live mode); fresh runs always start it")
 ARGS = ap.parse_args()
 OUT = os.path.abspath(ARGS.out)
 if ARGS.resume and not os.path.exists(os.path.join(OUT, "lab.db")):
@@ -97,8 +99,9 @@ def _id(r):
 def _respond(jid, key, value, text=None):
     with session_scope() as s:
         q = s.query(Question).filter_by(job_id=jid, question_key=key).first()
-        if q is None:
-            q = Question(job_id=jid, question_key=key, stage="B", group="Laboratory setup", text=text or key, answer_type="text",
+        if q is None:  # the same question Studio itself asks (a person choice for a role)
+            q = Question(job_id=jid, question_key=key, stage="B", group="Laboratory setup", text=text or key,
+                         answer_type="person" if key.startswith(("key_personnel:", "authorised_representative")) else "text",
                          decision_authority="customer")
             s.add(q)
             s.flush()
@@ -134,6 +137,25 @@ def _answer_stage_a(c, jid, structure):
         _respond(jid, "bidder_structure", structure, text="Bidder structure")
 
 
+def initiate_workflows(c, jid):
+    """What a contractor starts in Studio after preparation, recorded as initiated or not and why. The technical proposal
+    is drafted by the Technical Agent from the tender's BoQ (AI in live mode). Pricing needs a rate book: the A10 corpus
+    has none, so it is never initiated here and the run says so - its absence is a corpus limit, not an engine result."""
+    from app.models import Task
+    from app import technical_studio as ts
+    out = {"pricing": {"initiated": False, "reason": "No rate book in the laboratory corpus (A10 outstanding: rate book and structured BoQ fixtures)"}}
+    r = c.post(f"/jobs/{jid}/technical/generate", data={"revision": ""}, follow_redirects=False)
+    err = re.search(r"err=([^&]+)", r.headers.get("location", ""))
+    run_pending()
+    with session_scope() as s:
+        t = s.query(Task).filter_by(job_id=jid, kind="technical_propose").order_by(Task.id.desc()).first()
+        latest = ts.latest(s, jid)
+        out["technical"] = {"initiated": not err, "task_status": t.status if t else None, "error": (t.error if t else None) or
+                            (__import__("urllib.parse").parse.unquote(err.group(1)) if err else None),
+                            "revision": latest.revision if latest else None}
+    return out
+
+
 def resume_case(case_id, folder, dest):
     """The case's workspace as the earlier run left it (tender analysed, documents read, job prepared): find it in this
     laboratory database, apply the setup actions again (idempotent responses), and compose. No upload, no analysis and
@@ -159,14 +181,18 @@ def resume_case(case_id, folder, dest):
         for person, role in plan["roles"]:
             key = f"key_personnel:{prep._role_slug(role)}"
             if have.get(key) != person:
-                _respond(jid, key, person, text=f"Who is the {role}?")
+                _respond(jid, key, person, text=f"Who is the proposed {role}")
         prep.deterministic_refresh(jid)
     jid, tid = jobs.get(plan["inspect"]) or next(iter(jobs.values()))
+    workflows = None
+    if ARGS.initiate_technical:
+        workflows = initiate_workflows(_client(case_id), jid)
     with session_scope() as s:
         org = s.get(Company, companies[plan["inspect"]]).org_id
     data, manifest, artifacts = sub.compile_package(jid, org, sub.default_options())
     return _keep(dest, artifacts, dict(plan=plan, companies=companies, jobs={n: j for n, (j, _) in jobs.items()}, tender_id=tid,
-                                       mode=ARGS.mode, provider=settings.llm_provider, resumed=True),
+                                       mode=ARGS.mode, provider=settings.llm_provider, resumed=True,
+                                       workflows=workflows or {"technical": {"initiated": False, "reason": "resumed without --initiate-technical (no AI step repeated)"}}),
                  dict(jid=jid, company_id=companies[plan["inspect"]], companies=companies, data=data, manifest=manifest,
                       package=artifacts["draft.zip"], plan=plan))
 
@@ -217,7 +243,7 @@ def run_case(case_id, folder, dest):
         if plan["jv_partner"]:
             _respond(jid, "jv_partner", plan["jv_partner"], text="Joint venture partner")
         for person, role in plan["roles"]:
-            _respond(jid, f"key_personnel:{prep._role_slug(role)}", person, text=f"Who is the {role}?")
+            _respond(jid, f"key_personnel:{prep._role_slug(role)}", person, text=f"Who is the proposed {role}")
         jobs[name] = jid
     if plan["addendum_after_preparation"]:
         for j in jobs.values():
@@ -226,6 +252,7 @@ def run_case(case_id, folder, dest):
     for j in jobs.values():
         prep.deterministic_refresh(j)
     jid = jobs[plan["inspect"]]
+    workflows = initiate_workflows(c, jid)
     with session_scope() as s:
         org = s.get(Company, companies[plan["inspect"]]).org_id
     data, manifest, artifacts = sub.compile_package(jid, org, sub.default_options())
@@ -234,7 +261,7 @@ def run_case(case_id, folder, dest):
     z = zipfile.ZipFile(io.BytesIO(artifacts["draft.zip"]))
     if "review/provenance.json" in z.namelist():
         open(os.path.join(dest, "provenance.json"), "wb").write(z.read("review/provenance.json"))
-    json.dump(dict(plan=plan, companies=companies, jobs=jobs, tender_id=tid, mode=ARGS.mode, provider=settings.llm_provider),
+    json.dump(dict(plan=plan, companies=companies, jobs=jobs, tender_id=tid, mode=ARGS.mode, provider=settings.llm_provider, workflows=workflows),
               open(os.path.join(dest, "setup.json"), "w"), indent=2)
     return dict(jid=jid, company_id=companies[plan["inspect"]], companies=companies, data=data, manifest=manifest,
                 package=artifacts["draft.zip"], plan=plan)
@@ -356,13 +383,30 @@ def observe(case_id, run, expected):
         word = key.split(".")[-1].split(":")[-1].replace("_", " ")
         return [x for x in rows if word in x[1].label.lower()]
 
+    same_form = {}
+    for a, f, fm in rows:
+        if isinstance(a.value, str) and len(a.value.strip()) >= 3:
+            same_form.setdefault((fm.id, norm(a.value)), []).append(f.label)
+
+    def semantic(a, f, fm):
+        """Separate from presence: a value printed in a field of another kind on the same form (a person's name in the
+        qualification and position fields) is suspect, whatever its presence."""
+        if not isinstance(a.value, str) or len(a.value.strip()) < 3:
+            return "unknown"
+        kinds = {("name" if re.search(r"\bname\b|candidate", lab, re.I) else "position" if re.search(r"position|role", lab, re.I) else
+                  "qualification" if re.search(r"qualif|degree|academic", lab, re.I) else lab.lower()[:30])
+                 for lab in same_form.get((fm.id, norm(a.value)), [])}
+        return "suspect" if len(kinds) > 1 else "consistent"
+
     fields = {}
     for key in expected.get("fields", {}):
         best = None
         for a, f, fm in candidates(key):
             where = located(fm.id, a.value)
-            cand = dict(value=a.value, status=a.status, form=fm.code, field=f.label,
-                        state="verified" if where and a.status in ("populated", "approved") else (a.status or "unknown"),
+            sem = semantic(a, f, fm)
+            printed = bool(where) and a.status in ("populated", "approved")
+            cand = dict(value=a.value, status=a.status, form=fm.code, field=f.label, presence="printed" if printed else "absent",
+                        semantic=sem, state="verified" if printed and sem != "suspect" else ("semantic_suspect" if printed else (a.status or "unknown")),
                         location=dict(form=fm.code, page=where) if where else None)
             if best is None or (cand["state"] == "verified" and best["state"] != "verified"):
                 best = cand

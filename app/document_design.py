@@ -197,10 +197,12 @@ def covering_letter(pdf, data, fm, br, stage, fot_page=None, has_boq=True, has_s
          if has_boq else f"Our tender price is as stated in the Form of Tender{where}.")
         + (f" Our tender remains valid for {fm['validity']}." if fm.get("validity") else ""),
     ]
-    if fm.get("security_line"):
-        enclosed = has_security if has_security is not None else bool((data.get("security") or {}).get("document"))
-        body.append(f"We enclose a tender security of {fm['security_line']}." if enclosed else
-                    f"The tender security required ({fm['security_line']}) is issued by our bank or insurer and accompanies this tender.")
+    enclosed = has_security if has_security is not None else bool((data.get("security") or {}).get("document"))
+    if enclosed and fm.get("security_line"):
+        body.append(f"We enclose a tender security of {fm['security_line']}.")
+    elif enclosed:
+        body.append("We enclose the tender security issued by our bank or insurer.")
+    # not enclosed: the letter claims nothing about a security it does not carry (the draft shows the placeholder)
     body.append("The tender is arranged in the order the tender document requires. The contents and the compliance index that "
                 "follow give the page of every document requested.")
     who = fm.get("signatory")

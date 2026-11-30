@@ -96,6 +96,11 @@ def compile_instances(job_id: int) -> dict:
         for fam, wanted in need.items():
             parent = (s.query(Form).filter(Form.job_id.is_(None)).filter_by(tender_id=job.tender_id, status="active",
                                                                            template_family=fam).first())
+            if parent is None:  # 2.0: the tender's own per-person / per-item form, read without a validated template
+                from .form_register import canonical
+                parent = next((f for f in s.query(Form).filter(Form.job_id.is_(None)).filter_by(tender_id=job.tender_id, status="active")
+                               .order_by(Form.page_start, Form.id) if not f.instance_of and f.fields
+                               and canonical(f.code or "", f.title or "", f.template_family or f.family) == fam), None)
             if parent is None:
                 continue
             if fam == "PER-2":
@@ -129,7 +134,7 @@ def compile_instances(job_id: int) -> dict:
                         fm.status, fm.status_reason = "active", f"Instance of {parent.code} for {label} (Form Instance Compiler)"
                         report["new_field_ids"] += [f.id for f in fm.fields]
                     continue
-                rewrite = (lambda dk, k=key: k if dk == "key_personnel" else dk) if fam == "PER-2" else None
+                rewrite = (lambda dk, k=key: k if (dk or "").split(":")[0] == "key_personnel" else dk) if fam == "PER-2" else None
                 fm = _clone(s, parent, job_id, key, label, key.split(":", 1)[1], rewrite)
                 s.flush()
                 existing[key] = fm

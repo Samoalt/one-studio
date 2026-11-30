@@ -102,7 +102,8 @@ def actions(data: dict, manifest: dict, independent: dict | None = None) -> list
         if f.get("code") != "planned_not_produced":
             add("studio", f.get("code"), "Correct the rendered document: " + (f.get("code") or "").replace("_", " "),
                 f.get("detail"), "studio")
-    com = (((independent or {}).get("stages") or {}).get("commercial") or {}).get("result") or {}
+    st = ((independent or {}).get("stages") or {}).get("commercial") or {}
+    com = st.get("result") or st
     if com.get("state") == "not_run" and any(r.get("workflow") == "pricing" for r in data.get("requirements") or []):
         # the tender requires a priced BoQ and none was produced: a production gap, never an independent 'pass'
         add("qs", "required_workbook_missing", "Produce the priced BoQ the tender requires (none in this draft)",

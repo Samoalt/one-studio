@@ -898,13 +898,25 @@ def _resolve_decision_fields(job: Job, form: Form, fields: list[Field], response
             result[f.id] = dict(status="populated", value=none_v if f.field_type != "table" else [{"_none": "None declared"}], refs=[f"response:{r.id}"],
                                 derivation=f"Customer declared no {base.replace('_', ' ')}", reason=None)
             continue
-        simple = f.field_type in ("text", "yes_no", "selection", "date", "number", "money") and q is not None and q.answer_type != "person"
+        # 2.0 P0 (semantic binding): a decision that names a person is a person choice whatever the question's display
+        # type - its value is a name and may only fill a name field; the person's attributes come from their own record
+        is_person = (q is not None and q.answer_type == "person") or base in ("key_personnel", "authorised_representative")
+        if is_person and q is None:
+            q = Question(question_key=effective_key(f), text=effective_key(f), answer_type="person")
+        elif is_person and q.answer_type != "person":
+            q = Question(question_key=q.question_key, text=q.text, answer_type="person", options=q.options)
+        simple = f.field_type in ("text", "yes_no", "selection", "date", "number", "money") and q is not None and not is_person
         if simple:
             result[f.id] = dict(status="populated", value=_display(q, r.value), refs=[f"response:{r.id}"],
                                 derivation="Tender Response Master", reason=None)
         elif q is not None and q.answer_type == "person" and f.field_type != "table" and not PERSON_ATTR.search(f.label):
-            role = _role_of(q)
-            if re.search(r"\bname\b|candidate|proposed|nominee", f.label, re.I) or not role:
+            ek = effective_key(f) or ""
+            role = _role_of(q) or (ek.split(":", 1)[1].replace("_", " ").title() if ek.startswith("key_personnel:") else None)
+            if re.search(r"(proposed\s+|title of (the )?)position|^\s*position\b|^\s*(proposed\s+)?role\b", f.label, re.I) and \
+                    not re.search(r"employer|present|current|job title", f.label, re.I) and role:
+                result[f.id] = dict(status="populated", value=role, refs=[f"response:{r.id}"],
+                                    derivation="Role the person is proposed for", reason=None)
+            elif re.search(r"\bname\b|candidate|nominee", f.label, re.I) or not role:
                 result[f.id] = dict(status="populated", value=str(r.value), refs=[f"response:{r.id}"],
                                     derivation="Tender Response Master", reason=None)
             elif re.search(r"job title", f.label, re.I):
@@ -1604,6 +1616,12 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
             updates.update(got)
             record("tender_response_master", got)
         for f in fields:
+            if (form.instance_key or "").startswith("equipment:") and form.instance_label and f.attribute_hint != "instance:label" and \
+                    re.search(r"equipment type|type of equipment|item of equipment|description of (the )?equipment|^\s*equipment\s*$", f.label or "", re.I):
+                # 2.0: the item this equipment form is for is known from the tender, on any form wording
+                updates[f.id] = dict(status="populated", value=re.sub(r"\s*\(required:.*\)$", "", form.instance_label), refs=[f"tender:{job.tender_id}"],
+                                     derivation="The equipment item this form is for (the tender's requirement)", reason=None)
+                continue
             if f.source_class == "tender":
                 updates[f.id] = _resolve_tender_field(f, tf)
                 _t(traces, "tender_master", f.id, updates[f.id])

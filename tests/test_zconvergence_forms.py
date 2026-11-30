@@ -254,4 +254,6 @@ def test_a_required_but_absent_priced_workbook_is_a_production_gap_not_a_pass():
     ia = {"stages": {"commercial": {"state": "completed", "result": {"state": "not_run", "reason": "No priced workbook"}}}}
     acts = actions(data, {}, ia)
     assert any(a["kind"] == "required_workbook_missing" and a["severity"] == "blocking" for a in acts)
+    ia2 = {"stages": {"commercial": {"state": "not_run", "reason": "No priced workbook"}}}  # the integrated (L11) stage shape
+    assert any(a["kind"] == "required_workbook_missing" for a in actions(data, {}, ia2))
     assert not any(a["kind"] == "required_workbook_missing" for a in actions(dict(data, requirements=[]), {}, ia))
