@@ -657,8 +657,43 @@ def technical_inputs(technical):
     return out
 
 
+def _content_key(docx):
+    """Identity of a Word document by its content (every part's bytes), not its zip timestamps."""
+    h=hashlib.sha256()
+    with zipfile.ZipFile(io.BytesIO(docx)) as z:
+        for n in sorted(z.namelist()):
+            h.update(n.encode()); h.update(z.read(n))
+    return h.hexdigest()
+
+
+def _render_cache():
+    from .config import settings
+    p=Path(settings.storage_dir)/'render-cache'; p.mkdir(parents=True,exist_ok=True); return p
+
+
 def convert_docx(inputs):
-    """Batch convert actual renderer output, with isolated LO profile. No shell or arbitrary file names."""
+    """Batch convert actual renderer output, with isolated LO profile. No shell or arbitrary file names.
+    2.0 selective regeneration: a document whose content is unchanged since an earlier composition reuses its rendering
+    (keyed by content, so any change to the document renders it again); only changed documents are converted."""
+    if not inputs: return
+    cache=_render_cache(); todo=[]
+    for item in inputs:
+        try:
+            item['_ck']=_content_key(item['docx']); hit=cache/f"{item['_ck']}.pdf"
+            if hit.is_file():
+                item['pdf']=hit.read_bytes(); item.setdefault('source',{})['render']='reused'; continue
+        except Exception: item['_ck']=None  # noqa: BLE001
+        todo.append(item)
+    _convert(todo)
+    for item in todo:
+        item.setdefault('source',{})['render']='rendered'
+        if item.get('_ck'):
+            try: (cache/f"{item['_ck']}.pdf").write_bytes(item['pdf'])
+            except OSError: pass
+    for item in inputs: item.pop('_ck',None)
+
+
+def _convert(inputs):
     if not inputs: return
     executable=shutil.which('libreoffice') or shutil.which('soffice')
     if not executable: raise RuntimeError('LibreOffice Writer is required for form PDF rendering; install the Docker build dependency')

@@ -169,3 +169,23 @@ def test_project_organisation_is_the_canonical_team_not_whoever_the_narrative_na
     text = "\n".join(c.text for t in d.tables for r in t.rows for c in r.cells) + "\n".join(p.text for p in d.paragraphs)
     assert "Grace Wairimu" in text and "Structural Engineer" in text and "To be named" in text
     assert "Emily Nafula" not in text and "Secretary" not in text
+
+
+@needs_office
+def test_selective_regeneration_reuses_unchanged_renderings_only():
+    import io
+    from docx import Document as Docx
+    from app.submission import convert_docx
+
+    def docx(text):
+        d = Docx()
+        d.add_paragraph(text)
+        b = io.BytesIO()
+        d.save(b)
+        return b.getvalue()
+    a = [dict(title="A", docx=docx("Form A, unchanged")), dict(title="B", docx=docx("Form B, first wording"))]
+    convert_docx(a)
+    b = [dict(title="A", docx=docx("Form A, unchanged")), dict(title="B", docx=docx("Form B, corrected wording"))]
+    convert_docx(b)
+    assert b[0]["source"]["render"] == "reused" and b[0]["pdf"] == a[0]["pdf"]
+    assert b[1]["source"]["render"] == "rendered" and b"corrected" not in b[1]["pdf"] or b[1]["pdf"] != a[1]["pdf"]
