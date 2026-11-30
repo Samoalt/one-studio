@@ -29,7 +29,8 @@ from docx.shared import Cm, Pt, RGBColor
 GREEN, GREY, AMBER = RGBColor(0x15, 0x3D, 0x32), RGBColor(0x5D, 0x6B, 0x67), RGBColor(0xB4, 0x53, 0x09)
 TITLES = {"grand-summary": "Grand Summary", "fin-3.1": "Form FIN-3.1 — Financial Situation and Performance",
           "fin-3.2": "Form FIN-3.2 — Average Annual Construction Turnover", "procurement": "Procurement Schedule — Long-Lead Items",
-          "resources": "Resource Register — Personnel and Equipment", "risk-register": "Commercial and Delivery Risk Register"}
+          "resources": "Resource Register — Personnel and Equipment", "risk-register": "Commercial and Delivery Risk Register",
+          "equipment-deployment": "Equipment Deployment Schedule"}
 FIN_ROWS = [("total_assets", "Total Assets (TA)"), ("total_liabilities", "Total Liabilities (TL)"), ("net_worth", "Total Equity / Net Worth (NW)"),
             ("current_assets", "Current Assets (CA)"), ("current_liabilities", "Current Liabilities (CL)"), ("working_capital", "Working Capital (WC)"),
             ("revenue", "Total Revenue (TR)"), ("profit_before_tax", "Profit Before Tax (PBT)"), ("operating_cash_flow", "Cash Flow from Operating Activities")]
@@ -74,13 +75,15 @@ def data(job_id: int, org_id: int) -> dict:
                                 total=(gs or {}).get("total"), words=(words.get("value") or {}).get("text"),
                                 status=ts_c.get("status"), approved=ts_c.get("status") == "approved",
                                 reconciled=bool(gs and gs.get("reconciled")), blockers=(gs or {}).get("blockers") or [], note=ts_c.get("note"),
-                                vat_status=(commits.get("vat") or {}).get("status"), vat_text=vat.get("treatment"))
+                                vat_status=(commits.get("vat") or {}).get("status"), vat_text=vat.get("treatment"),
+                                form_of_tender_verified=False)   # set by the Composer after checking the rendered form
     out["fin-3.1"] = dict(head, **fin.schedule(fa, "FIN-3.1"), findings=fa["blocking"])
     out["fin-3.2"] = dict(head, **fin.schedule(fa, "FIN-3.2"), requirement=fa["requirements"].get("min_average_turnover"),
                           checks=fa["checks"])
     if scope:
         out["procurement"] = dict(head, items=scope["procurement"], programme=scope["programme"], applicable="procurement" in scope["applicability"]["documents"])
         out["resources"] = dict(head, **scope["resources"])
+        out["equipment-deployment"] = dict(head, items=scope["deployment"], working_days=scope["programme"]["working_days"])
     out["risk-register"] = dict(head, risks=_risks(commits, fa, gs, scope))
     return out
 
@@ -213,7 +216,8 @@ def docx(key: str, c: dict, mode: str = "clean") -> bytes:
             if review:
                 _note(d, ("Reconciled: rows → the tender's bills → subtotal → VAT." if c["reconciled"] else "Not reconciled: " + "; ".join(c["blockers"]) + ".")
                       + f" Tender sum: {c['status']}.")
-            if c["approved"] and c["reconciled"]:
+            if c["approved"] and c["reconciled"] and c.get("form_of_tender_verified"):
+                # stated only when the Composer has checked the rendered Form of Tender carries this amount
                 d.add_paragraph("The total above is the amount entered in the Form of Tender.")
     elif key == "fin-3.1":
         cols = ["Financial information (KES)"] + [str(x["year"]) for x in c["columns"]]
@@ -226,6 +230,13 @@ def docx(key: str, c: dict, mode: str = "clean") -> bytes:
         else:
             d.add_paragraph("No audited financial statements are on file.")
         if review:
+            for x in c.get("recovered") or []:
+                _note(d, f"• Recovered {x['year']} {x['metric'].replace('_', ' ')}: {money(x['value'])} from {x['filename']} p{x['page']} "
+                         f"(\u201c{x['quote']}\u201d), replacing {money(x['previous']) if x['previous'] is not None else 'nothing'}")
+            for k, cells in c["rows"].items():
+                for col, x in zip(c["columns"], cells):
+                    if x.get("verify"):
+                        _note(d, f"• Verify {col['year']} {k.replace('_', ' ')}: {x['verify']}")
             for f in c.get("findings") or []:
                 _note(d, f"• {f['detail']}")
             srcs = sorted({f"{s['filename'] or 'document'} p{s['page']}" for cells in c["rows"].values() for x in cells for s in x.get("sources") or []
@@ -268,6 +279,20 @@ def docx(key: str, c: dict, mode: str = "clean") -> bytes:
             d.add_heading("Additional equipment to be acquired", 1)
             _table(d, ["Item", "Quantity", "Basis"], [[a["name"], a.get("quantity") or "", a.get("basis") or ""] for a in c["to_acquire"]],
                    widths=[6, 2.5, 8.5])
+    elif key == "equipment-deployment":
+        rows = []
+        for x in c["items"]:
+            status = ("to be hired (proposed)" if x["proposed_hire"] else "covered by evidenced units" if not x["shortfall"]
+                      else f"short by {x['shortfall']:g}: hire to be confirmed")
+            rows.append([x["item"], f"{x['peak_units']:g}", str(x["evidenced"] if not x["proposed_hire"] else "—"),
+                         f"day {x['first_day']}–{x['last_day']}", "; ".join(f"{p['package']} (d{p['start_day']}–{p['finish_day']})" for p in x["packages"][:6]),
+                         status])
+        if rows:
+            _table(d, ["Equipment", "Peak units", "Units evidenced", "On site", "Work packages", "Status"], rows, widths=[3.6, 1.6, 1.8, 2.4, 5.2, 3.2])
+            d.add_paragraph(f"Working days from commencement; programme {c.get('working_days') or '—'} working days. Peak units are the most "
+                            "needed at the same time by overlapping work packages.")
+        else:
+            d.add_paragraph("No equipment is allocated in the programme yet.")
     elif key == "risk-register":
         rows = [[str(i), r["risk"][:200], r["effect"], r["action"][:200], r["severity"].title()] for i, r in enumerate(c["risks"], 1)]
         if rows:

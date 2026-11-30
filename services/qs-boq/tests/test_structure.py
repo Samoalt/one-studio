@@ -277,3 +277,14 @@ def test_c05_rate_book_gaps_sheet():
     wb = openpyxl.load_workbook(io.BytesIO(outs["priced_boq.xlsx"]))
     gx = wb["Rate book gaps"]
     assert gx.cell(1, 1).value == "Trade / section" and gx.max_row == len(gaps) + 1
+
+
+
+def test_bill_priced_far_below_its_scope_is_flagged_for_review():
+    items = [dict(id=f"A{i}", row_class="measured", amount=1000.0, group="G", page=1) for i in range(10)] + \
+            [dict(id=f"B{i}", row_class="measured", amount=(5.0 if i < 2 else None), group="M", page=2) for i in range(6)]
+    struct = {"bills": [], "summary_bills": [dict(bill="1", text="1 BUILDING", pages=[1, 1], sections=[dict(name="G", items=[f"A{i}" for i in range(10)])]),
+                                              dict(bill="2", text="2 MECHANICAL", pages=[2, 2], sections=[dict(name="M", items=[f"B{i}" for i in range(6)])])]}
+    rec = st.reconcile(items, struct)
+    f = [x for x in rec["findings"] if x["code"] == "bill_underpriced"]
+    assert len(f) == 1 and "MECHANICAL" in f[0]["detail"] and "4 row(s) unpriced" in f[0]["detail"] and f[0]["severity"] == "review"

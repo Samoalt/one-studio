@@ -151,3 +151,77 @@ def test_c07_foreign_currency_and_two_companies_on_one_tender():
     assert {p["currency"] for p in a2["matrix"]["periods"]} == {None}
     assert [x["value"] for x in a2["turnover"] if x["value"]] == [400_002_024, 400_002_023]
     assert all(x["value"] is None or x["value"] < 10_000_000 for x in a["turnover"])          # no leakage between companies
+
+
+SOFP = """PAVICON SAMPLE LIMITED
+STATEMENT OF FINANCIAL POSITION AS AT 31 DECEMBER 2022
+Notes 2022 2021
+KShs KShs
+Property, plant and equipment 5 22,758,492 18,000,000
+Total current assets 337,309,077 290,000,000
+Total assets 360,067,569 308,000,000
+Total liabilities 101,766,705 80,000,000
+Total equity 258,300,864 228,000,000"""
+
+
+def _with_statement(cid, text):
+    with session_scope() as s:
+        s.add(Document(owner_type="company", owner_id=cid, filename="audited statements 2022.pdf", path="/dev/null", sha256="b" * 64,
+                       status="extracted", pages=["Directors' report", text], page_count=2))
+
+
+def test_c03_recovers_a_misread_figure_from_the_audited_statement():
+    misread = {2022: dict(total_assets=330067569, total_liabilities=101766705, current_assets=337309077, revenue=748014777),
+               2023: dict(total_assets=556676289, total_liabilities=53248924, net_worth=503427365, current_assets=402096748, revenue=1151532854)}
+    cid, jid, tid, _ = _company("Recovery Ltd", misread)
+    _with_statement(cid, SOFP)
+    with session_scope() as s:
+        mx = fin.matrix(s, cid)
+        a = fin.assess(s, s.get(Job, jid))
+    p22 = next(p for p in mx["periods"] if p["year"] == 2022)
+    ta = p22["metrics"]["total_assets"]
+    assert ta["value"] == 360067569 and ta["state"] == "recovered"
+    assert any(x["method"] == "statement_recovery" and x["page"] == 2 and "Total assets 360,067,569" in x["quote"] for x in ta["sources"])
+    assert not [f for f in mx["findings"] if f["year"] == 2022 and f["severity"] == "blocking"]
+    assert mx["recovered"] == [dict(year=2022, metric="total_assets", previous=330067569.0, value=360067569.0,
+                                    filename="audited statements 2022.pdf", page=2, quote="Total assets 360,067,569 308,000,000")]
+    f31 = fin.schedule(a, "FIN-3.1")
+    assert f31["rows"]["total_assets"][1]["value"] == 360067569 and f31["recovered"]
+
+
+def test_c03_a_statement_that_does_not_settle_it_changes_nothing():
+    bad = {2022: dict(total_assets=330067569, current_assets=400000000, revenue=1)}
+    cid, jid, _, _ = _company("No Recovery Ltd", bad)
+    _with_statement(cid, SOFP)      # its current assets (337,309,077) would still exceed the recorded... no: total assets 360M
+    with session_scope() as s:
+        mx = fin.matrix(s, cid)
+    p = mx["periods"][0]["metrics"]
+    # the statement gives total assets 360,067,569 and current assets 337,309,077: both differ from file, and together
+    # they settle the year - recovered as a pair, never one alone
+    assert p["total_assets"]["value"] == 360067569 and p["current_assets"]["value"] == 337309077
+    cid2, jid2, _, _ = _company("Still Withheld Ltd", {2022: dict(total_assets=330067569, current_assets=337309077)})
+    _with_statement(cid2, SOFP.replace("Total assets 360,067,569", "Total assets 300,067,569"))
+    with session_scope() as s:
+        mx2 = fin.matrix(s, cid2)
+    assert mx2["periods"][0]["metrics"]["total_assets"]["value"] == 330067569 and not mx2["recovered"]
+    assert any(f["code"] == "ca_exceeds_ta" for f in mx2["findings"])
+
+
+def test_c03_periods_turnover_and_repeated_figures():
+    figs = {y: dict(construction_turnover=500_000_000 + y, total_assets=900_000_000, total_liabilities=300_000_000, net_worth=600_000_000,
+                    profit_before_tax=50_000_000) for y in (2021, 2022, 2023, 2024)}
+    extra = [dict(entity_name="FY2024", attribute="construction_turnover", value="610,000,000", document_id=None, page=7, excerpt="610,000,000")]
+    cid, jid, tid, _ = _company("Periods Ltd", figs, extra)
+    with session_scope() as s:
+        s.add(Document(owner_type="tender", owner_id=tid, filename="t.pdf", path="/dev/null", sha256="p" * 64, status="extracted",
+                       pages=["Audited financial reports for the last two years."]))
+    with session_scope() as s:
+        a = fin.assess(s, s.get(Job, jid))
+    f31 = fin.schedule(a, "FIN-3.1")
+    assert a["requirements"]["years"] == 2 and [c["year"] for c in f31["columns"]] == [2024, 2023]      # the tender's periods
+    t24 = next(x for x in a["turnover"] if x["year"] == 2024)
+    assert t24["value"] is None and t24["state"] == "withheld" and "Not established" in t24["note"]     # conflicting sources
+    assert a["average_turnover"] is None
+    rep = [f for f in a["matrix"]["findings"] if f["code"] == "same_figure_two_years"]
+    assert rep and all(f["severity"] == "review" for f in rep)                                         # suspicious, not withheld
+    assert f31["rows"]["profit_before_tax"][1]["value"] == 50_000_000 and "verify" in f31["rows"]["profit_before_tax"][1]

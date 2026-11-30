@@ -24,6 +24,8 @@ Statuses:
   unresolved   no value yet
   conflicting  the tender contradicts itself (open clarification) or the bidder's answer contradicts the tender
   external     provided by a third party (tender security: bank, insurer or AutoBonds)
+  not_applicable  the tender does not call for it (no security required; no defects period for a supply or
+               services contract) - with the reason; never counted as an open commitment
 """
 import hashlib
 import json
@@ -35,7 +37,7 @@ from .db import session_scope
 from .models import Company, CommitmentRevision, Document, Job, Tender
 
 SCHEMA = "studio.tender-commitments.v1"
-STATUSES = ("proposed", "confirmed", "approved", "unresolved", "conflicting", "external")
+STATUSES = ("proposed", "confirmed", "approved", "unresolved", "conflicting", "external", "not_applicable")
 CONSUMERS = {
     "tender_sum": ["Form of Tender", "covering letter", "grand summary", "submission metadata", "tender security request"],
     "amount_in_words": ["Form of Tender"],
@@ -51,6 +53,7 @@ CONSUMERS = {
     "authorised_signatory": ["Form of Tender", "declarations", "covering letter"],
     "personnel": ["PER-1", "PER-2", "technical proposal (organisation)", "CVs"],
     "equipment": ["EQU forms", "technical proposal (resources)"],
+    "bidder_structure": ["Form of Tender", "ELI-1.1 / ELI-1.2", "FIN forms (per JV member)", "power of attorney"],
 }
 
 
@@ -173,6 +176,17 @@ def build(s, job: Job, assessment: dict | None = None) -> list[dict]:
         add("discount", "Discount", dict(text=str(disc.value), method=str(meth.value) if meth else None),
             "confirmed" if disc.respondent == "customer" else "proposed", [x for x in (disc_src, meth_src) if x])
 
+    # applicability: what kind of contract, and whether security is called for at all
+    from .technical_scope import NON_WORKS
+    has_bill = qs.boq_document(s, job, require_bill=True) is not None
+    works = has_bill or not NON_WORKS.search(t.title or "")
+    sreq, sreq_src = fact("tender_security_required")
+    no_security = bool(sreq is not None and re.match(r"\s*(no|false|not\s+required|none|n/?a)\b", sreq.value or "", re.I))
+    if not has_bill and gs is None:
+        for x in out:
+            if x["key"] == "tender_sum":
+                x["note"] = "No bill of quantities in this tender: the price comes from its price schedule / financial proposal"
+
     # ---------------------------------------------------------------- validity and security (tender + bidder + register)
     req_days_f, req_days_src = fact("bid_validity_days")
     bv, bv_src = response("bid_validity")
@@ -191,7 +205,11 @@ def build(s, job: Job, assessment: dict | None = None) -> list[dict]:
 
     sec_f, sec_src = fact("tender_security_amount")
     c = clarification("security_amount")
-    if c and c["open"]:
+    if no_security:
+        for k, label in (("security_amount", "Tender security amount"), ("security_validity", "Tender security validity")):
+            add(k, label, None, "not_applicable", [sreq_src], requirements=req.get("security", []),
+                note=f"The tender does not require a tender security ('{sreq.value}', p{sreq.page})")
+    elif c and c["open"]:
         add("security_amount", "Tender security amount", None, "conflicting", [sec_src] if sec_src else [],
             contradiction=dict(c, open=True), requirements=req.get("security", []),
             note="The tender states different amounts: " + c["title"].split(":", 1)[-1].strip() + ". " + (c.get("safe") or ""))
@@ -211,7 +229,9 @@ def build(s, job: Job, assessment: dict | None = None) -> list[dict]:
 
     sv_f, sv_src = fact("tender_security_validity_days")
     c = clarification("security_validity")
-    if c and c["open"]:
+    if no_security:
+        pass
+    elif c and c["open"]:
         add("security_validity", "Tender security validity", None, "conflicting", [sv_src] if sv_src else [], contradiction=dict(c, open=True),
             requirements=req.get("security", []), note=c.get("safe"))
     elif sv_f is not None:
@@ -240,7 +260,10 @@ def build(s, job: Job, assessment: dict | None = None) -> list[dict]:
         note="The programme is longer than the time for completion" if over else (None if value else "Not read from the tender"))
 
     f_dlp, dlp_src = fact("defects_liability_period")
-    if f_dlp is not None:
+    if not works and f_dlp is None:
+        add("defects_liability_period", "Defects liability period", None, "not_applicable", [],
+            note="A supply or services contract: no defects liability period unless the tender states one")
+    elif f_dlp is not None:
         add("defects_liability_period", "Defects liability period", _period(f_dlp.value) or dict(text=f_dlp.value), "confirmed", [dlp_src])
     else:
         m, d, page = _tender_text_fact(s, t.id, DLP)
@@ -253,6 +276,19 @@ def build(s, job: Job, assessment: dict | None = None) -> list[dict]:
         f, src = fact(k)
         if f is not None:
             add(k, label, dict(text=f.value), "confirmed", [src])
+
+    # ---------------------------------------------------------------- who bids: sole, or a joint venture with its partners
+    bs, bs_src = response("bidder_structure")
+    jv, jv_src = response("jv_partner")
+    if bs is None:
+        add("bidder_structure", "Bidder structure", None, "unresolved", [], note="State whether you bid alone or as a joint venture")
+    else:
+        is_jv = str(bs.value) == "joint_venture"
+        add("bidder_structure", "Bidder structure", dict(text=str(bs.value), partners=str(jv.value) if jv else None),
+            ("unresolved" if is_jv and jv is None else "confirmed" if bs.respondent == "customer" else "proposed"),
+            [x for x in (bs_src, jv_src) if x],
+            note=("Name the joint venture partner(s) and the lead partner" if is_jv and jv is None else
+                  "Joint venture: every member's forms, statements and evidence are needed" if is_jv else None))
 
     # ---------------------------------------------------------------- who signs, who works, what plant
     sig, sig_src = response("authorised_representative")
@@ -312,7 +348,7 @@ def snapshot(job_id: int, org_id: int, persist: bool = True, actor: str | None =
             revs.append(last)
         counts = {k: sum(1 for x in items if x["status"] == k) for k in STATUSES}
         return dict(schema=SCHEMA, job_id=job_id, revision=last.revision if last and last.sha256 == sha else None, sha256=sha,
-                    commitments=items, counts=counts,
+                    commitments=items, counts=counts, applicable=sum(1 for x in items if x["status"] != "not_applicable"),
                     settled=not any(x["status"] in ("unresolved", "conflicting") for x in items if x["key"] in
                                     ("tender_sum", "amount_in_words", "tender_validity", "security_amount", "security_validity", "completion_period")),
                     history=[dict(revision=r.revision, sha256=r.sha256, changed=r.changed, by=r.created_by,

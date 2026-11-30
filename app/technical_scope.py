@@ -155,6 +155,41 @@ def resource_register(ctx: dict, model: dict | None = None) -> dict:
                             unproven=sum(1 for p in plant if p["state"] != "verified"), to_acquire=len(acquire)))
 
 
+def deployment(ctx: dict, model: dict | None, result: dict | None) -> list[dict]:
+    """Equipment deployment from the programme: for each item, the work packages it serves with their days, the first
+    and last working day on site, the most units needed at once, what the company can prove, and the shortfall that
+    the proposed hire covers. Deterministic, from the engine's own allocations and schedule."""
+    sched = {str(x["id"]): x for x in (result or {}).get("schedule") or []}
+    res = {str(r["id"]): r for r in (ctx or {}).get("resources") or [] if r.get("kind") == "equipment"}
+    res.update({str(p["id"]): dict(p, kind="equipment", evidenced=0, proposed=True) for p in (model or {}).get("proposed_resources") or []})
+    uses = {}
+    for a in (model or {}).get("activities") or []:
+        x = sched.get(str(a["id"]))
+        if not x:
+            continue
+        for al in a.get("allocations") or []:
+            rid = str(al.get("resource_id"))
+            if rid in res:
+                uses.setdefault(rid, []).append(dict(package=x["id"], title=x["title"], start_day=x["early_start"] + 1, finish_day=x["early_finish"],
+                                                     start=x.get("start"), finish=x.get("finish"), units=float(al.get("quantity") or 1),
+                                                     critical=bool(x.get("critical"))))
+    out = []
+    for rid, us in uses.items():
+        ev = []
+        for u in us:
+            ev += [(u["start_day"] - 1, u["units"]), (u["finish_day"], -u["units"])]
+        load = peak = 0.0
+        for _, d in sorted(ev):
+            load += d
+            peak = max(peak, load)
+        r = res[rid]
+        have = r.get("evidenced") or 0
+        out.append(dict(item=r.get("name"), resource_id=rid, proposed_hire=bool(r.get("proposed")), evidenced=have, claimed=r.get("claimed"),
+                        peak_units=peak, first_day=min(u["start_day"] for u in us), last_day=max(u["finish_day"] for u in us),
+                        shortfall=max(0.0, peak - have) if not r.get("proposed") else None, packages=sorted(us, key=lambda u: u["start_day"])))
+    return sorted(out, key=lambda x: x["first_day"])
+
+
 def gantt_pdf(result: dict, title: str = "Work programme") -> bytes | None:
     """The programme as a bar chart on A4 landscape pages: one bar per work package from its start day for its
     duration, critical activities in a darker colour, working days on the scale. None when there is no programme."""
@@ -193,7 +228,7 @@ def gantt_pdf(result: dict, title: str = "Work programme") -> bytes | None:
 def package(ctx: dict, model: dict | None, result: dict | None) -> dict:
     """The technical scope record for the Draft Factory (structured; rendering is separate)."""
     return dict(schema=SCHEMA, applicability=applicability(ctx), disciplines=disciplines(ctx), procurement=procurement(ctx, result, model),
-                resources=resource_register(ctx, model), programme=dict(working_days=(result or {}).get("working_days"),
+                resources=resource_register(ctx, model), deployment=deployment(ctx, model, result), programme=dict(working_days=(result or {}).get("working_days"),
                                                                          activities=len((result or {}).get("schedule") or []),
                                                                          critical=[x["id"] for x in (result or {}).get("schedule") or [] if x.get("critical")]),
                 gantt_available=bool((result or {}).get("schedule")))

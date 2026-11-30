@@ -638,3 +638,43 @@ def index(org_id: int, q: str = "", limit: int = 200) -> list[dict]:
                 trend=[(m, round(statistics.median(v), 2)) for m, v in sorted(months.items())][-12:]))
         out.sort(key=lambda r: (-r["n"], r["hint"]))
         return out[:limit]
+
+
+# ------------------------------------------------------------------ specialist C05: act on the unpriced-row diagnosis
+def pricing_actions(job_id: int, org_id: int) -> dict:
+    """What the latest priced run needs, from the engine's own diagnosis (structure.unpriced_rows): supplied products
+    (Price Library first, then the Market Agent), rate-book gaps by trade and unit, and QS decisions. Read-only."""
+    with session_scope() as s:
+        job = s.get(Job, job_id)
+        from .models import Company
+        c = s.get(Company, job.company_id) if job else None
+        if not c or c.org_id != org_id:
+            raise LookupError("Workspace not found")
+        run = qs.latest_run(s, job_id, completed=True)
+        if not run or not run.service_id:
+            raise ValueError("Price the BoQ first")
+        sid, region = run.service_id, run.region
+    rec = qs._call("GET", f"/v1/boq/{sid}", timeout=60).json().get("reconciliation") or {}
+    rows = rec.get("unpriced") or []
+    supplied = [r for r in rows if r["reason"] == "market_candidate"]
+    lines, _ = open_lines(sid)
+    by_id = {ln["item_id"]: ln for ln in lines}
+    with session_scope() as s:
+        lib = find_for_lines(s, org_id, [by_id[r["id"]] for r in supplied if r["id"] in by_id], region)
+    return dict(run_id=run.id, pricing=rec.get("pricing") or {},
+                supplied=dict(total=len(supplied), in_library=sorted(lib), to_research=[r["id"] for r in supplied if r["id"] not in lib]),
+                qs_decisions=[r["id"] for r in rows if r["reason"] == "qs_decision"],
+                by_reason=(rec.get("pricing") or {}).get("by_reason") or {})
+
+
+def research_supplied(job_id: int, org_id: int, user: str | None) -> dict:
+    """The Market Agent on the supplied products the library cannot answer (highest stake first, within MAX_RESEARCH:
+    the same cost control as a QS-initiated search). Prices come back as proposals for the QS; none is applied."""
+    acts = pricing_actions(job_id, org_id)
+    ids = acts["supplied"]["to_research"]
+    if not ids:
+        raise ValueError("No supplied-product line needs a market search: " + (
+            f"{len(acts['supplied']['in_library'])} already have Price Library prices to apply" if acts["supplied"]["in_library"]
+            else "none is open"))
+    search_id = research(job_id, org_id, user, ids, max_lines=MAX_RESEARCH)
+    return dict(search_id=search_id, requested=len(ids), cap=MAX_RESEARCH, in_library=len(acts["supplied"]["in_library"]))

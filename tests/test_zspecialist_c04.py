@@ -91,3 +91,16 @@ def test_c04_the_agent_is_given_the_trades_and_long_lead_items(engine_url, monke
     docs = [u for n, u in seen if n == "technical_document"]
     assert packs and all("specialist_trades" in p for p in packs)
     assert docs and all("specialist_trades" in d and "long_lead_items" in d for d in docs)
+
+
+def test_c04_equipment_deployment_peak_and_shortfall():
+    ctx = dict(resources=[dict(id="entity:1", kind="equipment", name="Excavator", evidenced=1, claimed=2)])
+    model = dict(activities=[dict(id="A1", allocations=[dict(resource_id="entity:1", quantity=1)]),
+                             dict(id="A2", allocations=[dict(resource_id="entity:1", quantity=1), dict(resource_id="proposed:hire-roller", quantity=2)])],
+                 proposed_resources=[dict(id="proposed:hire-roller", name="Roller (hire)", quantity=2)])
+    result = dict(schedule=[dict(id="A1", title="Earthworks", early_start=0, early_finish=20, critical=True),
+                            dict(id="A2", title="Sub-base", early_start=10, early_finish=30, critical=False)])
+    dep = {x["item"]: x for x in tsc.deployment(ctx, model, result)}
+    ex = dep["Excavator"]
+    assert ex["peak_units"] == 2 and ex["shortfall"] == 1 and (ex["first_day"], ex["last_day"]) == (1, 30)
+    assert dep["Roller (hire)"]["proposed_hire"] and dep["Roller (hire)"]["peak_units"] == 2

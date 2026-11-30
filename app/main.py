@@ -742,6 +742,27 @@ async def qs_market_research(request: Request, jid: int):
     return back(f"/jobs/{jid}/qs/market?msg=" + quote("Market search started: identical lines are searched once. This page refreshes itself."))
 
 
+@app.get("/jobs/{jid}/qs/actions.json")
+def qs_actions(request: Request, jid: int):
+    """What the priced bill still needs (C05): supplied products (Price Library first, then the Market Agent),
+    QS decisions, and the counts by reason."""
+    try:
+        return JSONResponse(pricelib.pricing_actions(jid, request.state.org_id))
+    except (ValueError, qs.QsUnavailable) as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
+
+
+@app.post("/jobs/{jid}/qs/market/research-supplied")
+def qs_market_research_supplied(request: Request, jid: int):
+    """Market Agent on the supplied-product lines the diagnosis found, within the usual cost cap; QS confirms each price."""
+    try:
+        r = pricelib.research_supplied(jid, request.state.org_id, _user(request))
+    except (ValueError, qs.QsUnavailable) as e:
+        return back(f"/jobs/{jid}/qs/market?err=" + quote(str(e)))
+    return back(f"/jobs/{jid}/qs/market?msg=" + quote(f"Market search started for {min(r['requested'], r['cap'])} supplied product line(s)"
+                                                      + (f"; {r['in_library']} already have Price Library prices to apply" if r['in_library'] else "")))
+
+
 @app.post("/jobs/{jid}/qs/market/accept")
 async def qs_market_accept(request: Request, jid: int):
     form = await request.form()

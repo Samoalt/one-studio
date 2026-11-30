@@ -432,6 +432,18 @@ def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None, resolut
                                                                     and by_id[i].get("row_class") not in NEVER_PRICED), 2)))
             parents_out.append(dict(bill=pb["bill"], text=pb["text"], pages=pb["pages"], sections=secs,
                                     amount=round(sum(x["amount"] for x in secs), 2)))
+        # commercial review: a bill carrying a large share of the payable work but a tiny share of the value
+        pay = {pb["bill"]: [by_id[i] for sec in pb["sections"] for i in sec["items"] if i in by_id and by_id[i].get("row_class") in PAYABLE]
+               for pb in struct["summary_bills"]}
+        n_all = sum(len(v) for v in pay.values()) or 1
+        v_all = sum(x["amount"] for x in parents_out) or 0
+        for pb in parents_out:
+            rows_ = pay.get(pb["bill"]) or []
+            r_share, v_share = len(rows_) / n_all, (pb["amount"] / v_all if v_all else 0)
+            if v_all and r_share >= 0.10 and v_share < r_share / 10:
+                open_ = sum(1 for x in rows_ if x.get("amount") is None)
+                find("bill_underpriced", "review", f"{pb['text']}: {r_share:.0%} of the payable rows but {v_share:.1%} of the value"
+                     + (f" ({open_} row(s) unpriced)" if open_ else "") + ": commercial review before approval", [x["id"] for x in rows_[:50]])
         orphans = [it["id"] for it in items if it["id"] not in counted and it.get("row_class") not in NEVER_PRICED]
         if orphans:
             find("orphan_rows", "blocking", f"{len(orphans)} row(s) carry to no grand-summary bill", orphans)
@@ -562,6 +574,18 @@ def total_writes(doc, items, totals, struct, rec):
                     amt, basis = round(sum(w["amount"] for w in above), 2), f"sum of the {len(above)} line(s) above on this page"
             if basis or t.get("row_class") != "collection":
                 writes.append(dict(page=page, box=t.get("amount_box"), line=text, amount=amt, basis=basis, y=t.get("y")))
+    # lines citing the tender's own page labels ("from pg M-13"): the labels are not printed in the page text and do not
+    # map to PDF pages at a fixed distance, so no amount is written; the QS is shown the candidate closing lines
+    for w in writes:
+        if w["amount"] is not None or not re.search(r"\b(?:pg|page)\s*\.?\s*[A-Z]{1,5}\s*[-–]\s*\d*", w["line"], re.I):
+            continue
+        parent = next((b for b in hier.values() if b["pages"][0] <= w["page"] <= b["pages"][1]), None)
+        toks = {t for t in re.findall(r"[A-Z]{4,}", w["line"].upper()) if t not in STOP | {"FROM", "CARRIED", "FORWARD", "PAGE"}}
+        cands = [x for x in writes if x is not w and x["amount"] is not None and parent and parent["pages"][0] <= x["page"] < w["page"]
+                 and re.search(r"collection|summary|c\s*/\s*f\s*to\s*summary", x["line"], re.I)]
+        cands.sort(key=lambda x: (-len(toks & set(re.findall(r"[A-Z]{4,}", x["line"].upper()))), -x["page"]))
+        w["why"] = "cites a page label the tender's text does not carry: QS to confirm which closing line it carries"
+        w["candidates"] = [dict(page=x["page"], line=x["line"][:80], amount=x["amount"]) for x in cands[:3]]
     # element summaries ("1.0 SUBSTRUCTURES", "2.0 REINFORCED CONCRETE FRAME"): rows the reader keeps as descriptive on a
     # page of only such rows; each carries the payable rows of its parent bill filed under that element heading
     for page in sorted({it["page"] for it in items}):
@@ -624,6 +648,8 @@ def note_writes(rec, writes):
     """Total lines of the original bill that could not be established are reported, never filled with a guess."""
     blank = [w for w in writes if w.get("amount") is None]
     if blank:
+        rec["unestablished_lines"] = [dict(page=w["page"], line=w["line"][:90], why=w.get("why"), candidates=w.get("candidates") or [])
+                                      for w in blank]
         rec["findings"].append(dict(code="total_lines_unestablished", severity="review", items=[],
                                     detail=f"{len(blank)} total line(s) on the tender's pages left blank (e.g. p{blank[0]['page']}: "
                                            f"{blank[0]['line'][:60]}){': ' + blank[0]['why'] if blank[0].get('why') else ''}"))

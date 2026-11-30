@@ -125,9 +125,19 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
         have = {"method-statements": bool(model.get("activities")), "programme": bool(result.get("schedule")),
                 "resources": bool(model.get("activities"))}
         wanted = set(ts.CORE_DOCUMENTS) | {"programme", "resources"} | set(req["technical"])
+        # applicability (C04): a supply or services tender plans only the documents it calls for
+        from . import technical_scope as tsc
+        try:
+            tctx = ts.context(s, job_id, org_id)
+        except Exception:  # noqa: BLE001  (engine unreachable: reported, not invented)
+            tctx = None
+        applic = tsc.applicability(tctx) if tctx is not None else None
+        if applic and applic["kind"] != "works":
+            wanted = (set(applic["documents"]) | set(req["technical"])) & (set(eng.DOCUMENTS) | {"programme"})
+            wanted -= set(applic["not_applicable"])
         for k in ["methodology", "method-statements", "programme", "mobilisation", "organisation", "resources",
                   *[x for x in eng.DOCUMENTS if x not in ("methodology", "programme", "mobilisation", "organisation", "resources")]]:
-            if k not in wanted and k != "method-statements":
+            if k not in wanted and (k != "method-statements" or (applic and applic["kind"] != "works")):
                 continue
             title = "Method statements by work package" if k == "method-statements" else eng.DOCUMENTS.get(k, k)
             present = have.get(k) if k in have else bool(str(docs.get(k) or "").strip())
@@ -143,11 +153,6 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
                 deps=["qs:boq-structure"], artifact=f"technical-{k}", data=content if present else None,
                 requirements=req["technical"].get(k, []), why=why)
         # ---------------------------------------------------------------- technical scope (C04): applicability, trades, long-lead items
-        from . import technical_scope as tsc
-        try:
-            tctx = ts.context(s, job_id, org_id)
-        except Exception:  # noqa: BLE001  (engine unreachable: reported, not invented)
-            tctx = None
         if tctx is not None:
             scope = tsc.package(tctx, model, result)
             add("technical", "scope", "Technical scope (applicability, specialist trades, long-lead items, resources)",
@@ -187,7 +192,8 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
         from .specialist_docs import TITLES
         ids = {o["output_id"].split(":", 1)[1]: o for o in out}
         docs_src = {"grand-summary": "qs:boq-grand-summary", "fin-3.1": "financial:fin-3.1", "fin-3.2": "financial:fin-3.2",
-                    "procurement": "technical:scope", "resources": "technical:scope", "risk-register": "commitments:tender-commitments"}
+                    "procurement": "technical:scope", "resources": "technical:scope", "risk-register": "commitments:tender-commitments",
+                    "equipment-deployment": "technical:scope"}
         for k, dep in docs_src.items():
             base = ids.get(dep)
             if base is None:

@@ -33,7 +33,9 @@ def test_c06_grand_summary_states_only_what_is_established(engine_url):  # noqa:
     qs.approve(jid, rid, "qs@test.example")
     c2 = sd.data(jid, org)["grand-summary"]
     clean2 = text(sd.docx("grand-summary", c2, "clean"))
-    assert "Amount in words:" in clean2 and "thousand" in clean2.lower() and "The total above is the amount entered in the Form of Tender." in clean2
+    assert "Amount in words:" in clean2 and "thousand" in clean2.lower()
+    assert "The total above is the amount entered in the Form of Tender." not in clean2       # not until the rendered form is checked
+    assert "The total above is the amount entered in the Form of Tender." in text(sd.docx("grand-summary", dict(c2, form_of_tender_verified=True), "clean"))
     r = client.get(f"/jobs/{jid}/specialist/grand-summary.docx")
     assert r.status_code == 200 and text(r.content) == clean2
     assert client.get(f"/jobs/{jid}/specialist/nonsense.docx").status_code == 404
@@ -89,5 +91,7 @@ def test_c06_resource_register_from_a_real_proposal(engine_url):  # noqa: F811
     assert "Motor Grader" in t and "claimed, no evidence" in t
     risks = text(sd.docx("risk-register", c["risk-register"], "clean"))
     assert "claimed without ownership or hire evidence" in risks
+    dep = text(sd.docx("equipment-deployment", c["equipment-deployment"], "clean"))
+    assert "Equipment Deployment Schedule" in dep and ("Peak units" in dep or "No equipment is allocated" in dep)
     r = client.get(f"/jobs/{jid}/specialist/resources.docx?mode=review")
     assert r.status_code == 200 and "Motor Grader" in text(r.content)
