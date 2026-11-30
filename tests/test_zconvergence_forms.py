@@ -156,3 +156,16 @@ def test_verified_commercial_defects_block_execution_not_the_draft():
     assert codes == ["approved_total_mismatch", "line_amount_mismatch"]
     rep["stages"]["commercial"]["result"]["reported_approved"] = False  # a provisional draft: reported, never blocking
     assert critical_findings(rep) == []
+
+
+def test_project_organisation_is_the_canonical_team_not_whoever_the_narrative_named():
+    from docx import Document as Docx
+    from app.submission import _organisation_doc
+    ctx = {"requirements": [{"label": "Personnel · Structural Engineer"}, {"label": "Personnel · Quantity Surveyor"},
+                            {"label": "MR01", "text": "Incorporation"}],
+           "resources": [{"kind": "person", "name": "Grace Wairimu", "selected": "chosen as structural engineer"},
+                         {"kind": "person", "name": "Emily Nafula", "selected": None, "role": "Secretary"}]}
+    d = _organisation_doc(lambda title: Docx(), ctx)
+    text = "\n".join(c.text for t in d.tables for r in t.rows for c in r.cells) + "\n".join(p.text for p in d.paragraphs)
+    assert "Grace Wairimu" in text and "Structural Engineer" in text and "To be named" in text
+    assert "Emily Nafula" not in text and "Secretary" not in text

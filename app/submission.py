@@ -539,6 +539,37 @@ def specialist_inputs(jid,org,data):
     return place,files
 
 
+def _organisation_doc(doc,ctx):
+    """Project organisation from the canonical team: one row per position the tender requires, with the person named for
+    it (or 'to be named'); None when the tender names no positions."""
+    roles=[]
+    for r in ctx.get('requirements') or []:
+        lab=r.get('label') or ''
+        if lab.startswith('Personnel'):
+            role=lab.split('·',1)[1].strip() if '·' in lab else (r.get('text') or '').split(':',1)[0].strip()
+            if role and role not in roles: roles.append(role)
+    if not roles: return None
+    named={}
+    for p in ctx.get('resources') or []:
+        if p.get('kind')=='person' and p.get('selected'):
+            named[re.sub(r'[^a-z]','',p['selected'].replace('chosen as','').lower())]=p['name']
+    d=doc('Project organisation and key personnel')
+    d.add_paragraph('The works will be directed through the key positions the tender requires. Each position is filled by the person '
+                    'named for it in this tender (with that person\'s PER-2 and CV); a position not yet named is shown as such. '
+                    'No other person is presented as part of the tender team.')
+    t=d.add_table(rows=1,cols=3); t.style='Light Grid Accent 1'
+    for c_,lab in zip(t.rows[0].cells,['Position required by the tender','Proposed person','Basis']): c_.text=lab
+    for role in roles:
+        who=named.get(re.sub(r'[^a-z]','',role.lower()))
+        for c_,v in zip(t.add_row().cells,[role,who or 'To be named',"Named for this position" if who else 'Awaiting the company\'s nomination']): c_.text=v
+    d.add_heading('Reporting lines',1)
+    lead=roles[0]
+    d.add_paragraph(f"The {lead} leads the site team and reports to the company's management; "
+                    + ("the other key personnel report to the "+lead+" for their disciplines." if len(roles)>1 else "")
+                    )
+    return d
+
+
 def technical_inputs(technical):
     """The technical proposal as editable Word documents (rendered to PDF with the rest): method statements by work
     package, the programme with how each duration was set, resources, and each written section."""
@@ -560,7 +591,11 @@ def technical_inputs(technical):
     def save(d,k,title):
         b=io.BytesIO(); d.save(b); return dict(kind='technical',title=title,key=f'technical-{k}',docx=clean_docx(b.getvalue(),names,reqs),source={'technical_revision':technical.get('revision'),'approval':technical.get('approval')})
     out=[]
-    for k in ('methodology','mobilisation','organisation'):
+    # 2.0 WS5: the project organisation is bound to the canonical team - the positions the tender requires and the people
+    # the company named for them - never to whoever the narrative happened to mention (directors, secretaries)
+    org=_organisation_doc(doc,ctx)
+    if org is not None: out.append(save(org,'organisation','Project organisation and key personnel'))
+    for k in ('methodology','mobilisation') if org is not None else ('methodology','mobilisation','organisation'):
         if (model.get('documents') or {}).get(k):
             d=doc(DOCUMENTS[k])
             for para in model['documents'][k].split('\n'):
