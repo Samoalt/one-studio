@@ -12,6 +12,7 @@ def build(plan):
     outputs, requirements = {}, {}
     for row in plan["items"]:
         ids = []
+        seen_titles = {}
         for index, out in enumerate(row["outputs"]):
             source = out.get("source") or {}
             kind = out["kind"]
@@ -20,7 +21,10 @@ def build(plan):
             elif kind == "original" and source.get("document_id") and all(source.get("pages") or []):
                 identity = ["original", source["document_id"], source["pages"]]
             else:
-                identity = [row["key"], kind, out["title"], index]
+                # A7: stable across reorderings - the position only separates identical titles within one requirement
+                n = seen_titles.get((kind, out["title"]), 0)
+                seen_titles[(kind, out["title"])] = n + 1
+                identity = [row["key"], kind, out["title"]] + ([n] if n else [])
             oid = "output-" + digest([plan["job_id"], identity])[:24]
             entry = outputs.setdefault(oid, dict(out, output_id=oid, requirement_keys=[]))
             if row["key"] != "forms:section" and row["key"] not in entry["requirement_keys"]:

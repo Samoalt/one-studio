@@ -1043,7 +1043,11 @@ def _approved_discount(jid,org,disc):
 def compile_package(jid,org,opt,progress=None):
     if progress: progress('Examining current tender response')
     data,blobs=examine(jid,org,include_bytes=True)
-    if any(f['key']=='changed' and f['domain']=='workspace' for f in data['findings']): raise ValueError('Source changed during examination; retry')
+    if any(f['key']=='changed' and f['domain']=='workspace' for f in data['findings']):
+        # the first examination of a workspace records its own evidence decisions (part of the fingerprint): examine
+        # once more on the settled state; a second change is a real concurrent edit
+        data,blobs=examine(jid,org,include_bytes=True)
+        if any(f['key']=='changed' and f['domain']=='workspace' for f in data['findings']): raise ValueError('Source changed during examination; retry')
     from . import draft_plan, production_manifest as pm, pdf_audit
     plan=pm.build(draft_plan.plan(jid,org))
     # Adapter exists only after the specialist branch is integrated.

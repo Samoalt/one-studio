@@ -125,3 +125,25 @@ def inspect(volumes, mapping, sections, production):
             "unverified_image_artifacts": sorted(unverified),
             "text_verified_output_ids": sorted(verified_ids),
             "unverified_planned_output_ids": sorted(set(production["outputs"]) - verified_ids)}
+
+
+def verify_stored(manifest: dict, files: dict) -> dict:
+    """A6: re-audit a stored package from its own bytes - each draft and execution volume reopened, its SHA-256 and
+    page count compared with the immutable manifest. Detects any change after compilation."""
+    findings = []
+    for group in ("draft_volumes", "execution_volumes"):
+        folder = "draft" if group == "draft_volumes" else "execution"
+        for vol in manifest.get(group) or []:
+            raw = files.get(f"{folder}/{vol['name']}")
+            if raw is None:
+                findings.append({"code": "volume_missing", "key": vol["name"], "detail": f"{folder}/{vol['name']} is not in the package"})
+                continue
+            if hashlib.sha256(raw).hexdigest() != vol["sha256"]:
+                findings.append({"code": "volume_changed", "key": vol["name"], "detail": "Bytes differ from the manifest"})
+            try:
+                with fitz.open(stream=raw, filetype="pdf") as d:
+                    if len(d) != vol["pages"]:
+                        findings.append({"code": "volume_pages", "key": vol["name"], "detail": "Page count differs from the manifest"})
+            except Exception as exc:  # noqa: BLE001
+                findings.append({"code": "unreadable_volume", "key": vol["name"], "detail": str(exc)})
+    return {"schema": "studio.stored-audit.v1", "findings": findings, "ok": not findings}
