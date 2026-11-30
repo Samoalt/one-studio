@@ -65,7 +65,9 @@ def audit(volumes, manifest, expectations=()):
         linked=by_output.get(oid,[])
         placed=[a for a in linked if a.get("key") in ranges and not a.get("placeholder")]
         state=out.get("state")
-        if out.get("kind")=="rule" or (out.get("producer") and not out.get("artifact_key") and out.get("kind")=="generated"):
+        if out.get("placement") in ("editable","internal"):
+            status="outside_volume"
+        elif out.get("kind") in ("rule","unresolved","commitment") or (out.get("producer") and not out.get("artifact_key") and out.get("kind")=="generated"):
             status="non_document_record"
         elif placed:
             if any(not documents[v][p-1].strip() for a in placed for v,f,l in [ranges[a["key"]]] for p in range(f,l+1)):
@@ -77,14 +79,14 @@ def audit(volumes, manifest, expectations=()):
             else:
                 status="placed_text_unverified"
         elif state in ("customer","external"): status="customer_or_external_dependency"
-        elif state=="blocked": status="blocked"
+        elif state in ("blocked","conflicting"): status="blocked"
         elif state in ("not_applicable","out_of_scope"): status="not_applicable"
         elif linked and all(a.get("placeholder") for a in linked): status="placeholder_only"
         else: status="studio_gap"
         coverage.append(dict(output_id=oid,title=out.get("title"),status=status,artifact_keys=[a["key"] for a in placed]))
         if status in ("studio_gap","partial_source_coverage"):
             finding(status,"blocking","Planned output not fully placed",output_id=oid)
-        elif status not in ("placed_text_unverified","non_document_record","not_applicable"):
+        elif status not in ("placed_text_unverified","non_document_record","not_applicable","outside_volume"):
             finding(status,"review","Output requires resolution",output_id=oid)
     checks=[]
     for exp in expectations:
