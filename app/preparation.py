@@ -2273,9 +2273,12 @@ def deterministic_refresh(job_id: int, progress=None) -> dict:
             fm = f.form
             edited[(fm.id, f.id)] = (canonical(fm.code or "", fm.title or "", fm.template_family or fm.family), norm(f.label), a.value, a.status,
                                      list(a.source_refs or []), a.reason)
+    from . import registry_reader
+    with session_scope() as s:
+        report = {"registry": registry_reader.apply(s, s.get(Job, job_id).company_id)}  # CR12 officers and shareholding, read
     if progress:
         progress("Applying the validated form templates and the form register (no AI)")
-    report = {"templates": apply_templates(tid)}
+    report["templates"] = apply_templates(tid)
     report["form_register"] = {k: len(v) for k, v in register_forms(tid).items()}
     report["instances"] = compile_instances(job_id)
     carried = 0

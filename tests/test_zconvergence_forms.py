@@ -77,3 +77,41 @@ def test_internal_identifiers_never_reach_the_tender():
     assert t == ("direction from the Director; support from Jane Wanjiku and Ann Kamau. The Registered Engineer addresses the "
                  "requirement for a Structural Engineer.")
     assert not leaks(t) and leaks("Site Engineer (entity:20) and PER-2#masonry") == ["PER-2#masonry", "entity:20"]
+
+
+def test_a_registry_cr12_inside_a_profile_is_read_as_a_cr12_with_its_date():
+    # PAVICON: the CR12 (BRS letter dated 6 Nov 2025) sat on profile page 40 and was placed as the certificate of
+    # incorporation, while MR04 reported "no CR12"; it is a CR12, and too old for "issued within six months"
+    import os
+    from datetime import date
+    from app import evidence as ev
+    cr = open(os.path.join(os.path.dirname(__file__), "fixtures", "pavicon_cr12_page.txt")).read()
+    inc = "No. CPR/2011/52865 CERTIFICATE OF INCORPORATION I hereby CERTIFY, that - PAVICON (K) LIMITED is this day Incorporated"
+    assert ev.page_type(cr) == "cr12" and ev.page_type(inc) == "certificate_of_incorporation"
+    assert ev.find_sections([inc, cr]) == [("certificate_of_incorporation", 1, 1), ("cr12", 2, 2)]
+    assert ev.read_dates([cr])["issued_on"] == date(2025, 11, 6)
+    assert "issued_on" not in ev.read_dates(["Statement of financial position as at 31 December 2024"])
+
+
+def test_cr12_officers_and_shareholding_are_read_into_the_company_master():
+    import os
+    from app import registry_reader
+    from app.models import CompanyFact, Document
+    text = open(os.path.join(os.path.dirname(__file__), "fixtures", "pavicon_cr12_page.txt")).read()
+    r = registry_reader.read(text)
+    assert r["company_number"] == "CPR/2011/52865" and r["issued_shares"] == 1000 and r["as_at"] == "2025-11-06"
+    assert [(p["name"], p["shares"]) for p in r["people"][:3]] == [("Joel Kanyi Kimani", 300), ("Josephine Njeri Ngugi", 700),
+                                                                    ("Charles N. Njenga", 0)]
+    org = _own_org("cr12@registry.example")
+    with session_scope() as s:
+        c = Company(org_id=org, name="Registry Reader Ltd")
+        s.add(c)
+        s.flush()
+        s.add(Document(owner_type="company", owner_id=c.id, filename="profile.pdf", path="/none", sha256="c" * 64,
+                       pages=["Company profile. About us.", text], page_count=2, status="extracted"))
+        s.flush()
+        first = registry_reader.apply(s, c.id)
+        again = registry_reader.apply(s, c.id)
+        shares = {f.entity_name: f.value for f in s.query(CompanyFact).filter_by(company_id=c.id, attribute="shares")}
+    assert first["cr12_pages"] == 1 and first["facts_added"] >= 10 and again["facts_added"] == 0  # never repeated
+    assert shares == {"Joel Kanyi Kimani": "300", "Josephine Njeri Ngugi": "700", "Charles N. Njenga": "0"}

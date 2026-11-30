@@ -27,7 +27,8 @@ TYPES = {
     "certificate_of_incorporation": ("Certificate of incorporation / registration",
                                      r"certificate of incorporation|incorporated under the companies act|certificate of registration|business names act",
                                      r"certificate of (incorporation|registration)|incorporation certificate|registration certificate", None),
-    "cr12": ("CR12 (company officials and shareholding)", r"\bcr\s?-?12\b|company officials and shareholding|particulars of directors",
+    "cr12": ("CR12 (company officials and shareholding)", r"\bcr\s?-?12\b|company officials and shareholding|particulars of directors|"
+             r"directors and shareholders of the above company|records relating to the (?:below|above) company held by the companies registry",
              r"\bcr\s?-?12\b|company officials|directors and shareholders|shareholding", None),
     "kra_pin": ("KRA PIN certificate", r"pin certificate|personal identification number",
                 r"\bpin\b(\s+certificate)?|kra pin|personal identification number", None),
@@ -82,7 +83,8 @@ DATE = (r"(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|r
         r"|(?:" + MONTHS + r")[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})")
 EXPIRY = re.compile(r"(?:expir(?:y|es|ing)(?:\s+date)?|date\s+of\s+expiry|valid\s+(?:for\s+[^.;]{0,60}?\s+)?(?:until|till|up\s+to|through|to)|validity\s+(?:period\s+)?(?:to|until))"
                     r"\s*(?:on|date)?\s*[:\-]?\s*" + DATE, re.I)
-ISSUE = re.compile(r"(?:date\s+of\s+issue|issued?\s+(?:on|date)|issue\s+date|date\s+issued|dated|this\s+\d{1,2}(?:st|nd|rd|th)?\s+day\s+of)"
+ISSUE = re.compile(r"(?:date\s+of\s+issue|issued?\s+(?:on|date)|issue\s+date|date\s+issued|dated|this\s+\d{1,2}(?:st|nd|rd|th)?\s+day\s+of|"
+                   r"held\s+by\s+the\s+companies\s+registry\s+as\s+at)"  # 2.0: a registry search (CR12) is dated 'as at'"
                    r"\s*[:\-]?\s*" + DATE, re.I)
 REFNO = re.compile(r"(?:certificate|registration|reg\.?|serial|licen[cs]e|permit|pin)\s*(?:no\.?|number|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9/\-]{3,30})", re.I)
 OLDER = re.compile(r"not\s+older\s+than\s+(\w+)\s*\(?(\d+)?\)?\s*(months?|years?)", re.I)
@@ -142,9 +144,17 @@ def page_type(text: str) -> str | None:
         return None
     top = flat[:250]
     hits = _specific([k for k in SECTION_TYPES if re.search(TYPES[k][1], top, re.I)])
+    if not hits:  # 2.0: a registry letter is titled in its body, not its first lines (the CR12 opens with an address block)
+        hits = [k for k, rx in BODY_MARKERS.items() if re.search(rx, flat, re.I)]
     if len(hits) == 2:
         return _prefer(hits, top)
     return hits[0] if len(hits) == 1 else None
+
+
+BODY_MARKERS = {  # wording only the document itself carries, wherever it sits on the page
+    "cr12": r"directors and shareholders of the above company|records relating to the (?:below|above) company held by the companies registry|"
+            r"nominal share capital.{0,300}number and type of shares",
+}
 
 
 def _prefer(hits: list[str], top: str) -> str | None:
