@@ -455,8 +455,15 @@ class Pricer:
                 else:
                     it["status"] = "none"
         # percentages on sums above
+        from .structure import NEVER_PRICED as _NP
         for n, it in enumerate(items):
             if it["kind"] != "percent" or it["status"] not in ("pending_policy", None):
+                continue
+            if it.get("row_class") in _NP:
+                self._done(it, "descriptive", None, ["Descriptive clause - not a payable item; never priced"])
+                continue
+            if it.get("row_class") == "prelim_included":
+                self._done(it, "included", 0.0, ["Obligation without a cost head of its own - included in the rates"])
                 continue
             base_items = []
             for x in reversed(items[:n]):

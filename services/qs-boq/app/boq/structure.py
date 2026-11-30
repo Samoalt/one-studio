@@ -122,6 +122,11 @@ def row_class(it):
             return "pc_sum"
         return "fixed_sum"
     if k == "percent":
+        body = it.get("text") or ""
+        if it.get("unit") in (None, "item", "sum") and len(body) > 150 and re.search(r"\bshall\b|\bwill\b", body, re.I):
+            # a preliminaries clause that mentions attendance or profit is a clause, not a percentage line
+            c = prelim_class(dict(it, kind="prelim"))
+            return c if c in NEVER_PRICED else "prelim_included"
         return "percentage"
     if k == "sum":
         return "lump_sum"
@@ -370,7 +375,8 @@ def authority(summary, rec):
     summary = dict(summary)
     summary["line_sum"] = summary.get("total")
     summary.update(total=rec["total"], subtotal=rec["subtotal"], tax=rec["tax"], tax_rate=rec["tax_rate"], tax_treatment=rec["tax_treatment"],
-                   reconciliation=dict(complete=rec["complete"], findings=[{k: f[k] for k in ("code", "severity", "detail")} for f in rec["findings"]],
+                   reconciliation=dict(complete=rec["complete"], pricing=rec.get("pricing"),
+                                       findings=[{k: f[k] for k in ("code", "severity", "detail")} for f in rec["findings"]],
                                        summary_bills=[{k: b[k] for k in ("bill", "text", "amount")} for b in rec.get("summary_bills") or []]))
     return summary
 
@@ -448,7 +454,9 @@ def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None, resolut
         find("vat_twice", "blocking", "The grand summary adds VAT but the pricing policy's rates already include it: VAT would be counted twice")
     tax = round(grand * rate / 100, 2) if rate else None
     order = [x["bill"] for x in struct.get("grand_summary_order") or []]
-    return {"schema": "studio.boq-reconciliation.v1", "summary_bills": parents_out, "bills": bills, "subtotal": grand, "tax_treatment": treatment, "tax_rate": rate, "tax": tax,
+    unp = unpriced_rows(items)
+    return {"schema": "studio.boq-reconciliation.v1", "pricing": {k: v for k, v in unp.items() if k != "rows"}, "unpriced": unp["rows"],
+            "summary_bills": parents_out, "bills": bills, "subtotal": grand, "tax_treatment": treatment, "tax_rate": rate, "tax": tax,
             "total": round(grand + (tax or 0), 2), "grand_summary_order": order,
             "complete": not any(f["severity"] in ("critical", "blocking") for f in findings), "findings": findings}
 
@@ -584,3 +592,50 @@ def note_writes(rec, writes):
                                            f"{blank[0]['line'][:60]}){': ' + blank[0]['why'] if blank[0].get('why') else ''}"))
     rec["total_lines"] = dict(written=sum(1 for w in writes if w.get("amount") is not None), blank=len(blank))
     return rec
+
+
+# ------------------------------------------------------------------ unpriced rows: what each needs (C05 diagnostics)
+SUPPLY = re.compile(r"\b(supply|supplied|deliver|furnish|provide)\b.{0,80}\b(install|fix|mount|commission|connect)|\b(model|make|brand|"
+                    r"approved\s+equivalent|or\s+similar|manufacturer)\b", re.I)
+
+
+def unpriced_rows(items):
+    """Every payable row without an amount, with the reason the engine stopped and what would settle it:
+      rate_book_gap      no rate in a compatible unit  -> add the rate (or a QS rate)
+      too_far            the nearest rate is too far    -> the QS chooses among the listed candidates
+      market_candidate   a supplied product (make/model, supply and install) -> Market Agent research, then QS confirmation
+      qs_decision        a preliminaries obligation named only in passing     -> payable, or included in the rates
+      allowance_no_base  an allowance with no measured value to apply to
+      percent_no_base    a percentage with no sums above it
+    Nothing here prices a row."""
+    rows = []
+    for it in items:
+        if it.get("row_class") not in PAYABLE or it.get("amount") is not None:
+            continue
+        basis = " ".join(it.get("basis") or [])
+        text = it.get("resolved") or it.get("text") or ""
+        if it.get("row_class") == "prelim_uncertain":
+            reason, action = "qs_decision", "Decide whether this obligation is priced separately or included in the rates"
+        elif it.get("kind") == "percent" or "Percentage line" in basis:
+            reason, action = "percent_no_base", "No prime-cost or provisional sums above this percentage: check the bill or enter the rate"
+        elif it.get("allowance"):
+            reason, action = "allowance_no_base", "An allowance item with no measured value in its section: give an amount"
+        elif SUPPLY.search(text):
+            reason, action = "market_candidate", "A supplied product: run the Market Agent for supplier prices, then confirm the rate"
+        elif "too far" in basis:
+            reason, action = "too_far", "The nearest rate-book item is too different: choose a rate (candidates listed) or add one to the rate book"
+        else:
+            reason, action = "rate_book_gap", f"No rate in the rate book in '{it.get('unit') or 'no unit'}' for this work: add one or price it"
+        rows.append(dict(id=it["id"], page=it.get("page"), ref=it.get("ref"), bill=it.get("summary_bill"), group=it.get("group"),
+                         unit=it.get("unit"), qty=it.get("qty"), text=text[:160], reason=reason, action=action,
+                         candidates=[dict(code=a.get("code"), description=(a.get("description") or "")[:80], unit=a.get("unit"),
+                                          rate=a.get("rate"), score=a.get("score")) for a in (it.get("alternatives") or [])[:3]]))
+    by_reason = Counter(r["reason"] for r in rows)
+    by_bill = Counter(r["bill"] or "unassigned" for r in rows)
+    payable = sum(1 for it in items if it.get("row_class") in PAYABLE)
+    priced = sum(1 for it in items if it.get("row_class") in PAYABLE and it.get("amount") is not None)
+    firm = sum(1 for it in items if it.get("row_class") in PAYABLE and it.get("status") in
+               ("matched", "learned", "converted", "built_up", "scaled", "derived", "user", "fixed"))
+    return dict(payable=payable, priced=priced, firm=firm, coverage_pct=round(100 * priced / payable, 1) if payable else None,
+                firm_pct=round(100 * firm / payable, 1) if payable else None,
+                by_reason=dict(by_reason), by_bill=dict(by_bill), rows=rows)

@@ -212,3 +212,39 @@ def test_c01_a_qs_price_on_a_descriptive_row_is_an_explicit_reclassification():
     # an amount on a never-priced row without that recorded reclassification is never counted and never approved
     bad = [dict(id="X", row_class="descriptive", amount=10.0, group="G")]
     assert st.reconcile(bad, st.structure({"items": [dict(bad[0], page=1, kind="prelim")], "totals": []}))["findings"][0]["code"] == "priced_non_payable"
+
+
+# ---------------------------------------------------------------- C05 diagnostics, C07 repeatability and incomplete libraries
+def test_c05_every_unpriced_row_says_what_it_needs():
+    outs, rep = run(HI, LIB, "SAMPLE_rate_library.xlsx", "nyamache.pdf")
+    rec = rep["reconciliation"]
+    p, rows = rec["pricing"], rec["unpriced"]
+    assert p["payable"] == p["priced"] + len(rows) and sum(p["by_reason"].values()) == len(rows)
+    assert all(r["action"] and r["reason"] in ("rate_book_gap", "too_far", "market_candidate", "qs_decision", "allowance_no_base",
+                                               "percent_no_base") for r in rows)
+    assert all(r["bill"] for r in rows)                                      # every unpriced row sits in a grand-summary bill
+    assert rep["summary"]["reconciliation"]["pricing"]["coverage_pct"] == p["coverage_pct"]
+
+
+def test_c07_incomplete_library_never_invents_and_runs_repeat():
+    import csv
+    small = io.StringIO()
+    w = csv.writer(small)
+    w.writerow(["Code", "Description", "Unit", "Rate"])
+    w.writerow(["X1", "Excavate oversite to remove vegetable soil average 150mm deep", "SM", "120"])
+    lib = small.getvalue().encode()
+    outs1, rep1 = run(HI, lib, "tiny.csv", "nyamache.pdf")
+    outs2, rep2 = run(HI, lib, "tiny.csv", "nyamache.pdf")
+    # nothing invented: every payable measured row either matched the one rate or is unpriced with its reason
+    for it in rep1["items"]:
+        if it["row_class"] == "measured" and it["amount"] is not None:
+            assert it["status"] in ("matched", "converted", "closest", "scaled", "derived", "built_up", "learned"), it["status"]
+    assert rep1["reconciliation"]["pricing"]["coverage_pct"] < 50 and not rep1["reconciliation"]["complete"]
+    # employer's sums kept exactly
+    assert all(i["amount"] == i["given_amount"] for i in rep1["items"] if i["row_class"] == "provisional_sum")
+    # identical inputs, identical outputs: rows, classes, hierarchy, totals and total lines
+    strip = lambda r: [(i["id"], i["row_class"], i["status"], i["amount"], i.get("summary_bill")) for i in r["items"]]  # noqa: E731
+    assert strip(rep1) == strip(rep2)
+    assert rep1["reconciliation"]["total"] == rep2["reconciliation"]["total"]
+    assert [(w["page"], w["amount"]) for w in rep1["total_writes"]] == [(w["page"], w["amount"]) for w in rep2["total_writes"]]
+    assert [b["bill"] for b in rep1["structure"]["summary_bills"]] == ["1", "2", "3", "4", "5"]
