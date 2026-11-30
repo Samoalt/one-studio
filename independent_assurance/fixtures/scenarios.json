@@ -1,0 +1,343 @@
+{
+  "schema": "studio.benchmark-scenarios.v1",
+  "cases": [
+    {
+      "id": "construction",
+      "title": "Building works",
+      "required": [
+        "form_of_tender",
+        "per_1",
+        "per_2:architect",
+        "per_2:engineer",
+        "equ:crane",
+        "fin_3_1",
+        "fin_3_2",
+        "methodology",
+        "programme",
+        "boq"
+      ],
+      "forbidden": [
+        "evaluator_scorecard",
+        "unsigned_contract"
+      ],
+      "fields": {
+        "company.legal_name": "Example Builders Ltd",
+        "person:architect.qualification": "BArch",
+        "person:engineer.qualification": "BEng"
+      },
+      "withheld": [
+        "fin_3_1:2024:assets"
+      ],
+      "dependencies": [
+        "approved_price",
+        "security_conflict"
+      ],
+      "source_pages": {
+        "incorporation": [
+          1
+        ],
+        "accounts": [
+          1,
+          2,
+          3
+        ]
+      },
+      "synthetic": true,
+      "expected_execution": "withheld"
+    },
+    {
+      "id": "roads",
+      "title": "Road construction",
+      "required": [
+        "form_of_tender",
+        "per_2:site_agent",
+        "equ:grader",
+        "equ:roller",
+        "methodology",
+        "programme",
+        "boq"
+      ],
+      "forbidden": [
+        "equ:tower_crane",
+        "hospital_medical_gases"
+      ],
+      "fields": {
+        "equ:grader.quantity": 2,
+        "equ:roller.quantity": 1
+      },
+      "withheld": [
+        "equ:grader.registration"
+      ],
+      "dependencies": [
+        "equipment_ownership"
+      ],
+      "source_pages": {
+        "grader_logbook": [
+          1,
+          2
+        ]
+      },
+      "synthetic": true,
+      "expected_execution": "withheld"
+    },
+    {
+      "id": "supply",
+      "title": "Supply of office equipment",
+      "required": [
+        "form_of_tender",
+        "price_schedule",
+        "delivery_schedule",
+        "technical_specification"
+      ],
+      "forbidden": [
+        "construction_programme",
+        "construction_method_statements",
+        "defects_liability_form"
+      ],
+      "fields": {
+        "delivery_days": 30
+      },
+      "withheld": [
+        "tender_sum"
+      ],
+      "dependencies": [
+        "price_approval"
+      ],
+      "source_pages": {},
+      "synthetic": true,
+      "expected_execution": "withheld"
+    },
+    {
+      "id": "consultancy",
+      "title": "Professional services",
+      "required": [
+        "technical_proposal",
+        "financial_proposal",
+        "cv:team_lead",
+        "cv:analyst",
+        "experience"
+      ],
+      "forbidden": [
+        "construction_boq",
+        "equ:excavator"
+      ],
+      "fields": {
+        "person:team_lead.qualification": "MSc",
+        "person:analyst.qualification": "BSc"
+      },
+      "withheld": [
+        "person:analyst.registration"
+      ],
+      "dependencies": [
+        "analyst_certificate"
+      ],
+      "source_pages": {
+        "team_lead_cv": [
+          1,
+          2
+        ]
+      },
+      "synthetic": true,
+      "expected_execution": "withheld"
+    },
+    {
+      "id": "joint_venture",
+      "title": "Two-member JV",
+      "required": [
+        "eli:lead",
+        "eli:partner",
+        "fin:lead",
+        "fin:partner",
+        "jv_agreement"
+      ],
+      "forbidden": [
+        "combined_unverified_accounts"
+      ],
+      "fields": {
+        "lead.legal_name": "Lead Ltd",
+        "partner.legal_name": "Partner Ltd"
+      },
+      "withheld": [
+        "partner.turnover"
+      ],
+      "dependencies": [
+        "partner_accounts"
+      ],
+      "source_pages": {
+        "jv_agreement": [
+          1,
+          2
+        ]
+      },
+      "synthetic": true,
+      "expected_execution": "withheld"
+    },
+    {
+      "id": "individual_uploads",
+      "title": "Company without a profile PDF",
+      "required": [
+        "company_information",
+        "incorporation",
+        "tax_certificate",
+        "cv:manager"
+      ],
+      "forbidden": [
+        "company_profile_placeholder"
+      ],
+      "fields": {
+        "company.registration_number": "SYN-001",
+        "company.tax_pin": "SYN-PIN"
+      },
+      "withheld": [],
+      "dependencies": [],
+      "source_pages": {
+        "incorporation": [
+          1
+        ],
+        "tax_certificate": [
+          1
+        ]
+      },
+      "synthetic": true,
+      "expected_execution": "withheld"
+    },
+    {
+      "id": "financial_conflict",
+      "title": "Conflicting audited statements",
+      "required": [
+        "fin_3_1",
+        "fin_3_2"
+      ],
+      "forbidden": [
+        "unsupported_turnover_schedule"
+      ],
+      "fields": {
+        "fin:2023:current_liabilities": 0,
+        "fin:2024:currency": "KES"
+      },
+      "withheld": [
+        "fin:2024:total_assets",
+        "fin:2024:construction_turnover"
+      ],
+      "dependencies": [
+        "financial_conflict"
+      ],
+      "source_pages": {
+        "audited_accounts": [
+          1,
+          2,
+          3
+        ]
+      },
+      "synthetic": true,
+      "expected_execution": "withheld"
+    },
+    {
+      "id": "two_companies",
+      "title": "Company B bidding same tender as Company A",
+      "required": [
+        "eli",
+        "per_2:manager"
+      ],
+      "forbidden": [
+        "company_a_cv"
+      ],
+      "fields": {
+        "company.legal_name": "Company B Ltd",
+        "person:manager.qualification": "Diploma"
+      },
+      "withheld": [
+        "company.tax_pin"
+      ],
+      "dependencies": [
+        "company_b_tax_certificate"
+      ],
+      "source_pages": {
+        "company_b_incorporation": [
+          1
+        ]
+      },
+      "synthetic": true,
+      "expected_execution": "withheld"
+    },
+    {
+      "id": "scanned",
+      "title": "Image-only original evidence",
+      "required": [
+        "incorporation"
+      ],
+      "forbidden": [],
+      "fields": {},
+      "withheld": [],
+      "dependencies": [
+        "manual_visual_verification"
+      ],
+      "source_pages": {
+        "incorporation": [
+          1,
+          2
+        ]
+      },
+      "unverified": [
+        "incorporation"
+      ],
+      "synthetic": true,
+      "expected_execution": "withheld"
+    },
+    {
+      "id": "incomplete",
+      "title": "Incomplete company records",
+      "required": [
+        "form_of_tender",
+        "per_1",
+        "per_2:manager"
+      ],
+      "forbidden": [
+        "fabricated_cv"
+      ],
+      "fields": {
+        "company.legal_name": "Incomplete Ltd"
+      },
+      "withheld": [
+        "person:manager.name",
+        "tender_sum"
+      ],
+      "dependencies": [
+        "manager_assignment",
+        "price_approval"
+      ],
+      "source_pages": {},
+      "synthetic": true,
+      "expected_execution": "withheld"
+    },
+    {
+      "id": "addendum",
+      "title": "Tender amended after preparation",
+      "required": [
+        "form_of_tender",
+        "addendum_acknowledgement",
+        "revised_price_schedule"
+      ],
+      "forbidden": [
+        "superseded_price_schedule"
+      ],
+      "fields": {
+        "tender.validity_days": 120
+      },
+      "withheld": [
+        "tender_sum"
+      ],
+      "dependencies": [
+        "reprice_after_addendum"
+      ],
+      "source_pages": {
+        "addendum": [
+          1,
+          2
+        ]
+      },
+      "synthetic": true,
+      "expected_execution": "withheld"
+    }
+  ]
+}
