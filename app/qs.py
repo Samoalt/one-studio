@@ -228,9 +228,11 @@ def format_kes(total: float) -> str:
     return f"KES {total:,.2f}"
 
 
-def approve(job_id: int, run_id: int, user: str | None) -> str:
-    """Make this run's total the workspace's tender price. Only the latest completed run, and only with every line
-    priced (no 'none' lines). Returns the price as recorded."""
+def approve(job_id: int, run_id: int, user: str | None, resolutions: dict | None = None) -> str:
+    """Make this run's total the workspace's tender price. Only the latest completed run, only with every line
+    priced (no 'none' lines) and only when the engine's reconciliation has no critical or blocking finding left.
+    resolutions: {finding code: note} - the QS's explicit, recorded resolution of a resolvable hierarchy finding
+    (a grand-summary line with no pages, a name disagreement...). Returns the price as recorded."""
     from .catalogue import DECISIONS
     from .preparation import _add_question, submit_responses
     with session_scope() as s:
@@ -245,7 +247,8 @@ def approve(job_id: int, run_id: int, user: str | None) -> str:
             raise ValueError(f"{unpriced} BoQ line(s) have no rate yet. Give each a rate before approving the total.")
         if run.total is None:
             raise ValueError("This run has no total")
-        stop = approval_blockers(run)
+        resolutions = {k: str(v).strip() for k, v in (resolutions or {}).items() if k in RESOLVABLE and str(v or "").strip()}
+        stop = approval_blockers(run, resolutions)
         if stop:
             raise ValueError("The bill does not reconcile: " + "; ".join(stop[:4]) + (f" (+{len(stop) - 4} more)" if len(stop) > 4 else ""))
         value = format_kes(run.total)
@@ -254,23 +257,55 @@ def approve(job_id: int, run_id: int, user: str | None) -> str:
             q = _add_question(s, job_id, "tender_price", DECISIONS["tender_price"]["stage"], DECISIONS["tender_price"])
         qid = q.id
         run.approved_at, run.approved_by = datetime.now(timezone.utc), user
+        if resolutions:
+            run.summary = dict(run.summary or {}, resolutions={k: dict(note=v, by=user, at=run.approved_at.isoformat()) for k, v in resolutions.items()})
     submit_responses(job_id, {qid: value}, respondent="qs")
     return value
 
 
-def approval_blockers(run: QsRun) -> list[str]:
+# hierarchy findings a QS may resolve explicitly at approval (mirrors services/qs-boq structure.RESOLVABLE); never a
+# priced descriptive row, a changed employer's sum, VAT counted twice, rows carried to no bill or bills not adding up
+RESOLVABLE = {"summary_name_mismatch", "summary_line_without_bill", "section_not_in_summary", "no_grand_summary", "tax_not_stated",
+              "qs_reclassified"}
+
+
+def approval_blockers(run: QsRun, resolutions: dict | None = None) -> list[str]:
     """Critical and blocking findings of the engine's reconciliation (studio.boq-reconciliation.v1) for this run:
     descriptive rows priced, employer's sums changed, VAT treatment contradicting the tender, rows carried to no
-    grand-summary bill, bills not adding up to the grand summary. The run's total is the reconciled total."""
-    rec = (run.summary or {}).get("reconciliation") or {}
+    grand-summary bill, bills not adding up to the grand summary, grand-summary lines without pages. A run priced
+    before reconciliation existed cannot be approved: it is re-priced first. The run's total is the reconciled total."""
+    summ = run.summary or {}
+    rec = summ.get("reconciliation")
+    if not rec:
+        return ["this run was priced before the bill was reconciled: re-price it (Pricing tab) so its totals are checked"]
+    done = set(resolutions or {}) | set(summ.get("resolutions") or {})
     return [f["detail"] for f in rec.get("findings") or [] if f.get("severity") in ("critical", "blocking")
-            and f.get("code") != "unpriced_payable"]  # unpriced lines: reported above, with the count
+            and f.get("code") != "unpriced_payable"  # unpriced lines: reported above, with the count
+            and not (f.get("code") in RESOLVABLE and f.get("code") in done)]
+
+
+def grand_summary(run: QsRun | None, approved: QsRun | None = None) -> dict | None:
+    """The structured grand summary of a priced run, in the tender's own structure, for the Composer and the
+    commitments record: bills (number, text as printed, amount), subtotal, VAT treatment and amount, the total carried
+    to the Form of Tender, reconciliation state and the run it rests on. None before pricing."""
+    if run is None:
+        return None
+    summ = run.summary or {}
+    rec = summ.get("reconciliation") or {}
+    blockers = approval_blockers(run)
+    unpriced = (summ.get("by_status") or {}).get("none", 0)
+    return dict(schema="studio.grand-summary.v1", run_id=run.id, approved=bool(approved and approved.id == run.id),
+                bills=rec.get("summary_bills") or [], subtotal=summ.get("subtotal", run.total), tax=summ.get("tax"),
+                tax_rate=summ.get("tax_rate"), tax_treatment=summ.get("tax_treatment") or "not_stated", total=run.total,
+                line_sum=summ.get("line_sum"), reconciled=bool(rec) and not blockers and not unpriced,
+                blockers=blockers + ([f"{unpriced} line(s) have no rate"] if unpriced else []),
+                findings=rec.get("findings") or [], resolutions=summ.get("resolutions") or {})
 
 
 def stale_approval(s, job_id: int) -> bool:
     """True when the approved price is not the latest pricing run's total (the QS repriced since approving)."""
     a, latest = approved_run(s, job_id), latest_run(s, job_id, completed=True)
-    return bool(a and latest and latest.id != a.id and latest.total != a.total)
+    return bool(a and latest and latest.id != a.id)   # bound to the revision, not to an equal total
 
 
 def tender_pdfs(s, job: Job) -> list[Document]:

@@ -156,3 +156,65 @@ def test_b02_approval_enforces_the_reconciliation(engine_url):
         assert r.approved_at is None
         r.summary = dict(bad, reconciliation=dict(complete=True, findings=[bad["reconciliation"]["findings"][1]]))
     assert qs.approve(jid, rid, "qs@test.example") == "KES 1,000.00"   # a review-level finding does not block
+
+
+# ---------------------------------------------------------------- C01 (approval, revisions, stored findings)
+def _run(jid, summary, total=1000.0):
+    from app.models import QsRun, RateBook
+    with session_scope() as s:
+        org = s.get(Company, s.get(Job, jid).company_id).org_id
+        rb = s.query(RateBook).filter_by(org_id=org).first() or RateBook(org_id=org, name="x", filename="x.csv", path="/dev/null", sha256="0" * 64)
+        s.add(rb)
+        s.flush()
+        r = QsRun(job_id=jid, rate_book_id=rb.id, document_id=0, status="completed", service_id=f"t{jid}", summary=summary, total=total)
+        s.add(r)
+        s.flush()
+        return r.id, org
+
+
+CLEAN = dict(by_status={"matched": 3}, reconciliation=dict(complete=True, findings=[], summary_bills=[dict(bill="1", text="1 WORKS", amount=1000.0)]),
+             subtotal=1000.0, tax=None, tax_treatment="inclusive")
+
+
+def test_c01_legacy_runs_and_explicit_resolutions(engine_url):
+    jid, _ = _road_job()
+    legacy, org = _run(jid, dict(by_status={"matched": 3}))                     # priced before reconciliation existed
+    with pytest.raises(ValueError, match="priced before the bill was reconciled"):
+        qs.approve(jid, legacy, "qs@test.example")
+    gap = dict(CLEAN, reconciliation=dict(complete=False, summary_bills=CLEAN["reconciliation"]["summary_bills"], findings=[
+        dict(code="summary_line_without_bill", severity="blocking", detail="'2 EXTERNAL WORKS' has no priced pages")]))
+    rid, _ = _run(jid, gap)
+    out = {o["output_id"]: o for o in so.outputs(jid, org)["outputs"]}       # fetch=False: the stored findings decide
+    assert out[f"job{jid}:qs:boq-priced"]["state"] == "blocked" and "EXTERNAL WORKS" in out[f"job{jid}:qs:boq-priced"]["why"]
+    with pytest.raises(ValueError, match="EXTERNAL WORKS"):
+        qs.approve(jid, rid, "qs@test.example")
+    with pytest.raises(ValueError):                                             # an empty note resolves nothing
+        qs.approve(jid, rid, "qs@test.example", {"summary_line_without_bill": " "})
+    qs.approve(jid, rid, "qs@test.example", {"summary_line_without_bill": "External works priced under bill 1 per addendum 2"})
+    with session_scope() as s:
+        from app.models import QsRun
+        r = s.get(QsRun, rid)
+        assert r.approved_at and r.summary["resolutions"]["summary_line_without_bill"]["by"] == "qs@test.example"
+    # a never-resolvable finding stays blocking whatever is written
+    bad = dict(CLEAN, reconciliation=dict(complete=False, findings=[dict(code="employer_sum_changed", severity="critical", detail="PC sum changed")]))
+    rid2, _ = _run(jid, bad)
+    with pytest.raises(ValueError, match="PC sum changed"):
+        qs.approve(jid, rid2, "qs@test.example", {"employer_sum_changed": "accept"})
+
+
+def test_c01_approval_is_bound_to_the_revision(engine_url):
+    jid, _ = _road_job()
+    first, org = _run(jid, CLEAN)
+    qs.approve(jid, first, "qs@test.example")
+    with session_scope() as s:
+        assert not qs.stale_approval(s, jid)
+    second, _ = _run(jid, CLEAN)                                                  # re-priced: the same total, a new revision
+    with session_scope() as s:
+        assert qs.stale_approval(s, jid)
+    out = {o["output_id"]: o for o in so.outputs(jid, org)["outputs"]}
+    assert out[f"job{jid}:qs:boq-priced"]["state"] == "proposed"                 # the approved revision is not the latest
+    gs = out[f"job{jid}:qs:boq-grand-summary"]["data"]
+    assert gs["schema"] == "studio.grand-summary.v1" and gs["run_id"] == second and not gs["approved"]
+    assert gs["bills"][0]["text"] == "1 WORKS" and gs["tax_treatment"] == "inclusive" and gs["reconciled"]
+    with pytest.raises(ValueError, match="newer pricing run"):
+        qs.approve(jid, first, "qs@test.example")

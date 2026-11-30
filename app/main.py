@@ -670,11 +670,13 @@ async def qs_reprice(request: Request, jid: int):
 
 
 @app.post("/jobs/{jid}/qs/approve")
-def qs_approve(request: Request, jid: int, run_id: int = F(...)):
+async def qs_approve(request: Request, jid: int, run_id: int = F(...), resolve_note: str = F("")):
     if request.state.role not in ("owner", "admin", "member"):
         raise HTTPException(403)
+    form = await request.form()
+    codes = [c for c in form.getlist("resolve") if c in qs.RESOLVABLE]
     try:
-        value = qs.approve(jid, run_id, _user(request))
+        value = qs.approve(jid, run_id, _user(request), {c: resolve_note for c in codes} if resolve_note.strip() else None)
     except ValueError as e:
         return back(f"/jobs/{jid}/qs?err=" + quote(str(e)))
     try:  # feedback loop: every QS-decided rate becomes reusable private knowledge

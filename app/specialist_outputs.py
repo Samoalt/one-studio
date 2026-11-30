@@ -67,6 +67,7 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
                             dependencies=[f"job{job_id}:{d}" for d in deps], artifact_key=artifact,
                             content_hash=_hash(data) if data is not None else None, why=why, data=data))
 
+        run, approved = qs.latest_run(s, job_id, completed=True), qs.approved_run(s, job_id)
         # ---------------------------------------------------------------- the structural bill
         try:
             st = qs.structural_boq(s, job, fetch=fetch)
@@ -75,6 +76,11 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
         else:
             err = None
         doc = qs.boq_document(s, job)
+        if not st and run and (run.summary or {}).get("reconciliation"):
+            # no structural read cached, but the priced run carries the bill's reconciled structure
+            r0 = run.summary["reconciliation"]
+            st = dict(document_id=run.document_id, sha256=None, structure=dict(schema="studio.boq-structure.v1", source=f"priced run {run.id}",
+                                                                                 summary_bills=r0.get("summary_bills") or []))
         if st:
             struct = st.get("structure") or {}
             add("qs", "boq-structure", "Structural bill of quantities", "ready",
@@ -87,30 +93,29 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
                 why=err or ("Not read yet" if doc else "No bill of quantities found in the tender documents"))
 
         # ---------------------------------------------------------------- the priced bill and its reconciliation
-        run, approved = qs.latest_run(s, job_id, completed=True), qs.approved_run(s, job_id)
-        rec = None
-        if run and run.service_id and fetch:
+        # the reconciliation stored with the run (fetch-independent): its blocking findings decide the state
+        gsum = qs.grand_summary(run, approved)
+        rec = (run.summary or {}).get("reconciliation") if run else None
+        if fetch and run and run.service_id:
             try:
-                rec = qs._call("GET", f"/v1/boq/{run.service_id}", timeout=60).json().get("reconciliation")
-            except Exception:  # noqa: BLE001
-                rec = None
+                rec = qs._call("GET", f"/v1/boq/{run.service_id}", timeout=60).json().get("reconciliation") or rec
+            except Exception:  # noqa: BLE001  (the stored record stands)
+                pass
         if not run:
             state, why = "missing", "Not priced yet"
-        elif rec and not rec.get("complete") and any(f["severity"] == "critical" for f in rec.get("findings") or []):
-            state, why = "blocked", "; ".join(f["detail"] for f in rec["findings"] if f["severity"] == "critical")[:300]
-        elif approved and approved.id == run.id and not qs.stale_approval(s, job_id):
+        elif gsum["blockers"]:
+            state, why = "blocked", "; ".join(gsum["blockers"])[:300]
+        elif approved and approved.id == run.id:
             state, why = "ready", f"Approved: KES {run.total:,.2f}" if run.total else "Approved"
         else:
-            state, why = "proposed", "Priced, not approved" + (f": KES {run.total:,.2f}" if run.total else "")
+            state, why = "proposed", "Priced and reconciled, not approved" + (f": KES {run.total:,.2f}" if run.total else "")
         priced = dict(run_id=run.id if run else None, service_id=run.service_id if run else None, total=run.total if run else None,
                       approved_run_id=approved.id if approved else None, reconciliation=rec)
         add("qs", "boq-priced", "Priced bill of quantities", state, dict(run_id=priced["run_id"], approved_run_id=priced["approved_run_id"]),
             deps=["qs:boq-structure"], artifact="priced-boq", data=priced if run else None, requirements=req["pricing"], why=why)
         add("qs", "boq-grand-summary", "Grand summary", "missing" if not run else state,
             dict(run_id=priced["run_id"]), deps=["qs:boq-priced"], artifact="boq-grand-summary",
-            data=dict(total=run.total, order=((st or {}).get("structure") or {}).get("grand_summary_order"),
-                      tax=((st or {}).get("structure") or {}).get("tax")) if run else None,
-            requirements=req["pricing"], why=why if run else "Follows the priced bill")
+            data=gsum, requirements=req["pricing"], why=why if run else "Follows the priced bill")
 
         # ---------------------------------------------------------------- technical proposal documents
         row = ts.latest(s, job_id)

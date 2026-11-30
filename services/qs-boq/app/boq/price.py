@@ -68,7 +68,7 @@ def summarise(items):
 
 
 # ------------------------------------------------------------------ write back onto the PDF
-def overlay(doc, items, totals, review=False):
+def overlay(doc, items, totals, review=False, writes=None):
     """Rates and amounts on the original pages. review=True adds match colours and notes."""
     green, amber, red, blue = (0.36, 0.74, 0.45), (0.93, 0.62, 0.12), (0.86, 0.2, 0.2), (0.18, 0.66, 0.79)
     col = {"matched": green, "learned": green, "user": green, "converted": green, "built_up": blue, "scaled": blue,
@@ -101,6 +101,12 @@ def overlay(doc, items, totals, review=False):
                     tag += f" - {it['match'].get('code') or ''} {it['match']['description'][:45]}"
                 page.insert_text((box.x0 - 150 if box.x0 > 200 else box.x0, box.y0 - 1.2), tag[:80], fontsize=4.8,
                                  fontname="hebo", color=c)
+    if writes is not None:
+        # the reconciled hierarchy (structure.total_writes): page, running, collection, bill and grand-summary totals
+        for w in writes:
+            if w.get("box") and w.get("amount") is not None:
+                _right(doc[w["page"] - 1], fitz.Rect(w["box"]), money(w["amount"]), bold=True)
+        return doc
     # page totals on "carried to collection" lines
     for t in totals:
         if re.search(r"carried", t["text"], re.I) and t.get("amount_box") and t["page"] in page_sum:

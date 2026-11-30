@@ -31,6 +31,9 @@ def run(pdf_bytes, library_bytes, library_name, tender_name="tender.pdf", overri
     from .structure import authority, reconcile, structure
     struct = structure(boq, fitz.open(stream=pdf_bytes, filetype="pdf"))
     rec = reconcile(items, struct, rates_include_vat=kb.policy.get("rates_include_vat"))
+    from .structure import note_writes, total_writes
+    writes = total_writes(fitz.open(stream=pdf_bytes, filetype="pdf"), items, boq["totals"], struct, rec)
+    note_writes(rec, writes)
     summary = authority(summary, rec)
     learned = []
     if remember and overrides:
@@ -45,10 +48,10 @@ def run(pdf_bytes, library_bytes, library_name, tender_name="tender.pdf", overri
             kb.remember(key, signature(it), dict(d, example=(it.get("resolved") or it["text"])[:120], unit=it["unit"]))
             learned.append(it["id"])
     xlsx = build(items, summary, tender_name, library_name, region, kb.policy.get("rates_include_vat"), struct)
-    full = overlay(fitz.open(stream=pdf_bytes, filetype="pdf"), items, boq["totals"])
-    review = overlay(fitz.open(stream=pdf_bytes, filetype="pdf"), items, boq["totals"], review=True)
+    full = overlay(fitz.open(stream=pdf_bytes, filetype="pdf"), items, boq["totals"], writes=writes)
+    review = overlay(fitz.open(stream=pdf_bytes, filetype="pdf"), items, boq["totals"], review=True, writes=writes)
     item_pages = {it["page"] - 1 for it in items}
-    pages = sorted(item_pages)
+    pages = sorted(item_pages | {w["page"] - 1 for w in writes if w.get("amount") is not None})
     outs = {}
     for name, d in (("boq_pages.pdf", full), ("boq_review.pdf", review)):
         o = fitz.open()
@@ -63,7 +66,7 @@ def run(pdf_bytes, library_bytes, library_name, tender_name="tender.pdf", overri
               "summary": summary, "pages": [p + 1 for p in pages], "items": clean, "learned_now": learned,
               "totals": boq["totals"],
               "needs_qs": [it for it in clean if it["status"] in ("agent", "market", "closest", "none", "policy")]}
-    report["structure"], report["reconciliation"] = struct, rec
+    report["structure"], report["reconciliation"], report["total_writes"] = struct, rec, writes
     return outs, report
 
 
@@ -103,6 +106,8 @@ def reprice_fast(report, library_bytes, company_bytes, company_name, overrides, 
     if report.get("structure"):
         from .structure import authority, reconcile
         rec = reconcile(items, report["structure"], rates_include_vat=kb.policy.get("rates_include_vat"))
+        from .structure import note_writes, total_writes
+        note_writes(rec, total_writes(None, items, report.get("totals") or [], report["structure"], rec))
         summary = authority(summary, rec)
     clean = [{k: v for k, v in it.items() if not k.startswith("_")} for it in items]
     xlsx = build(items, summary, report["tender"], report["library"], report.get("region"), kb.policy.get("rates_include_vat"), report.get("structure"))
@@ -117,9 +122,14 @@ def render_pdfs(pdf_bytes, report):
     """The priced tender PDF and the BoQ page extracts, from a report (used after fast re-prices)."""
     items = report["items"]
     totals = report.get("totals") or []
-    full = overlay(fitz.open(stream=pdf_bytes, filetype="pdf"), items, totals)
-    review = overlay(fitz.open(stream=pdf_bytes, filetype="pdf"), items, totals, review=True)
-    pages = sorted({it["page"] - 1 for it in items})
+    writes = None
+    if report.get("structure") and report.get("reconciliation"):
+        from .structure import total_writes
+        writes = total_writes(fitz.open(stream=pdf_bytes, filetype="pdf"), items, totals, report["structure"], report["reconciliation"])
+    full = overlay(fitz.open(stream=pdf_bytes, filetype="pdf"), items, totals, writes=writes)
+    review = overlay(fitz.open(stream=pdf_bytes, filetype="pdf"), items, totals, review=True, writes=writes)
+    # the bill's own pages: items, collections, bill summaries and the grand summary
+    pages = sorted({it["page"] - 1 for it in items} | {w["page"] - 1 for w in writes or [] if w.get("amount") is not None})
     outs = {}
     for name, d in (("boq_pages.pdf", full), ("boq_review.pdf", review)):
         o = fitz.open()

@@ -124,7 +124,7 @@ def test_b03_sections_carry_to_the_tenders_five_bills():
     doc2 = fitz.open(stream=NY, filetype="pdf")
     s2 = st.structure(extract(doc2), doc2)
     assert [x["bill"] for x in s2["summary_bills"]] == ["1"]
-    assert sum(1 for f in s2["hierarchy_findings"] if f["code"] == "summary_line_without_bill") == 4
+    assert sum(1 for f in s2["hierarchy_findings"] if f["code"] == "summary_line_without_bill" and f["severity"] == "blocking") == 4
 
 
 def test_b01_one_commercial_total():
@@ -170,3 +170,45 @@ def test_b06_payable_included_or_for_the_qs():
     assert all(i["status"] == "none" and i["amount"] is None and "QS review" in i["basis"][0] for i in unc)
     inc = [i for i in rep["items"] if i.get("row_class") == "prelim_included"]
     assert all(i["status"] == "included" for i in inc)
+
+
+# ---------------------------------------------------------------- C01: the original pages carry the reconciled totals
+def test_c01_original_pages_carry_the_reconciled_hierarchy():
+    outs, rep = run(HI, LIB, "SAMPLE_rate_library.xlsx", "nyamache.pdf")
+    rec, writes = rep["reconciliation"], rep["total_writes"]
+    money = lambda x: f"{x:,.2f}"  # noqa: E731
+    doc = fitz.open(stream=outs["tender_priced.pdf"], filetype="pdf")
+    # the parent closing lines carry the parent bill; the grand summary page carries every bill and the one total
+    for b in rec["summary_bills"]:
+        close = [w for w in writes if w["basis"] == f"grand-summary bill {b['bill']}"]
+        assert {w["amount"] for w in close} == {b["amount"]}
+    last = doc[len(doc) - 1].get_text()
+    assert money(rec["total"]) in last and money(rec["summary_bills"][2]["amount"]) in last   # PC & provisional sums
+    assert rep["summary"]["total"] == rec["total"]
+    # the collection page: brought-forward lines from the bill's own pages, in order (page 1 of the extract holds only
+    # descriptive party rows: 0.00); pages this extract does not hold are left blank and reported
+    bf = [w for w in writes if w["line"].startswith("Brought forward from Page")]
+    assert bf[0]["amount"] == 0.0 and bf[0]["basis"] == "page 1" and all(w["amount"] is None for w in bf[1:])
+    assert any(f["code"] == "total_lines_unestablished" for f in rec["findings"]) and rec["total_lines"]["blank"] >= 15
+    # the priced BoQ extract includes the grand summary page, not only item pages
+    assert len(fitz.open(stream=outs["boq_pages.pdf"], filetype="pdf")) > len({i["page"] for i in rep["items"]})
+    # workbook, PDF and reconciliation: the same one total
+    wb = openpyxl.load_workbook(io.BytesIO(outs["priced_boq.xlsx"]))
+    assert "Reconciled total (studio): " + money(rec["total"]) in [c.value for c in wb["Grand summary"]["B"] if c.value]
+
+
+def test_c01_a_qs_price_on_a_descriptive_row_is_an_explicit_reclassification():
+    from app.boq.service import reprice_fast
+    outs, rep = run(NY, LIB, "SAMPLE_rate_library.xlsx", "nyamache.pdf")
+    party = next(i for i in rep["items"] if i["page"] == 1 and i["ref"] == "C")          # the Quantity Surveyor row
+    assert party["row_class"] == "descriptive"
+    _, rep2 = reprice_fast(rep, LIB, None, None, {party["id"]: {"rate": 5000, "note": "QS: payable attendance"}}, {party["id"]})
+    it = next(i for i in rep2["items"] if i["id"] == party["id"])
+    assert it["status"] == "user" and it["row_class"] == "prelim_obligation" and it["reclassified"]["was"] == "descriptive"
+    rec = rep2["reconciliation"]
+    assert any(f["code"] == "qs_reclassified" and party["id"] in f["items"] for f in rec["findings"])
+    assert not any(f["code"] == "priced_non_payable" for f in rec["findings"])
+    assert rec["subtotal"] == round(sum(i["amount"] or 0 for i in rep2["items"]), 2)     # counted like the workbook
+    # an amount on a never-priced row without that recorded reclassification is never counted and never approved
+    bad = [dict(id="X", row_class="descriptive", amount=10.0, group="G")]
+    assert st.reconcile(bad, st.structure({"items": [dict(bad[0], page=1, kind="prelim")], "totals": []}))["findings"][0]["code"] == "priced_non_payable"

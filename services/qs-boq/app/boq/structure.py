@@ -263,8 +263,11 @@ def parents(doc, boq, final_page, lines):
     'carried to grand summary' line; each parent maps to one grand-summary line (in order when the counts
     agree, by name otherwise). Sets it['summary_bill'] on every item; returns the parents and any findings."""
     items = boq["items"]
-    if not items or not lines or doc is None:
+    if not items or doc is None:
         return [], []
+    if not lines:
+        return [], [dict(code="no_grand_summary", severity="review", items=[],
+                         detail="No grand summary carried to the Form of Tender was found: the bills reconcile to their own total")]
     lo = min(it["page"] for it in items)
     hi = final_page or max(it["page"] for it in items)
     closes = []
@@ -290,7 +293,7 @@ def parents(doc, boq, final_page, lines):
         for sg, ln in pairs:
             best = max(lines, key=lambda l: _score(sg["text"], l["text"]))
             if _score(sg["text"], best["text"]) > _score(sg["text"], ln["text"]):
-                findings.append(dict(code="summary_name_mismatch", severity="review",
+                findings.append(dict(code="summary_name_mismatch", severity="blocking",
                                      detail=f"Pages {sg['pages'][0]}-{sg['pages'][1]} read as '{best['text']}' but fall in the place of '{ln['text']}'", items=[]))
     else:
         pairs, free = [], list(lines)
@@ -303,7 +306,7 @@ def parents(doc, boq, final_page, lines):
                 findings.append(dict(code="section_not_in_summary", severity="blocking",
                                      detail=f"Pages {sg['pages'][0]}-{sg['pages'][1]} carry to no grand-summary line", items=[]))
         for ln in free:
-            findings.append(dict(code="summary_line_without_bill", severity="review", detail=f"'{ln['text']}' has no priced pages", items=[]))
+            findings.append(dict(code="summary_line_without_bill", severity="blocking", detail=f"'{ln['text']}' has no priced pages", items=[]))
     for sg, ln in pairs:
         a, b = sg["pages"]
         mine = [it for it in items if a <= it["page"] <= b]
@@ -372,7 +375,12 @@ def authority(summary, rec):
     return summary
 
 
-def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None):
+RESOLVABLE = {"summary_name_mismatch", "summary_line_without_bill", "section_not_in_summary", "no_grand_summary", "tax_not_stated",
+              "qs_reclassified"}   # a QS may resolve these explicitly (recorded); never a priced descriptive row, a changed
+                                   # employer's sum, VAT counted twice or a hierarchy that does not add up
+
+
+def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None, resolutions=None):
     """Items -> bills -> grand total, deterministically, with the defects a QS would reject.
     Never prices anything; reports. tax_rate: the tender's stated rate (percent), or struct['tax']."""
     findings = []
@@ -382,12 +390,13 @@ def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None):
     if struct is None:
         struct = structure({"items": items, "totals": []})
     by_id = {it["id"]: it for it in items}
-    bad = [it["id"] for it in items if it.get("row_class") in NEVER_PRICED and (it.get("amount") or 0) and it.get("status") != "user"]
-    if bad:
+    bad = [it["id"] for it in items if it.get("row_class") in NEVER_PRICED and (it.get("amount") or 0)]
+    if bad:  # a price on a never-priced row without the recorded reclassification: never counted, never approved
         find("priced_non_payable", "critical", f"{len(bad)} descriptive or instruction row(s) carry an amount", bad)
-    kept = [it["id"] for it in items if it.get("row_class") in NEVER_PRICED and (it.get("amount") or 0) and it.get("status") == "user"]
-    if kept:
-        find("user_priced_descriptive", "review", f"{len(kept)} descriptive row(s) priced by the QS: confirm they are payable", kept)
+    moved = [it["id"] for it in items if it.get("reclassified")]
+    if moved:
+        find("qs_reclassified", "review", f"{len(moved)} row(s) the reader did not treat as payable were priced by the QS and "
+             "reclassified as payable: confirm", moved)
     changed = [it["id"] for it in items if it.get("row_class") in EMPLOYER_SUMS and it.get("given_amount") is not None
                and it.get("amount") is not None and abs((it["amount"] or 0) - it["given_amount"]) > 0.5]
     if changed:
@@ -423,7 +432,10 @@ def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None):
         top = round(sum(x["amount"] for x in parents_out), 2)
         if abs(top - grand) > 0.5 and not orphans:
             find("hierarchy_mismatch", "critical", f"Grand-summary bills total {top:,.2f} but the rows total {grand:,.2f}")
-        findings.extend(struct.get("hierarchy_findings") or [])
+    findings.extend(f for f in struct.get("hierarchy_findings") or [] if f not in findings)
+    for f in findings:
+        if f["code"] in RESOLVABLE and f["code"] in (resolutions or {}):
+            f.update(severity="resolved", resolution=resolutions[f["code"]])
     t = struct.get("tax") or {}
     rate = tax_rate if tax_rate is not None else (t.get("rate") if t.get("treatment") == "added" else None)
     treatment = "added" if rate else (t.get("treatment") or "not_stated")
@@ -439,3 +451,136 @@ def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None):
     return {"schema": "studio.boq-reconciliation.v1", "summary_bills": parents_out, "bills": bills, "subtotal": grand, "tax_treatment": treatment, "tax_rate": rate, "tax": tax,
             "total": round(grand + (tax or 0), 2), "grand_summary_order": order,
             "complete": not any(f["severity"] in ("critical", "blocking") for f in findings), "findings": findings}
+
+
+# ------------------------------------------------------------------ totals written on the original pages
+def total_writes(doc, items, totals, struct, rec):
+    """Every total line of the original bill with the amount it must carry, from the reconciled hierarchy, so the
+    priced tender pages, the workbook and the reconciliation agree:
+      carried to collection / summary  -> that page's rows
+      c/f to next page                 -> running total of the section to that page; b/f from previous page likewise
+      brought forward from page N      -> on a collection page, the section's pages in order
+      a parent bill's closing line     -> the parent's reconciled amount; a sub-bill total ("Total for Bill No. 3")
+                                          -> that bill's sections within the parent
+      the grand summary page           -> each grand-summary bill and the total carried to the Form of Tender
+    Returns [{page, box, amount, line, basis}]; lines it cannot establish are left blank and listed (basis None)."""
+    counted = [it for it in items if it.get("row_class") not in NEVER_PRICED]
+    page_sum, group_pages = {it["page"]: 0.0 for it in items}, OrderedDict()
+    for it in counted:
+        page_sum[it["page"]] += it.get("amount") or 0
+    for it in items:
+        pages = group_pages.setdefault(it.get("group") or "General", [])
+        if it["page"] not in pages:
+            pages.append(it["page"])
+    page_group = {}
+    for g, ps in group_pages.items():
+        for p in ps:
+            page_group.setdefault(p, g)
+    parents = {b["bill"]: b for b in (rec or {}).get("summary_bills") or []}
+    hier = {b["bill"]: b for b in (struct or {}).get("summary_bills") or []}
+    close_of = {b["pages"][1]: b["bill"] for b in hier.values()}
+    item_pages = sorted(page_sum)
+    writes, last_collection = [], 0
+
+    def running(group, upto):
+        return sum(page_sum.get(p, 0) for p in group_pages.get(group, []) if p <= upto)
+    by_page = OrderedDict()
+    for t in sorted(totals or [], key=lambda x: (x["page"], x.get("y") or 0)):
+        by_page.setdefault(t["page"], []).append(t)
+    for page, lines in by_page.items():
+        bf = [t for t in lines if re.search(r"brought\s+forward\s+from\s+page", t["text"], re.I)]
+        if bf:
+            parent = next((b for b in hier.values() if b["pages"][0] <= page <= b["pages"][1]), None)
+            lo = max(last_collection, parent["pages"][0] - 1 if parent else 0)
+            src = [p for p in item_pages if lo < p < page]
+            for n, t in enumerate(bf):
+                writes.append(dict(page=page, box=t.get("amount_box"), line=t["text"],
+                                   amount=round(page_sum[src[n]], 2) if n < len(src) else None,
+                                   basis=f"page {src[n]}" if n < len(src) else None))
+            last_collection = page
+        for t in lines:
+            if t in bf:
+                continue
+            text = t["text"]
+            amt, basis = None, None
+            if page in close_of and (CLOSES.search(text) or (re.search(r"\btotal\b", text, re.I) and re.search(r"carried\s+to\s*$", text, re.I))):
+                b = parents.get(close_of[page])
+                amt, basis = (b["amount"], f"grand-summary bill {b['bill']}") if b else (None, None)
+            elif re.search(r"\b(?:to|from)\s+(?:the\s+)?(?:next|previous)\s+page|\bc\s*/\s*f\s+to\s+next|\bb\s*/\s*f\b", text, re.I):
+                g = page_group.get(page) or page_group.get(max([p for p in item_pages if p < page] or [0]), None)
+                upto = page if re.search(r"next|c\s*/\s*f", text, re.I) else max([p for p in group_pages.get(g, []) if p < page] or [0])
+                amt, basis = round(running(g, upto), 2), f"running total of {g} to page {upto}"
+            elif t.get("row_class") == "carry_forward" and page in page_sum:
+                amt, basis = round(page_sum[page], 2), f"page {page}"
+            elif t.get("row_class") == "bill_total" and re.search(r"bill\s*no\.?\s*(\d+)", text, re.I):
+                k = re.search(r"bill\s*no\.?\s*(\d+)", text, re.I).group(1)
+                parent = next((b for b in hier.values() if b["pages"][0] <= page <= b["pages"][1]), None)
+                secs = [s for s in (parent or {}).get("sections") or [] if re.search(rf"bill\s*no\.?\s*{k}\b", s["name"], re.I)]
+                if secs:
+                    ids = {i for s in secs for i in s["items"]}
+                    amt = round(sum(it.get("amount") or 0 for it in counted if it["id"] in ids), 2)
+                    basis = f"bill {k} of grand-summary bill {parent['bill']}"
+            elif t.get("row_class") in ("collection", "bill_total") and bf and re.search(r"\btotal\b", text, re.I):
+                amt, basis = round(sum(w["amount"] or 0 for w in writes if w["page"] == page), 2), "sum of the collection"
+            if basis or t.get("row_class") != "collection":
+                writes.append(dict(page=page, box=t.get("amount_box"), line=text, amount=amt, basis=basis))
+    # element summaries ("1.0 SUBSTRUCTURES", "2.0 REINFORCED CONCRETE FRAME"): rows the reader keeps as descriptive on a
+    # page of only such rows; each carries the payable rows of its parent bill filed under that element heading
+    for page in sorted({it["page"] for it in items}):
+        rows = [it for it in items if it["page"] == page]
+        if not rows or any(it.get("row_class") not in NEVER_PRICED for it in rows) or len(rows) < 2:
+            continue
+        if not all(re.fullmatch(r"\d+(?:\.\d+)?", (it.get("ref") or "").strip()) for it in rows):
+            continue
+        parent = next((b for b in hier.values() if b["pages"][0] <= page <= b["pages"][1]), None)
+        if parent is None:
+            continue
+        ids = {i for s in parent["sections"] for i in s["items"]}
+        mine = [it for it in counted if it["id"] in ids and it["page"] < page]
+        els = []
+        for el in rows:
+            words = [w.upper() for w in re.findall(r"[A-Za-z']{4,}", el.get("text") or "")][:2]
+            if not words:
+                continue
+            under = [it for it in mine if all(w in " ".join(it.get("headings") or []).upper() + " " + (it.get("leadin") or "").upper()
+                                              for w in words)]
+            els.append((el, under))
+        filed = {it["id"] for _, under in els for it in under}
+        whole = round(sum(it.get("amount") or 0 for it in mine), 2)
+        part = round(sum(it.get("amount") or 0 for it in mine if it["id"] in filed), 2)
+        ok = abs(whole - part) <= 0.5 and len(filed) == sum(len(u) for _, u in els)   # every row in exactly one element
+        for el, under in els:
+            writes.append(dict(page=page, box=el.get("amount_box"), line=el["text"],
+                               amount=round(sum(it.get("amount") or 0 for it in under), 2) if ok else None,
+                               basis=f"element {el.get('ref')}: {len(under)} row(s)" if ok else None,
+                               why=None if ok else f"element rows total {part:,.2f}; the bill's rows total {whole:,.2f}: left blank"))
+    # the grand summary page: amounts beside the tender's own bill lines, then the total carried to the Form of Tender
+    gp = (struct or {}).get("grand_summary_page")
+    if doc is not None and gp and parents:
+        page = doc[gp - 1]
+        col = page.search_for("TENDERER")
+        x0 = min(r.x0 for r in col) if col else page.rect.width - 170
+        x1 = x0 + 110
+        for b in parents.values():
+            words = [w for w in re.findall(r"[A-Za-z']{4,}", b["text"])][:2]
+            hits = page.search_for(" ".join(words)) if words else []
+            if hits:
+                r = hits[0]
+                writes.append(dict(page=gp, box=[x0, r.y0 - 2, x1, r.y1 + 2], line=b["text"], amount=b["amount"], basis=f"grand-summary bill {b['bill']}"))
+        tot = page.search_for("CARRIED TO FORM OF TENDER") or page.search_for("FORM OF TENDER")
+        if tot:
+            r = tot[0]
+            writes.append(dict(page=gp, box=[x0, r.y0 - 2, x1, r.y1 + 10], line="Total carried to Form of Tender", amount=rec["total"],
+                               basis="reconciled total"))
+    return writes
+
+
+def note_writes(rec, writes):
+    """Total lines of the original bill that could not be established are reported, never filled with a guess."""
+    blank = [w for w in writes if w.get("amount") is None]
+    if blank:
+        rec["findings"].append(dict(code="total_lines_unestablished", severity="review", items=[],
+                                    detail=f"{len(blank)} total line(s) on the tender's pages left blank (e.g. p{blank[0]['page']}: "
+                                           f"{blank[0]['line'][:60]}){': ' + blank[0]['why'] if blank[0].get('why') else ''}"))
+    rec["total_lines"] = dict(written=sum(1 for w in writes if w.get("amount") is not None), blank=len(blank))
+    return rec

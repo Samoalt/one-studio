@@ -178,6 +178,12 @@ class Pricer:
         return self._done(it, "agent", float(ov["rate"]), basis, None, None, comps)
 
     def _user(self, it, ov):
+        from .structure import NEVER_PRICED
+        if it.get("row_class") in NEVER_PRICED or it.get("row_class") in ("prelim_included", "prelim_uncertain"):
+            # a QS price on a row the reader did not treat as payable is an explicit reclassification, recorded, so the
+            # workbook, the priced pages and the reconciliation count the same rows
+            it["reclassified"] = dict(was=it["row_class"], by="QS price")
+            it["row_class"] = "prelim_obligation" if it.get("kind") == "prelim" else "lump_sum"
         if isinstance(ov, dict) and ov.get("source") == "market":
             return self._market(it, ov)
         if isinstance(ov, dict) and ov.get("source") == "agent":
