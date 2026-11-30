@@ -142,6 +142,22 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
             add("technical", k, title, state, dict(technical_revision=row.revision if row else None, state=row.state if row else None),
                 deps=["qs:boq-structure"], artifact=f"technical-{k}", data=content if present else None,
                 requirements=req["technical"].get(k, []), why=why)
+        # ---------------------------------------------------------------- technical scope (C04): applicability, trades, long-lead items
+        from . import technical_scope as tsc
+        try:
+            tctx = ts.context(s, job_id, org_id)
+        except Exception:  # noqa: BLE001  (engine unreachable: reported, not invented)
+            tctx = None
+        if tctx is not None:
+            scope = tsc.package(tctx, model, result)
+            add("technical", "scope", "Technical scope (applicability, specialist trades, long-lead items, resources)",
+                "proposed" if tctx.get("boq") else "missing", dict(technical_revision=row.revision if row else None),
+                deps=["qs:boq-structure"], data=scope, requirements=[k for v in req["technical"].values() for k in v],
+                why=f"{scope['applicability']['kind']}: {len(scope['disciplines'])} specialist trade(s), {len(scope['procurement'])} long-lead item(s)")
+            add("technical", "gantt", "Programme bar chart", "missing" if not result.get("schedule") else
+                ("ready" if row and row.state == "approved" else "proposed"), dict(technical_revision=row.revision if row else None),
+                deps=[f"technical:programme"], artifact="technical-gantt", data=scope["programme"],
+                requirements=req["technical"].get("programme", []), why=None if result.get("schedule") else "No programme yet")
         # ---------------------------------------------------------------- the canonical tender commitments (C02)
         from . import commitments as cm
         items = cm.build(s, job, assessment)

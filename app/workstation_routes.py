@@ -178,6 +178,30 @@ def ws_financials_json(request: Request, jid: int):
         return JSONResponse(json.loads(json.dumps(financials.assess(s, job), default=str)))
 
 
+@router.get("/jobs/{jid}/technical/scope.json")
+def ws_technical_scope(request: Request, jid: int):
+    """Applicability, specialist trades, long-lead items and the resource register (studio.technical-scope.v1)."""
+    from . import technical_scope, technical_studio
+    with session_scope() as s:
+        job_or_404(s, jid)
+        ctx = technical_studio.context(s, jid, request.state.org_id)
+        row = technical_studio.latest(s, jid)
+        return JSONResponse(json.loads(json.dumps(technical_scope.package(ctx, row.model if row else None, row.result if row else None), default=str)))
+
+
+@router.get("/jobs/{jid}/technical/gantt.pdf")
+def ws_technical_gantt(request: Request, jid: int):
+    from fastapi.responses import Response as Raw
+    from . import technical_scope, technical_studio
+    with session_scope() as s:
+        job_or_404(s, jid)
+        row = technical_studio.latest(s, jid)
+        pdf = technical_scope.gantt_pdf(row.result if row else None, f"Work programme — revision {row.revision}" if row else "Work programme")
+    if not pdf:
+        raise HTTPException(404, "No programme yet")
+    return Raw(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="programme-{jid}.pdf"'})
+
+
 @router.post("/tenders/{tid}/clarifications")
 def resolve_clarification(request: Request, tid: int, key: str = F(...), how: str = F(...), note: str = F("")):
     from urllib.parse import quote
