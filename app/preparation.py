@@ -971,7 +971,73 @@ def amount_in_words(text: str) -> str | None:
     return out + " only"
 
 
-def _resolve_derived(f: Field, tf: dict[str, TenderFact], responses: dict[str, Response], facts=None) -> dict:
+def _canonical_fin(f: Field, fin: dict, legacy) -> dict | None:
+    """I01: a prescribed FIN cell from the canonical financial matrix (financials.assess): the tender's required years,
+    recovered figures with their statement page, contradicted figures withheld (blank in the clean form, the reason in
+    review), repeated figures kept with a 'verify' note, construction turnover only when evidenced. None when the
+    matrix says nothing about this cell (the existing binding then stands)."""
+    from . import financials as fin_mod
+    hint = f.attribute_hint or ""
+    if hint == "calc:avg_turnover":
+        if fin.get("average_turnover") is not None:
+            return dict(status="populated", value=binding.fmt(fin["average_turnover"]), refs=[], reason=None,
+                        derivation=f"Average construction turnover over {fin['average_years']} year(s) (financial matrix)")
+        why = "; ".join(x.get("note") or "" for x in fin.get("turnover") or [] if x.get("note")) or "not every required year is established"
+        return dict(status="missing_evidence", value=None, refs=[], derivation=None, reason=f"Average withheld: {why}"[:400])
+    m = re.match(r"fin:(\w+)@(\d+)", hint)
+    if not m:
+        return None
+    metric, n = m.group(1), int(m.group(2))
+    if metric == "turnover" and re.search(r"revenue", f.label or "", re.I):
+        metric = "revenue"
+    sch = fin_mod.schedule(fin, "FIN-3.1")
+    cols = sch["columns"]
+    if n > len(cols):
+        return None if not cols else dict(status="not_applicable", value=None, refs=[], derivation=None,
+                                          reason=f"The tender requires {len(cols)} years of financial history")
+    year = cols[n - 1]["year"]
+    if metric == "year":
+        return dict(status="populated", value=str(year), refs=[], derivation=f"Financial year {year} (the tender's required periods)", reason=None)
+    if metric in ("turnover", "turnover_kes"):
+        t = next((x for x in fin.get("turnover") or [] if x["year"] == year), None)
+        if t is None:
+            return None
+        if t.get("value") is None:
+            return dict(status="conflicting_evidence" if t.get("state") == "withheld" else "missing_evidence", value=None, refs=[],
+                        derivation=None, reason=t.get("note") or f"{year}: construction turnover not on file")
+        if metric == "turnover_kes" and t.get("currency") not in (None, "KES"):
+            return None
+        return dict(status="populated", value=binding.fmt(t["value"]), refs=(legacy or {}).get("refs") or [], reason=None,
+                    derivation=f"{year} construction turnover (financial matrix)")
+    cell = (sch["rows"].get(metric) or [None] * len(cols))[n - 1]
+    if cell is None:
+        return None
+    if cell.get("state") in ("withheld",) or (cell.get("value") is None and cell.get("withheld_reason") and cell.get("state") != "missing"):
+        return dict(status="conflicting_evidence", value=None, refs=[f"fact:{x['fact_id']}" for x in cell.get("sources") or [] if x.get("fact_id")],
+                    derivation=None, reason=f"Withheld: {cell.get('withheld_reason')}"[:400])
+    if cell.get("value") is None:
+        return None
+    if cell.get("state") == "recovered":
+        src = next((x for x in reversed(cell.get("sources") or []) if x.get("method") == "statement_recovery"), {})
+        return dict(status="populated", value=binding.fmt(cell["value"]), refs=[f"document:{src.get('document_id')}#p{src.get('page')}"],
+                    derivation=f"Recovered from {src.get('filename')} p{src.get('page')}: \u201c{src.get('quote')}\u201d", reason=None)
+    out = dict(status="populated", value=binding.fmt(cell["value"]),
+               refs=(legacy or {}).get("refs") or [f"fact:{x['fact_id']}" for x in cell.get("sources") or [] if x.get("fact_id")],
+               derivation=(legacy or {}).get("derivation") or f"{year} {metric.replace('_', ' ')} (financial matrix)", reason=None)
+    if cell.get("verify"):
+        out.update(status="proposed", derivation=out["derivation"] + f" — verify: {cell['verify']}")
+    return out
+
+
+def _resolve_derived(f: Field, tf: dict[str, TenderFact], responses: dict[str, Response], facts=None, fin: dict | None = None) -> dict:
+    if fin is not None and ((f.attribute_hint or "").startswith("fin:") or f.attribute_hint == "calc:avg_turnover") \
+            and f.attribute_hint not in ("fin:years", "fin:currency"):
+        legacy = _resolve_derived(f, tf, responses, facts)
+        try:
+            got = _canonical_fin(f, fin, legacy)
+        except Exception:  # noqa: BLE001  (the matrix is unavailable: the existing binding stands)
+            got = None
+        return got or legacy
     label = f.label.lower()
     hint = f.attribute_hint or ""
     if hint.startswith("fin:") or hint == "calc:avg_turnover":
@@ -1365,6 +1431,13 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
             ctx["commitments"] = {x["key"]: x for x in _cm.build(s_cm, s_cm.get(Job, job_id))}
     except Exception:  # noqa: BLE001  (the commitment record is unavailable: the price waits, nothing is invented)
         ctx["commitments"] = {}
+    # I01: the prescribed FIN forms read the canonical financial matrix (checked, recovered, tender periods)
+    try:
+        from . import financials as _fin
+        with session_scope() as s_fin:
+            ctx["financial"] = _fin.assess(s_fin, s_fin.get(Job, job_id))
+    except Exception:  # noqa: BLE001
+        ctx["financial"] = None
     updates: dict[int, dict] = {}
     traces: dict[int, list] = {}
     recovered: list = []  # facts the Form Agent found in the original evidence, for the Company Master
@@ -1466,7 +1539,7 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
                     if form.instance_label else dict(status="missing_evidence", value=None, refs=[], derivation=None, reason="No equipment requirement identified")
                 _t(traces, "tender_master", f.id, updates[f.id])
             elif f.source_class == "derived":
-                updates[f.id] = _soften(_resolve_derived(f, tf, responses, facts), facts)
+                updates[f.id] = _soften(_resolve_derived(f, tf, responses, facts, ctx.get("financial")), facts)
                 _t(traces, "calculation", f.id, updates[f.id], candidates=_fin_candidates(f, facts))
             elif f.source_class == "generated":
                 updates[f.id] = dict(status="out_of_scope", value=None, refs=[], derivation=None, reason="Drafted by the Technical Agent (not part of Forms Lab)")
@@ -1694,7 +1767,13 @@ def _propagate(job_id: int, new_fact_ids: list[int], traces: dict | None = None)
             hint = f.attribute_hint or ""
             u = None
             if f.source_class == "derived" and (hint.startswith("fin:") or hint.startswith("calc:avg")):
-                u = _soften(_resolve_derived(f, tf, responses, facts), facts)
+                if "fin" not in locals():
+                    try:
+                        from . import financials as _fin
+                        fin = _fin.assess(s, job)
+                    except Exception:  # noqa: BLE001
+                        fin = None
+                u = _soften(_resolve_derived(f, tf, responses, facts, fin), facts)
             elif f.source_class == "company" and hint.startswith("company.") and a.status not in PREPARED:
                 hit = binding.company_attr(facts, hint.split(".", 1)[1])
                 if hit:

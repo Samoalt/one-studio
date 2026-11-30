@@ -104,10 +104,13 @@ def test_template_flow():
     assert a["FIN-3.1/total_assets_4"].status == "not_applicable"
     assert a["FIN-3.1/currency"].value.startswith("Kenya Shillings")
     assert a["FIN-3.1/revenue_1"].value == "337,338,776.00" and a["FIN-3.1/revenue_1"].status == "populated"  # reported revenue
-    # Construction turnover: reported revenue is proposed as the proxy, never shown as verified construction turnover
-    assert a["FIN-3.2/average"].value == "247,189,733.00" and a["FIN-3.2/average"].status == "proposed"  # (337.3m + 319.8m + 84.5m) / 3
-    assert a["FIN-3.2/amount_1"].status == "proposed" and "proposed as construction turnover" in a["FIN-3.2/amount_1"].derivation
-    assert a["FIN-3.2/fx_1"].value == "1.00" and a["FIN-3.2/kes_2"].value == "319,752,469.00"
+    # Construction turnover (integration I01, canonical financial matrix): reported revenue is never put in FIN-3.2 -
+    # not even as a proposal that would print in the draft - until construction turnover is evidenced or confirmed
+    assert a["FIN-3.2/average"].value is None and a["FIN-3.2/average"].status == "missing_evidence"
+    assert "Reported revenue, not evidenced as construction turnover" in a["FIN-3.2/average"].reason
+    assert a["FIN-3.2/amount_1"].value is None and a["FIN-3.2/amount_1"].status == "missing_evidence"
+    assert "construction" in a["FIN-3.2/amount_1"].reason
+    assert a["FIN-3.2/fx_1"].value == "1.00" and a["FIN-3.2/kes_2"].value is None
     assert a["FIN-3.2/amount_4"].status == "not_applicable"  # beyond the 3 years required
     # 2.4.1 knowledge feedback loop: 2023 current assets/liabilities are only in the statement text. The Form Agent
     # recovers them (quote verified), they join the Company Master as candidates, and working capital is recalculated.
