@@ -87,6 +87,9 @@ def _mock_criteria(user: str) -> dict:
     return {"criteria": out}
 
 
+INSTRUCTION = re.compile(r"\b(submit|provide|attach|enclose|complete|separate|form|per-?\s*\d|supporting|schedule|cv|curriculum)\b", re.I)
+
+
 def _from_tender_master(tf: dict) -> list[dict]:
     """Criteria implied by Tender Master facts (used for any category the tender pages did not yield)."""
     out = []
@@ -96,7 +99,8 @@ def _from_tender_master(tf: dict) -> list[dict]:
         if not req or len(role) > 60:
             continue
         yrs = re.search(r"(\d+)\s*(\+\s*)?years?", req, re.I)
-        quals = [q.strip() for q in re.split(r",| and |;", re.sub(r"\d+\s*(\+\s*)?years?.*", "", req, flags=re.I)) if q.strip()]
+        quals = [q.strip() for q in re.split(r",| and |;", re.sub(r"\d+\s*(\+\s*)?years?.*", "", req, flags=re.I)) if q.strip()
+                 and not INSTRUCTION.search(q)]  # 'submit PER-1 and a separate PER-2' is how to respond, not a qualification
         out.append(dict(category="personnel", subject=role.strip(), requirement=req.strip(),
                         rule={"min_years": float(yrs.group(1)) if yrs else None, "qualifications": quals},
                         source="tender_master", fact="key_personnel_requirements"))
@@ -108,8 +112,9 @@ def _from_tender_master(tf: dict) -> list[dict]:
                         rule={"quantity": int(q.group()) if q else None}, source="tender_master", fact="equipment_requirements"))
     if "financial_years_required" in tf:
         m = re.search(r"\d+", tf["financial_years_required"].value)
+        v = tf["financial_years_required"].value
         out.append(dict(category="financial", subject="audited financial statements",
-                        requirement=tf["financial_years_required"].value,
+                        requirement=f"Audited financial statements for {v.strip()} years" if re.fullmatch(r"\s*\d+\s*", v or "") else v,
                         rule={"period_years": int(m.group()) if m else None}, source="tender_master", fact="financial_years_required"))
     return out
 
@@ -185,6 +190,11 @@ def merge_master_criteria(tender_id: int) -> int:
         have = s.query(Criterion).filter_by(tender_id=tender_id).all()
         for c in _from_tender_master(tfd):
             same = [x for x in have if x.category == c["category"]]
+            mine = next((x for x in same if x.source == "tender_master" and x.subject.strip().lower() == c["subject"].strip().lower()), None)
+            if mine is not None:  # read again with the current rules (idempotent)
+                if mine.rule != c["rule"] or mine.requirement != c["requirement"]:
+                    mine.rule, mine.requirement = c["rule"], c["requirement"]
+                continue
             if c["category"] == "financial" and same:
                 continue
             if c["category"] == "personnel" and any(_same_role(x.subject, c["subject"]) for x in same):

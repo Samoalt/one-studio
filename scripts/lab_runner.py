@@ -269,6 +269,7 @@ def run_case(case_id, folder, dest):
 
 # ------------------------------------------------------------------ observing the actual PDF
 
+FORM_KEYS = {"form_of_tender", "per_1", "fin_3_1", "fin_3_2"}  # observed only on a rendered form, never on evidence titled after a requirement
 ORACLE_KEYS = [
     (r"form of tender(?!\s*secur)", "form_of_tender"), (r"\bPER-1\b|personnel schedule", "per_1"),
     (r"\bFIN-3\.1\b|financial situation", "fin_3_1"), (r"\bFIN-3\.2\b|average annual construction turnover", "fin_3_2"),
@@ -307,15 +308,33 @@ def observe(case_id, run, expected):
     records and the rendered PDF."""
     data, manifest, package = run["data"], run["manifest"], run["package"]
     vols = _volumes(manifest, package)
+    with session_scope() as s:
+        rows = s.query(Answer, Field, Form).join(Field, Answer.field_id == Field.id).join(Form, Field.form_id == Form.id) \
+            .filter(Answer.job_id == run["jid"]).all()
+        facts = [(f.attribute or "", f.entity_name or "", str(f.value or "")) for f in
+                 s.query(CompanyFact).filter_by(company_id=run["company_id"], superseded_in=None)]
+    form_role = {}  # the role a personnel form is for: its instance label, else the position it actually prints, else its bound role
+    for a, f, fm in rows:
+        if fm.instance_label:
+            form_role[fm.id] = fm.instance_label
+        elif re.search(r"position|role", f.label or "", re.I) and isinstance(a.value, str) and a.value.strip() and \
+                a.status in ("populated", "approved"):
+            form_role.setdefault(fm.id, a.value.strip())
+    for a, f, fm in rows:
+        if ":" in (f.decision_key or "") and _base(f.decision_key) == "key_personnel":
+            form_role.setdefault(fm.id, f.decision_key.split(":", 1)[1].replace("_", " "))
     arts = []
     for m in manifest["draft_pages"]:
         t, src = m["title"], m.get("source") or {}
         pages = _pages(m, vols)
         placeholder = bool(src.get("placeholder")) or any("to be inserted" in p[1][0].lower() for p in pages)
-        keys = [k for rx, k in ORACLE_KEYS if re.search(rx, t, re.I)]
+        keys = [k for rx, k in ORACLE_KEYS if re.search(rx, t, re.I)
+                and (k not in FORM_KEYS or re.fullmatch(r"form-\d+", m["key"]))]  # a CV titled '... submit PER-1 ...' is not PER-1
         mm = re.search(r"PER-2\b.*?—\s*([A-Z][\w ]+)$", t) or re.search(r"Personnel\s*·\s*([A-Z][\w ]+?):", t)
         if mm and "PER-2" in t:
             keys.append("per_2:" + slug(mm.group(1)))
+        elif "PER-2" in t and re.fullmatch(r"form-\d+", m["key"]) and form_role.get(int(m["key"].split("-")[1])):
+            keys.append("per_2:" + slug(form_role[int(m["key"].split("-")[1])]))
         me = re.search(r"\bEQU\b.*?—\s*(.+)$", t)
         if me:
             keys.append("equ:" + slug(me.group(1)))
@@ -342,11 +361,6 @@ def observe(case_id, run, expected):
             ambiguous.append(dict(key=k, candidates=cands))
     for k, h in aliases.items():
         arts += [dict(a, key=k, alias_of=h) for a in arts if a["key"] == h]
-    with session_scope() as s:
-        rows = s.query(Answer, Field, Form).join(Field, Answer.field_id == Field.id).join(Form, Field.form_id == Form.id) \
-            .filter(Answer.job_id == run["jid"]).all()
-        facts = [(f.attribute or "", f.entity_name or "", str(f.value or "")) for f in
-                 s.query(CompanyFact).filter_by(company_id=run["company_id"], superseded_in=None)]
     by_form = {int(m["key"].split("-")[1]): m for m in manifest["draft_pages"] if re.fullmatch(r"form-\d+", m["key"])}
 
     def form_pages(form_id):
@@ -371,7 +385,7 @@ def observe(case_id, run, expected):
             return [x for x in rows if (x[1].attribute_hint or "").split(",")[0].strip() == key]
         if key.startswith("person:"):
             role, attr = key[7:].split(".", 1)
-            return [x for x in rows if x[2].instance_label and set(role.split("_")) <= set(slug(x[2].instance_label).split("_"))
+            return [x for x in rows if form_role.get(x[2].id) and set(role.split("_")) <= set(slug(form_role[x[2].id]).split("_"))
                     and attr.split("_")[0] in x[1].label.lower()]
         if key.startswith("equ:"):
             item, attr = key[4:].split(".", 1)

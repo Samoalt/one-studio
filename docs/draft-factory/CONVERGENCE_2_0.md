@@ -239,3 +239,47 @@ These corrections stay within the existing runner and the frozen 2.0 scope.
 **Regression tests (`tests/test_zlab_live_defects.py`):** AI-shaped PER-2 and EQU forms with text-type person decisions (two PER-2s, correct position, name and qualification, EQU type) and a tender with conflicting security amounts (no settled amount, no enclosure claim, conflict recognised by the observer).
 
 **Suites:** SQLite 169 passed and 1 skipped; PostgreSQL 169 passed and 1 skipped on two fresh databases (one earlier run had a single failure that did not recur and is being watched); QS 61 passed; independent assurance 93 OK.
+
+## 12. Second live construction audit (638a1f1) – requirement register, evidence classification, observer
+
+Every fix below was reproduced and verified against the audited `lab.db` itself, resumed with no AI. The usage ledger is unchanged: 10 calls, USD 0.041372.
+
+| # | Audit finding | Root cause | Fix (universal) |
+|---|---|---|---|
+| 1 | Zero criteria; only 2 requirements reported | The laboratory never completed Stage A (its `price_boq` question was unanswered), so preparation – which turns Tender Master facts into criteria – never ran. `deterministic_refresh` did not include that step. | `deterministic_refresh` now runs `merge_master_criteria` (no AI). Tender Master criteria are read again with the current rules. Response instructions ("submit PER-1 and a separate PER-2") are no longer taken as qualifications, and a bare year count becomes "Audited financial statements for N years". |
+| 1 | Methodology, programme and BoQ requirements missing | No reader for them | `requirements.deliverables` reads them from the instruction that asks for them (the item must be the object of submit, provide, attach, furnish or enclose). Each becomes a register row routed to the Technical or Pricing studio, and is never a duplicate of an existing row. |
+| 2 | EQU blank on the tender's own form | The AI classified its fields as decisions; equipment binding read only template hints | On an equipment instance form, a field whose wording asks for quantity, ownership, owner, make, model, capacity, year or location reads that item's equipment-register entry. |
+| 3 | Construction turnover printed as revenue; FIN-3.2 blank | Extracted under the generic name `turnover` | `binding.fin_metric`: the label printed in the fact's own evidence decides the measure. "Construction turnover" counts as construction turnover only, never as total revenue. The regression guard withdraws an answer whose evidence now names another measure, and kept answers read from the Company Master are no longer fed back as new facts (this had created revenue facts in a second run). |
+| 4 | accounts.pdf untyped, not attached | "Audited statements 2024" matched no type pattern and no year pattern; deterministic refresh never typed documents | The audited-accounts pattern and file-name hint are broadened, and the "statements YYYY" year is read. `deterministic_refresh` types the vault (`evidence.autofill`; confirmed types are never overwritten). |
+| – | B. Example's CV was the Architect's page (found while verifying) | A person was matched by name tokens; "B. Example" reduced to "example", which also appears in the employer's name | A name with initials or a single word is matched as the whole name. |
+| 5 | Architect PER-2 and BArch were false negatives | The observer relied on `instance_label` | The observer takes a personnel form's role from its instance label, else the position the form actually prints, else the role it is bound to. Form-code keys (PER-1, FIN-3.x, Form of Tender) are observed only on a rendered form, never on evidence whose title quotes a requirement. |
+
+**Result of the resumed audited database (no AI):** 19/22.
+- The only remaining failures are methodology, programme and BoQ production. Those workflows were not initiated (technical) or cannot be initiated (pricing: no rate book in the corpus, A10). This is not an engine result.
+- The draft is now 26 pages and includes the audited statements, each person's own CV, and the populated EQU and FIN-3.2 (average KES 1,800,000). The compliance index now lists the three routed deliverables.
+- FIN-3.1 2024 total assets stays withheld: the synthetic statement does not balance (1,000,000 ≠ 200,000 + 900,000).
+
+**What a fresh live run would add:** the laboratory still does not answer `price_boq`, so it never starts the product's own preparation pass, including the AI page reading of qualification criteria. Making it do so is a lab change that triggers paid AI analysis. It is deliberately not made in this round, and it should be the next live run's decision.
+
+**Regression tests** (`tests/test_zlab_live_defects.py`, built on the live database's own shape):
+- requirements become the register;
+- EQU binds on the tender's own form;
+- documents are typed;
+- deliverables are routed;
+- construction turnover is classified correctly and not fed back as revenue on a second run;
+- each CV is matched to its own person;
+- audited statements are classified and their years read.
+
+**Suites:**
+- SQLite: 173 passed, 1 skipped.
+- PostgreSQL: 173 passed, 1 skipped, on two fresh databases.
+- QS: 61 passed.
+- Independent assurance: 93 OK.
+
+### Release register (open items carried to release)
+
+| ID | Item | Status |
+|---|---|---|
+| R-01 | Intermittent PostgreSQL failure in an execution-assembly test (seen once at 638a1f1; not reproduced in 5 later fresh-database runs). Lead, unconfirmed: the server log shows `uq_evidence_unit_rev` duplicate-key errors from concurrent evidence-unit revisions. | Open – must be root-caused before release |
+| R-02 | Laboratory Stage A completion (`price_boq`) and the AI criteria pass on fresh live runs | Open – needs a paid live run; decision pending |
+| R-03 | Technical and pricing workflows not qualified (not initiated; no rate book) | Open – A10 fixtures outstanding |

@@ -75,6 +75,19 @@ def _tokens(v: str) -> set:
     return {w for w in re.findall(r"[a-z]{3,}", (v or "").lower())} - {"the", "and", "for", "ltd", "limited", "company"}
 
 
+def _names_person(text: str, name: str, tokens: set | None = None) -> bool:
+    """A page names this person. A name with initials or a single word ('B. Example', 'Wanjiku') is matched as the whole
+    name, so a shared surname or a word in the employer's name never makes another person's CV theirs."""
+    tokens = _tokens(name) if tokens is None else tokens
+    parts = re.findall(r"[A-Za-z]+", name or "")
+    if len(tokens) >= 2 and not any(len(x) == 1 for x in parts):
+        return len(_tokens(text) & tokens) >= 2
+    if not parts:
+        return False
+    rx = r"\b" + r"[\s.,]*".join(re.escape(x) + (r"\.?" if len(x) == 1 else "") for x in parts) + r"\b"
+    return bool(re.search(rx, text or "", re.I))
+
+
 GENERIC_PROJECT = {"proposed", "construction", "residential", "commercial", "building", "buildings", "works", "work", "project",
                    "projects", "apartments", "apartment", "units", "unit", "bedroom", "studio", "modern", "phase", "county",
                    "nairobi", "kenya", "road", "development", "developments", "completion", "contract", "erection", "completed",
@@ -161,7 +174,8 @@ def _page_kinds(d: Document) -> list:
     return kinds
 
 
-YEAR_ENDED = re.compile(r"(?:year|period)\s+ended[^.]{0,40}?((?:19|20)\d{2})|(?:31(?:st)?\s+)?december,?\s+((?:19|20)\d{2})\s*$", re.I | re.M)
+YEAR_ENDED = re.compile(r"(?:year|period)\s+ended[^.]{0,40}?((?:19|20)\d{2})|(?:31(?:st)?\s+)?december,?\s+((?:19|20)\d{2})\s*$|"
+                        r"(?:audited\s+)?(?:financial\s+)?(?:statements|accounts)\s+(?:for\s+(?:the\s+)?(?:financial\s+)?(?:year\s+)?)?((?:19|20)\d{2})\b", re.I | re.M)
 
 
 def _audited_runs(did: int, pages: list[str], kinds: list) -> list[tuple]:
@@ -171,7 +185,7 @@ def _audited_runs(did: int, pages: list[str], kinds: list) -> list[tuple]:
     for i, k in enumerate(kinds):
         text = pages[i] or ""
         m = YEAR_ENDED.search(text[:1500])
-        y = (m.group(1) or m.group(2)) if m else None
+        y = next((g for g in m.groups() if g), None) if m else None
         if k == "audited_accounts":
             if cur and (not y or y == cur[3]) and i - cur[2] <= 1:
                 cur[2] = i + 1
@@ -335,10 +349,13 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
         elif e.kind == "person":
             names = _tokens(e.name)
             found = False
+
+            def naming(text, _n=e.name, _t=names):
+                return _names_person(text, _n, _t)
             for did, d in docs.items():
                 pages = _pages(d)
                 for i, k in enumerate(kinds[did]):
-                    if k in ("cv", "professional_certificate") and len(_tokens(pages[i][:1500]) & names) >= min(2, len(names)):
+                    if k in ("cv", "professional_certificate") and naming(pages[i][:1500]):
                         b = _run(pages, i + 1, {k}, 8 if k == "cv" else 2)
                         if k == "cv":
                             own = [p for p in loc.get(did, set()) if i + 1 <= p <= i + 12]
@@ -350,7 +367,7 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
                 for did, pgs in loc.items():
                     pages = _pages(docs[did])
                     cvp = sorted(p for p in pgs if 0 < p <= len(pages) and CV_MARKERS.search(pages[p - 1] or "")
-                                 and len(_tokens(pages[p - 1]) & names) >= min(2, len(names)))
+                                 and naming(pages[p - 1]))
                     if cvp:
                         add(e, "cv", did, cvp[0], cvp[-1], "original", "company_master", [f.id for f in fs],
                             f"pages carrying {e.name}'s personal details, education and experience (a CV without its heading)")
@@ -811,6 +828,19 @@ def obligations(s, job: Job) -> tuple[list[dict], dict]:
                          text=text, page=p["page"], document_id=p.get("document_id"), clause=parse_clause(text),
                          category="personnel", subject=p["role"], rule={"level": p["level"]}, from_tender_text=True))
         added.append(text)
+    # 2.0: the methodology, work programme and priced bill of quantities the tender asks for - met by the Technical and
+    # Pricing studios. Read from the sentence that asks for them; never duplicated when the register already holds one.
+    before = list(rows)
+    for d in reg.get("deliverables") or []:
+        rx = next(x for k, _n, x in treq.DELIVERABLES if k == d["key"])
+        if any(re.search(rx, r["text"] or "", re.I) for r in before):
+            continue
+        wf = "pricing" if d["key"] == "boq" else "technical"
+        text = f"{d['name']} (the tender asks: \"{d['text']}\")"
+        rows.append(dict(key=digest("dlv", job.tender_id, d["key"]), label=d["name"], stage="qualification", text=text, page=d["page"],
+                         document_id=d.get("document_id"), clause=dict(parse_clause(d["name"]), workflow=wf), category=None,
+                         deliverable=d["key"], from_tender_text=True))
+        added.append(d["name"])
     # completeness: every labelled row printed in the tender is in the register; every summarised item is accounted for
     labels = [r["label"] for r in checklist]
     numbers = sorted(int(re.sub(r"\D", "", x)) for x in labels)

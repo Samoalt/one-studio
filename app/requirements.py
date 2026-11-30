@@ -308,10 +308,37 @@ def submission_rules(pages: list[str]) -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------ deliverables produced in other studios
+
+DELIVERABLES = [("methodology", "Works methodology", r"\b(?:works?\s*|construction\s*)?methodology|\bmethod\s*statement"),
+                ("programme", "Work programme", r"\bworks?\s*programme|\bprogramme\s*of\s*works|\bbar\s*chart|\bgantt"),
+                ("boq", "Priced bill of quantities", r"\bbills?\s*of\s*quantities|\bboq\b")]
+DELIVER_VERB = re.compile(r"\b(provide|submit|attach|furnish|enclose)\b(?!\s+that)", re.I)
+
+
+def deliverables(pages: list[str]) -> list[dict]:
+    """[{key, name, text, page}] - the methodology, work programme and priced bill of quantities a tender tells the bidder
+    to submit: the item is the object of the instruction ('Provide works methodology, work programme and completed bill
+    of quantities'), not a passing mention. Each once, first mention. Met by the Technical and Pricing studios."""
+    out, seen = [], set()
+    for pg, page in enumerate(pages or [], 1):
+        flat = re.sub(r"\s+", " ", page or "")
+        for sent in re.split(r"(?<=[.;])\s+", flat):
+            if _is_toc(sent) or re.search(r"\bdo\s+not\b|evaluator|for\s+official\s+use", sent, re.I):
+                continue
+            for v in DELIVER_VERB.finditer(sent):
+                obj = sent[v.end(): v.end() + 160]
+                for key, name, rx in DELIVERABLES:
+                    if key not in seen and re.search(rx, obj, re.I):
+                        seen.add(key)
+                        out.append(dict(key=key, name=name, text=readable(sent)[:300], page=pg))
+    return out
+
+
 def read(pages: list[str]) -> dict:
     """The whole register for one tender document."""
     return dict(mandatory=mandatory(pages), scorecard=scorecard(pages), personnel=personnel(pages), equipment=equipment(pages),
-                submission=submission_rules(pages))
+                submission=submission_rules(pages), deliverables=deliverables(pages))
 
 
 _CACHE: dict = {}
@@ -331,10 +358,10 @@ def read_tender(s, tender_id: int) -> dict:
     """The register over a tender's documents (the main document first; the richest reading of each part wins)."""
     from .models import Document
     best = dict(mandatory=[], scorecard=dict(parameters=[], total=None, stated_total=None, minimum_pct=None, page=None),
-                personnel=[], equipment=[], submission=[], document_id=None)
+                personnel=[], equipment=[], submission=[], deliverables=[], document_id=None)
     for d in s.query(Document).filter_by(owner_type="tender", owner_id=tender_id).order_by(Document.id).all():
         r = read_document(d)
-        for k in ("mandatory", "personnel", "equipment", "submission"):
+        for k in ("mandatory", "personnel", "equipment", "submission", "deliverables"):
             if len(r[k]) > len(best[k]):
                 best[k] = [dict(x, document_id=d.id) for x in r[k]]
         if len(r["scorecard"]["parameters"]) > len(best["scorecard"]["parameters"]):

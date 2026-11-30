@@ -417,6 +417,19 @@ def _rows_to_list(rows) -> list[dict]:
     return [{c["column"]: c["value"] for c in r.get("cells", [])} for r in rows or []]
 
 
+EQUIPMENT_LABELS = [("quantity", r"quantity|number\s*of\s*(units|items)|\bno\.?\s*of\s*units|units\s*(available|offered)"),
+                    ("ownership", r"ownership|owned\s*(or|/)\s*(hired|leased|rented)|source\s*of\s*(the\s*)?equipment|owned,?\s*leased"),
+                    ("owner", r"^\s*(name\s*of\s*)?owner\b|lessor"), ("manufacturer", r"manufacturer|^\s*make\b"),
+                    ("model", r"\bmodel\b"), ("capacity", r"capacity"), ("year_of_manufacture", r"year\s*of\s*manufacture"),
+                    ("location", r"current\s*location|^\s*location\b")]
+
+
+def _equipment_label_attr(f: Field) -> str | None:
+    """The equipment-register attribute a field's own wording asks for (on any form wording)."""
+    lab = re.sub(r"[:*]+\s*$", "", f.label or "")
+    return next((a for a, rx in EQUIPMENT_LABELS if re.search(rx, lab, re.I)), None)
+
+
 def _equipment_attr(f: Field, form: Form, facts) -> dict:
     """One attribute of the equipment register entry matching this Equipment form's item (2.5)."""
     item = re.sub(r"\s*\(required:.*\)$", "", form.instance_label or "")
@@ -1622,6 +1635,14 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
                 updates[f.id] = dict(status="populated", value=re.sub(r"\s*\(required:.*\)$", "", form.instance_label), refs=[f"tender:{job.tender_id}"],
                                      derivation="The equipment item this form is for (the tender's requirement)", reason=None)
                 continue
+            eq_attr = _equipment_label_attr(f) if (form.instance_key or "").startswith("equipment:") and form.instance_label and \
+                not (f.attribute_hint or "").startswith(("equipment.", "instance:", "records:")) else None
+            if eq_attr:  # 2.0 L04: a tender's own equipment form, whatever its fields were classified as - the item's register entry
+                got_eq = _equipment_attr(type("F", (), {"attribute_hint": f"equipment.{eq_attr}"})(), form, facts)
+                if got_eq["status"] != "missing_evidence" or f.id not in updates or updates[f.id].get("status") not in PREPARED:
+                    updates[f.id] = got_eq
+                    _t(traces, "company_master", f.id, got_eq)
+                continue
             if f.source_class == "tender":
                 updates[f.id] = _resolve_tender_field(f, tf)
                 _t(traces, "tender_master", f.id, updates[f.id])
@@ -1725,6 +1746,7 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
         doc_ids = {d.id for d in s.query(Document).filter_by(owner_type="company", owner_id=job.company_id).all()}
     for u in updates.values():
         u.pop("_evidence", None)
+    facts_by_id = {x.id: x for x in facts}
     with session_scope() as s:
         for fid, u in updates.items():
             a = s.query(Answer).filter_by(job_id=job_id, field_id=fid).first()
@@ -1735,7 +1757,7 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
                 continue
             tr = traces.get(fid, [])
             f = s.get(Field, fid)
-            keep = _regression_guard(a, u, f, fact_ids, response_ids, doc_ids)
+            keep = _regression_guard(a, u, f, fact_ids, response_ids, doc_ids, facts_by_id)
             if keep:
                 tr.append({"step": "regression_guard", "status": a.status, "value": _short(a.value), "note": keep,
                            "rejected": {"status": u["status"], "reason": u.get("reason")}})
@@ -1790,6 +1812,8 @@ def _as_fact(f: Field, value, refs, facts, company_name, verified: bool):
     ev = {"document_id": int(doc.split(":")[1]) if doc and doc.split(":")[1].isdigit() else None,
           "page": int(doc.split(":p")[-1]) if doc and doc.split(":p")[-1].isdigit() else None, "excerpt": None,
           "method": "form_agent_retrieval" if verified else "restored_answer", "verified": verified}
+    if verified and ev["document_id"] is None and refs and all(str(r).startswith(("fact:", "calc:", "tender:")) for r in refs):
+        return None  # a kept answer read from the Company Master itself: nothing new was recovered from the evidence
     m = re.match(r"fin:(\w+)@(\d+)", hint)
     if m and f.source_class == "derived" and binding.num(value) is not None:
         metric = m.group(1)
@@ -1900,8 +1924,21 @@ def _evidence_stands(refs: list[str], fact_ids: set, doc_ids: set | None) -> boo
     return all(doc_ids is None or (r.split(":")[1].isdigit() and int(r.split(":")[1]) in doc_ids) for r in doc)
 
 
+def _measure_changed(f: Field, refs: list, facts_by_id: dict) -> bool:
+    """A financial answer whose cited facts now read as another measure than the field asks for."""
+    m = re.match(r"fin:(\w+)@\d+", f.attribute_hint or "")
+    if not m or m.group(1) not in binding.FIN_ALIASES:
+        return False
+    for r in refs:
+        if r.startswith("fact:") and r[5:].isdigit() and (fx := facts_by_id.get(int(r[5:]))) is not None:
+            got = binding.fin_metric(fx)
+            if got and got != m.group(1):
+                return True
+    return False
+
+
 def _regression_guard(a: Answer, u: dict, f: Field, fact_ids: set, response_ids: set | None = None,
-                      doc_ids: set | None = None) -> str | None:
+                      doc_ids: set | None = None, facts_by_id: dict | None = None) -> str | None:
     """Previously verified answers cannot silently disappear. Returns why the old answer is kept, or None."""
     if a.status not in ("populated", "approved") or a.value in (None, ""):
         return None
@@ -1922,6 +1959,8 @@ def _regression_guard(a: Answer, u: dict, f: Field, fact_ids: set, response_ids:
     if u["status"] == "failed_validation" and "Examiner" in (u.get("reason") or ""):
         return None  # the Examiner proved the old answer wrong: withdraw it, with the reason recorded
     if f.source_class in ("company", "derived", "tender") and _evidence_stands(refs, fact_ids, doc_ids):
+        if facts_by_id and _measure_changed(f, refs, facts_by_id):
+            return None  # the evidence names a different measure (e.g. construction turnover, not total revenue): withdraw
         return "Kept the previous answer: its evidence is still on file, but this run did not find it"
     if f.source_class in ("decision", "authorisation") and response_ids is not None:
         # e.g. the representative's telephone: same person still selected, same evidence still on file
@@ -2318,9 +2357,10 @@ def prepare_rerun(job_id: int, task_id: int | None = None, progress=None) -> dic
 def deterministic_refresh(job_id: int, progress=None) -> dict:
     """2.0: every part of Refresh intelligence that needs no AI, with the current rules - the validated form templates
     (PER-1, EQU, CON-2, FIN-3.x ... located on the tender's own pages), the form register (one form per canonical key,
-    evaluator and post-award forms set aside), the repeat-form instances (one PER-2 per role, one EQU per item), then
+    evaluator and post-award forms set aside), the Tender Master requirements as criteria, the repeat-form instances (one PER-2 per role, one EQU per item), then
     every field binding again (Recompile). Customer answers and edits are kept: an edit made on a form that a validated
-    template replaces moves to the same field of the template form. No AI calls, no criteria re-reading."""
+    template replaces moves to the same field of the template form. No AI calls: the tender pages are not re-read by
+    the model; requirements already extracted (Tender Master facts) become criteria deterministically."""
     from .form_register import apply as register_forms, canonical
     from .instances import compile_instances
     from .template_engine import apply_templates
@@ -2334,13 +2374,17 @@ def deterministic_refresh(job_id: int, progress=None) -> dict:
             fm = f.form
             edited[(fm.id, f.id)] = (canonical(fm.code or "", fm.title or "", fm.template_family or fm.family), norm(f.label), a.value, a.status,
                                      list(a.source_refs or []), a.reason)
-    from . import registry_reader
+    from . import evidence as ev, registry_reader
     with session_scope() as s:
         report = {"registry": registry_reader.apply(s, s.get(Job, job_id).company_id)}  # CR12 officers and shareholding, read
+        # the evidence vault: each company document's type and dates, from its file name and text (never a confirmed one)
+        report["documents_typed"] = sum(1 for d in ev.vault_docs(s, s.get(Job, job_id).company_id) if ev.autofill(s, d))
     if progress:
         progress("Applying the validated form templates and the form register (no AI)")
     report["templates"] = apply_templates(tid)
     report["form_register"] = {k: len(v) for k, v in register_forms(tid).items()}
+    from .criteria import merge_master_criteria
+    report["criteria_from_tender_master"] = merge_master_criteria(tid)  # extracted requirements become criteria (no AI)
     report["instances"] = compile_instances(job_id)
     carried = 0
     with session_scope() as s:

@@ -46,6 +46,22 @@ FIN_ALIASES = {
     "operating_cash_flow": ["operating_cash_flow", "cash_flow_from_operating_activities", "cash_from_operations",
                             "net_cash_from_operating_activities"],
 }
+# 2.0: the evidence names the measure. A figure extracted under a generic name ("turnover") whose verbatim line labels it
+# construction or contract turnover is construction turnover - and is then NOT total revenue (a part, not the whole).
+CONSTRUCTION_LABEL = re.compile(r"construction\s*(?:works?\s*)?(?:turn\s*-?\s*over|revenue|income)|turn\s*-?\s*over\s*\(?\s*(?:from\s*)?construction|"
+                                r"contracts?\s*(?:revenue|turn\s*-?\s*over)|revenue\s*from\s*construction", re.I)
+
+
+def fin_metric(f) -> str | None:
+    """The financial measure a fact states: its attribute, corrected by the label printed in its own evidence."""
+    metric = next((m for m, aliases in FIN_ALIASES.items() if f.attribute in aliases), None)
+    if metric == "revenue":
+        label = re.split(r"[:=]|\d", getattr(f, "excerpt", None) or "", maxsplit=1)[0]
+        if CONSTRUCTION_LABEL.search(label):
+            return "construction_turnover"
+    return metric
+
+
 CONFLICT_TOLERANCE = 0.005  # figures for the same year and metric that differ by more than 0.5% are a conflict
 
 
@@ -132,11 +148,12 @@ def periods(facts) -> list[dict]:
                 p["year"] = int(m.group())
         if f.attribute == "currency":
             p["currency"] = f.value
-        for metric, aliases in FIN_ALIASES.items():
-            if f.attribute in aliases and num(f.value) is not None:
-                p["cands"].setdefault(metric, []).append((num(f.value), f.id, f.entity_name))
-                if not p["currency"] and re.search(r"kes|ksh|shilling", f.value or "", re.I):
-                    p["currency"] = "KES"
+        metric = fin_metric(f)
+        if metric and num(f.value) is not None:
+            p["cands"].setdefault(metric, []).append((num(f.value), f.id, f.entity_name))
+        if metric:
+            if not p["currency"] and re.search(r"kes|ksh|shilling", f.value or "", re.I):
+                p["currency"] = "KES"
     merged: dict = {}
     for p in [p for p in by.values() if p["year"]]:
         m = merged.setdefault(p["year"], {"label": str(p["year"]), "values": {}, "candidates": {}, "conflicts": {},

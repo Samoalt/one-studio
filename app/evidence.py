@@ -43,7 +43,7 @@ TYPES = {
                         r"business permit|trade licen[cs]e|single business", "calendar_year"),
     "agpo": ("AGPO certificate", r"\bagpo\b|access to government procurement opportunities",
              r"\bagpo\b|access to government procurement", 24),
-    "audited_accounts": ("Audited financial statements", r"audited (financial statements|accounts)|independent auditor'?s report|report of the independent auditor",
+    "audited_accounts": ("Audited financial statements", r"audited\s+(?:financial\s+)?(?:statements|accounts)|independent auditor'?s report|report of the independent auditor",
                          r"audited (financial|accounts|statements)|financial statements", None),
     "bank_statement": ("Bank statements", r"bank statement|statement of account", r"bank statements?", None),
     "power_of_attorney": ("Power of attorney", r"power of attorney", r"power of attorney", None),
@@ -67,7 +67,7 @@ TYPES = {
 }
 NAME_HINTS = {  # how people name the files (checked on the file name only)
     "company_profile": r"\bprofile\b", "tax_compliance": r"\btcc\b|tax.?compliance", "cv": r"\bcv\b|resume|curriculum",
-    "kra_pin": r"\bpin\b", "business_permit": r"\bpermit\b|\bsbp\b", "audited_accounts": r"audited|financials?|\bafs\b",
+    "kra_pin": r"\bpin\b", "business_permit": r"\bpermit\b|\bsbp\b", "audited_accounts": r"audited|financials?|\bafs\b|\baccounts\b",
     "completion_certificate": r"completion|reference", "equipment_ownership": r"log ?book|hire", "cr12": r"\bcr\s?12\b",
     "nca_registration": r"\bnca\b(?!.*practi)", "nca_practising": r"practi[cs]ing", "agpo": r"\bagpo\b",
     "award_letter": r"award|\bloa\b", "bank_facility": r"overdraft|line.?of.?credit|facility", "jv_agreement": r"\bjv\b|joint.?venture", "power_of_attorney": r"\bpoa\b|power.?of.?attorney",
