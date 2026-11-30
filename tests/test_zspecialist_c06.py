@@ -73,7 +73,8 @@ def test_c06_every_document_renders_and_is_isolated(engine_url):  # noqa: F811
         sd.data(jid, org + 10_000)
     from app import specialist_outputs as so
     out = {o["output_id"]: o for o in so.outputs(jid, org)["outputs"]}
-    assert out[f"job{jid}:documents:grand-summary"]["artifact_key"] == "specialist-grand-summary"
+    gs = out[f"job{jid}:documents:grand-summary"]
+    assert gs["artifact_key"] is None and gs["placement"] == "editable"      # E1: the volume carries the one core page
 
 
 def test_c06_resource_register_from_a_real_proposal(engine_url):  # noqa: F811
