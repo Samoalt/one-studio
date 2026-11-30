@@ -1035,9 +1035,10 @@ def compose(data,sections,opt,stage='draft',fm=None):
                     part=e['part']; first_=len(pdf)+1; src=part['pdf']
                     t=dd.clean_title(part['title'])
                     label=t if kind in ('mandatory','qualification','evidence') else None
+                    trim=not part['key'].startswith(('evidence-','security'))  # Studio-prepared pages only, never original evidence
                     with fitz.open(stream=src,filetype='pdf') as original:
                         for i in range(len(original)):
-                            dd.place(pdf,original,i,label)
+                            dd.place(pdf,original,i,label,trim)
                             roles[len(pdf)-1]=(f"{no} - {TITLES[kind]}",label,True)
                     last=len(pdf)
                     mapping.append(dict(volume=vn,section=kind,key=part['key'],title=part['title'],page_from=first_,page_to=last,global_from=g+first_,global_to=g+last,sha256=sha(src),source=part.get('source',{})))

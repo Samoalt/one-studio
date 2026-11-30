@@ -385,14 +385,39 @@ def divider(pdf, no, title, items, br, note=""):
 FRAME = fitz.Rect(40, 66, W - 40, H - 58)
 
 
-def place(pdf, src, i, label=None):
-    """A source page placed whole, at its proportions, inside the frame of a new page of the same orientation."""
+def content_box(sp, pad=14):
+    """The area of a page that carries anything (text, drawings, images), padded; None for an empty page."""
+    r = fitz.Rect()
+    for b in sp.get_text("blocks"):
+        r |= fitz.Rect(b[:4])
+    for d in sp.get_drawings():
+        r |= d["rect"]
+    for img in sp.get_image_info():
+        r |= fitz.Rect(img["bbox"])
+    if r.is_empty or r.is_infinite:
+        return None
+    return fitz.Rect(r.x0 - pad, r.y0 - pad, r.x1 + pad, r.y1 + pad) & sp.rect
+
+
+def place(pdf, src, i, label=None, trim=False):
+    """A source page placed whole, at its proportions, inside the frame of a new page of the same orientation.
+    trim (Studio-prepared pages only, never original evidence): the page's own blank margins are dropped first, so a
+    prescribed form is not shrunk below readable size by the margins of its rendering; never enlarged."""
     sp = src[i]
     land = sp.rect.width > sp.rect.height
     pw, ph = (H, W) if land else (W, H)
     p = pdf.new_page(width=pw, height=ph)
     top = FRAME.y0 + (16 if label else 0)
     box = fitz.Rect(FRAME.x0, top, pw - (W - FRAME.x1), ph - (H - FRAME.y1))
+    clip = content_box(sp) if trim else None
+    if clip is not None and clip.width > 50 and clip.height > 50:
+        scale = min(box.width / clip.width, box.height / clip.height, 1.0)
+        full = min(box.width / sp.rect.width, box.height / sp.rect.height)
+        if scale > full * 1.03:   # only when it reads larger than the whole page would
+            w, h = clip.width * scale, clip.height * scale
+            x0 = box.x0 + (box.width - w) / 2
+            p.show_pdf_page(fitz.Rect(x0, box.y0, x0 + w, box.y0 + h), src, i, clip=clip)
+            return p
     p.show_pdf_page(box, src, i, keep_proportion=True)
     return p
 

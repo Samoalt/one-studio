@@ -696,6 +696,14 @@ def _resolve_decision_fields(job: Job, form: Form, fields: list[Field], response
             continue
         if hint == "records:team":
             team = {k: v for k, v in responses.items() if k.startswith("key_personnel:")}
+            if not team and ctx.get("roles"):
+                # I03: the schedule lists every role the tender requires before anyone is named - proposed (shown in the
+                # draft, still blocking execution) until the customer names the team
+                result[f.id] = dict(status="proposed", value=[{"Title of position": ro, "Name of candidate": "", "Duration of appointment": "",
+                                                               "Time commitment for this position": "", "Expected time schedule for this position": ""}
+                                                              for ro, _, _ in ctx["roles"]], refs=[],
+                                    derivation="Roles the tender requires; candidates to be named", reason="Awaiting the proposed project team")
+                continue
             if not team:
                 result[f.id] = dict(status="awaiting_decision", value=None, refs=[], derivation=None,
                                     reason="Awaiting the proposed project team")
@@ -1144,7 +1152,8 @@ def _examine(fields: list[Field], updates: dict, names: set[str]) -> None:
             if problems:
                 u["reason"] = "Examiner blanked cells: " + "; ".join(problems)[:600]
             rows = [r for r in u["value"] if isinstance(r, dict) and set(r) != {"_none"}]
-            if rows and len(f.columns or []) >= 3 and all(sum(1 for v in r.values() if str(v or "").strip()) <= 1 for r in rows):
+            team_shell = u["status"] == "proposed" and (f.attribute_hint or "") == "records:team"  # I03: required roles, names pending
+            if rows and not team_shell and len(f.columns or []) >= 3 and all(sum(1 for v in r.values() if str(v or "").strip()) <= 1 for r in rows):
                 u.update(status="missing_evidence", value=None,
                          reason="Record shell only: the rows name the item but none of its details are on file")
             continue
@@ -1246,7 +1255,7 @@ def required_roles(tf, crits, tender_id: int | None = None) -> list[tuple[str, s
     return out
 
 
-def build_proposals(facts, tf, crits, responses, tender_title: str) -> tuple[dict, dict]:
+def build_proposals(facts, tf, crits, responses, tender_title: str, tender_id: int | None = None) -> tuple[dict, dict]:
     """Studio's proposed tender response, prepared before the customer is asked anything.
 
     Returns (proposals by decision key, assessments) — assessments explain every recommendation."""
@@ -1259,7 +1268,7 @@ def build_proposals(facts, tf, crits, responses, tender_title: str) -> tuple[dic
     def is_taken(name: str) -> bool:  # 'Alexander Kimani Kangi' and 'Alexander Kimani Kanyi' are not offered twice
         w = {x for x in re.findall(r"[a-z]{4,}", name.lower())}
         return any(len(w & {x for x in re.findall(r"[a-z]{4,}", t.lower())}) >= 2 for t in taken)
-    roles = required_roles(tf, crits) or [("Contractor's Representative", "", {})]
+    roles = required_roles(tf, crits, tender_id) or [("Contractor's Representative", "", {})]
     for role, req, rule in roles:
         key = f"key_personnel:{_role_slug(role)}"
         ranked = matching.assess_people(role, req, rule, facts)
@@ -1415,6 +1424,7 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
 
     with session_scope() as s:
         job = s.get(Job, job_id)
+        tid_ = job.tender_id
         facts = snapshot_facts(s, job)
         tf = tender_facts(s, job.tender_id)
         tender = s.get(Tender, job.tender_id)
@@ -1440,10 +1450,10 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
                 plan.append((form, fields, form_applicable(form, responses), in_scope(job.mandate, form)))
         s.expunge_all()
 
-    props, assess = build_proposals(facts, tf, crits, responses, tender_title)
+    props, assess = build_proposals(facts, tf, crits, responses, tender_title, tid_)
     eff = {**props, **responses}  # a customer answer always outranks a proposal
     eff_q = _pseudo_questions(props, questions)
-    ctx = {"assess": assess, "crits": crits, "roles": required_roles(tf, crits)}
+    ctx = {"assess": assess, "crits": crits, "roles": required_roles(tf, crits, tid_)}
     # I02: the Form of Tender's price, words and discount come from the canonical tender commitments
     try:
         from . import commitments as _cm
@@ -1976,13 +1986,14 @@ def generate_questions(job_id: int) -> int:
     created = 0
     with session_scope() as s:
         job = s.get(Job, job_id)
+        tid_ = job.tender_id
         facts = snapshot_facts(s, job)
         tf = tender_facts(s, job.tender_id)
         crits = criteria_for(s, job.tender_id)
         responses = latest_responses(s, job_id)
         existing = {q.question_key: q for q in s.query(Question).filter_by(job_id=job_id).all()}
         tender_title = tf["tender_title"].value if "tender_title" in tf else s.get(Tender, job.tender_id).title
-        props, assess = build_proposals(facts, tf, crits, responses, tender_title)
+        props, assess = build_proposals(facts, tf, crits, responses, tender_title, tid_)
         people = _persons(facts)
         person_opts = [(n, f"{n} — {p.get('role', 'role not stated')}") for n, p in sorted(people.items())]
 
@@ -2033,7 +2044,7 @@ def generate_questions(job_id: int) -> int:
             by_key.setdefault("jv_partner", [])
 
         req_roles = {}
-        for role, req, _rule in required_roles(tf, crits):
+        for role, req, _rule in required_roles(tf, crits, tid_):
             req_roles[_role_slug(role)] = (role.strip(), req.strip())
             by_key.setdefault(f"key_personnel:{_role_slug(role)}", [])
         if "key_personnel" in by_key:  # generic CV/schedule fields belong to the first required role
