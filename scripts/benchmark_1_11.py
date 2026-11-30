@@ -1,4 +1,4 @@
-"""ONE STUDIO 1.11 integration acceptance: compile the Kajiado and Nyamache benchmark packages, write the actual draft
+"""ONE STUDIO 2.0 (and 1.11) acceptance: compile the Kajiado and Nyamache benchmark packages, write the actual draft
 PDFs, and report the six metrics separately. Optionally runs ChatGPT's independent assurance package (read-only).
 
     python scripts/benchmark_1_11.py OUT_DIR [--assurance PATH_TO_BRANCH_CHECKOUT]
@@ -102,28 +102,23 @@ def kajiado():
 
 
 def nyamache():
-    from app import form_register as fr, instances, submission as sub, template_engine as te
+    """The real Nyamache tender text with the forms as the 1.8.3 baseline held them (no validated templates), brought up
+    to date the way a live workspace is: Regenerate with 'Re-apply form rules' (the deterministic refresh, no AI)."""
+    from app import preparation as prep, submission as sub
     from app.db import session_scope
-    from app.models import Company, Document, Job, Tender
-    from tests.test_znyamache_forms import PAGES, _own_org
-    org = _own_org("benchmark@nyamache.example")
+    from app.models import Company, Job
+    from tests.test_znyamache_forms import _own_org, _tender
+    tid = _tender()
+    org = _own_org()
     with session_scope() as s:
         co = Company(org_id=org, name="Nyamache Benchmark Builders Ltd")
         s.add(co)
-        t = Tender(org_id=org, title="Proposed Nyamache Sub-County Hospital (benchmark)", reference="2682756-2026/2027", version=1, status="analysed")
-        s.add(t)
         s.flush()
-        s.add(Document(owner_type="tender", owner_id=t.id, filename="nyamache.pdf", path="/none", sha256="6" * 64, pages=PAGES,
-                       page_count=len(PAGES), status="extracted"))
-        j = Job(company_id=co.id, tender_id=t.id, company_master_version=1, tender_version=1, spend_limit_usd=5.0, office={})
+        j = Job(company_id=co.id, tender_id=tid, company_master_version=1, tender_version=1, spend_limit_usd=5.0, office={})
         s.add(j)
         s.flush()
-        tid, jid = t.id, j.id
-    te.apply_templates(tid)
-    fr.apply(tid)
-    instances.compile_instances(jid)
-    from app import preparation as prep
-    prep.resolve_fields(jid)   # the deterministic field pass: what Studio fills from the records before the customer answers
+        jid = j.id
+    prep.deterministic_refresh(jid)
     data, manifest, artifacts = sub.compile_package(jid, org, sub.default_options())
     return jid, data, manifest, artifacts
 

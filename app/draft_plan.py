@@ -37,6 +37,11 @@ FORM_KEYS = [  # requirement wording -> canonical form (an explicit code wins ov
     ("CODE OF ETHICS", r"code\s*of\s*ethics"), ("SD2", r"corrupt|fraudulent"), ("SD1", r"not\s*debarred"), ("CON-2", r"litigation"),
 ]
 STATE_ORDER = ["system", "blocked", "customer", "external", "proposed", "ready"]
+TITLE_EQUIV = {  # the tender's own form that does the job of a PPRA family, by its title
+    "PER-1": r"key\s*personnel\s*schedule|proposed\s*key\s*personnel|schedule\s*of\s*key\s*(?:personnel|staff)",
+    "PER-2": r"curriculum\s*vitae|resume\s*and\s*declaration",
+    "EQU": r"^\s*(?:contractor'?s\s*|schedule\s*of\s*)?(?:key\s*)?(?:equipment|plant)\b",
+}
 
 
 def _forms_for(text: str, forms: dict) -> list:
@@ -79,6 +84,13 @@ def plan(job_id: int, org_id: int) -> dict:
             by_key.setdefault(k, f)
             if f.template_family:
                 by_key[f.template_family] = f
+        # 2.0 WS3: a tender with its own personnel or equipment forms (KP-1 'Proposed Key Personnel Schedule', a CV form,
+        # an 'Equipment' schedule) answers with them - the PPRA family is not invented, and its absence is not a gap
+        for fam, rx in TITLE_EQUIV.items():
+            if by_key.get(fam) is None:
+                hit = next((f for f in forms_all if not f.instance_of and re.search(rx, f.title or "", re.I)), None)
+                if hit is not None:
+                    by_key[fam] = hit
         answers = {x.field_id: dict(status=x.status) for x in s.query(prep.Answer).filter_by(job_id=job_id).all()}
         cl = clar.for_tender(s, t.id)
         open_crit = [x for x in cl if x["open"] and x["severity"] == "critical"]
@@ -154,8 +166,9 @@ def plan(job_id: int, org_id: int) -> dict:
             elif cat == "equipment":
                 item = r.get("subject") or label.split("·")[-1].strip()
                 f = next((x for k, x in instances.items() if k == f"equipment:{re.sub(r'[^a-z0-9]+', '_', item.lower()).strip('_')[:50]}"), None)
-                if f is None and by_key.get("EQU") is not None and (by_key["EQU"].instance_label or "") == item:
-                    f = by_key["EQU"]
+                if f is None and by_key.get("EQU") is not None and ((by_key["EQU"].instance_label or "") == item
+                                                                     or by_key["EQU"].template_family != "EQU"):
+                    f = by_key["EQU"]  # the tender's own equipment schedule lists every item
                 outs.append(form_out("EQU", f, f"EQU — {item}"))
                 st = r["status"]
                 outs.append(out("original", f"Ownership or hire evidence — {item}", "ready" if st in ei.SATISFIED else "customer",
