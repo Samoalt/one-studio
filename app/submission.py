@@ -1197,7 +1197,14 @@ def compile_package(jid,org,opt,progress=None):
     if ia is not None:
         files['review/independent-quality-report.json']=json.dumps(ia,indent=2,ensure_ascii=False,default=str).encode()
         manifest['independent_assurance']=ia.get('summary')
-        files['review/manifest.json']=json.dumps(manifest,indent=2,ensure_ascii=False,default=str).encode()
+    # 2.0 WS7: the quality report of this revision - six measures, and the open items as actions by responsible party
+    from . import quality_report
+    with session_scope() as s_:
+        ans=[(a.status,a.value) for a in s_.query(Answer).filter_by(job_id=jid)]
+    quality=quality_report.report(data,manifest,ans)
+    manifest['quality']={k:quality[k] for k in ('measures','open_items_by_party','actions')}
+    files['review/quality-report.json']=json.dumps(quality,indent=2,ensure_ascii=False,default=str).encode()
+    files['review/manifest.json']=json.dumps(manifest,indent=2,ensure_ascii=False,default=str).encode()
     artifacts={'draft.zip':make_zip(files),'draft-examiner-report.pdf':files['review/examiner-report.pdf']}
     artifacts.update({f'draft-{x["name"]}':x['pdf'] for x in draft})
     artifacts.update({f'execution-{x["name"]}':x['pdf'] for x in execution})

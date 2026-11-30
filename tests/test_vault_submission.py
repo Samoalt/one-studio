@@ -184,6 +184,14 @@ def test_kajiado_draft_package(engine_url, capsys):
     with session_scope() as s:
         assert sub.outdated(s.get(SubmissionRevision, rid)) == "Compiled by 1.9.0+core2.6.3"
     assert "This draft is outdated" in client.get(f"/jobs/{jid}/submission?rid={rid}").text
+    page = client.get(f"/jobs/{jid}/submission?rid={rid2}&panel=actions").text
+    assert "What remains, by who resolves it" in page and "Submission readiness" in page
+    with session_scope() as s:
+        q = s.get(SubmissionRevision, rid2).snapshot["manifest"]["quality"]
+        assert set(q["measures"]) == {"requirement_discovery", "production_planning", "document_production", "information_utilisation",
+                                      "rendered_verification", "submission_readiness"}
+        assert q["actions"] and all(a["party"] in ("studio", "contractor", "qs", "technical", "signatory", "procuring_entity") for a in q["actions"])
+        assert any(a["party"] == "qs" for a in q["actions"])  # the unapproved BoQ is the QS's action, not the contractor's
     vol = client.get(f"/jobs/{jid}/submission/{rid}/download/draft-volume-01.pdf")
     assert vol.status_code == 200
     if os.getenv("SAVE_DRAFT_PDF"):

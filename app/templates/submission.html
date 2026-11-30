@@ -29,9 +29,24 @@
   {% if compiled %}{% for v in manifest.draft_volumes %}<a class="btn secondary sm" href="{{ p }}draft-{{ v.name }}" data-view data-title="Working draft — {{ v.name }}" data-sub="Revision {{ revision.id }} · draft, not for submission">{{ ic('expand','sm') }} Preview {{ 'actual PDF' if manifest.draft_volumes|length == 1 else v.name }}</a>{% endfor %}
   <a class="btn ghost sm" href="{{ p }}draft.zip" download>{{ ic('download','sm') }} Download draft</a>{% endif %}
 </div>
-<div class="tabbar">{% for k, l in [('document','Document'),('design','Design'),('release','Final review & release'),('examiner','Examiner'),('versions','Draft versions')] %}<a href="?panel={{ k }}{{ '&rid=%s'|format(revision.id) if revision }}" class="{{ 'on' if panel == k }}">{{ l }}{% if k == 'examiner' and exam %} <span class="count">{{ exam.findings|selectattr('severity','in',['blocking','exception'])|list|length }}</span>{% endif %}</a>{% endfor %}</div>
+<div class="tabbar">{% for k, l in [('document','Document'),('actions','Quality & actions'),('design','Design'),('release','Final review & release'),('examiner','Examiner'),('versions','Draft versions')] %}<a href="?panel={{ k }}{{ '&rid=%s'|format(revision.id) if revision }}" class="{{ 'on' if panel == k }}">{{ l }}{% if k == 'actions' and manifest and manifest.quality %} <span class="count">{{ manifest.quality.actions|length }}</span>{% endif %}{% if k == 'examiner' and exam %} <span class="count">{{ exam.findings|selectattr('severity','in',['blocking','exception'])|list|length }}</span>{% endif %}</a>{% endfor %}</div>
 
-{% if panel == 'document' %}
+{% if panel == 'actions' %}
+{% if manifest and manifest.quality %}{% set q = manifest.quality %}{% set m = q.measures %}
+<div class="grid" style="grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px">
+  <div class="card kpi"><div class="lab">Requirement discovery</div><div class="big">{{ m.requirement_discovery.requirements }}</div><div class="small muted">requirements read from the tender</div></div>
+  <div class="card kpi"><div class="lab">Production planning</div><div class="big">{{ m.production_planning.requirements_planned }}/{{ m.production_planning.requirements }}</div><div class="small muted">requirements with a planned output · {{ m.production_planning.planned_outputs }} outputs</div></div>
+  <div class="card kpi"><div class="lab">Document production</div><div class="big">{{ m.document_production.produced_outputs }}/{{ m.document_production.planned_outputs }}</div><div class="small muted">{{ m.document_production.studio_gaps }} Studio production gap(s)</div></div>
+  <div class="card kpi"><div class="lab">Information utilisation</div><div class="big">{{ m.information_utilisation.filled }}/{{ m.information_utilisation.applicable_fields }}</div><div class="small muted">applicable fields filled</div></div>
+  <div class="card kpi"><div class="lab">Rendered verification</div><div class="big">{{ m.rendered_verification.text_verified_outputs }}</div><div class="small muted">outputs verified in the PDF · {{ m.rendered_verification.assembly_findings }} assembly finding(s){% if m.rendered_verification.independent %} · independent: {{ m.rendered_verification.independent.blocking_findings or 0 }} blocking{% endif %}</div></div>
+  <div class="card kpi"><div class="lab">Submission readiness</div><div class="big" style="font-size:20px">{{ 'Execution can be prepared' if m.submission_readiness.execution_preparable else 'Not ready' }}</div><div class="small muted">{{ m.submission_readiness.blocking_findings }} blocking item(s). A separate decision; nothing here certifies a submission.</div></div>
+</div>
+<div class="panel"><div class="panel-head"><h3>What remains, by who resolves it</h3><span class="sub">{% for p, n in q.open_items_by_party.items() if n %}{{ {'studio':'Studio','contractor':'Contractor','qs':'QS','technical':'Technical lead','signatory':'Signatory','procuring_entity':'Procuring entity'}[p] }} {{ n }}{{ ' · ' if not loop.last }}{% endfor %}</span></div>
+<div class="panel-body"><table class="small"><tr><th>Who</th><th>Action</th><th style="text-align:right">Items</th><th>For example</th></tr>
+{% for a in q.actions %}<tr><td>{{ a.party_label.split(' (')[0] }}{% if a.party == 'studio' %} <span class="chip chip-neutral">Studio defect</span>{% endif %}</td><td>{% if a.link %}<a href="{{ a.link }}">{{ a.title }}</a>{% else %}{{ a.title }}{% endif %}</td><td style="text-align:right">{{ a.count }}</td><td class="muted">{{ a.examples[:2]|join('; ')|truncate(140) }}</td></tr>{% endfor %}
+</table><p class="small muted">Studio defects are Studio's to fix and are never your task. The measures describe this revision only.</p></div></div>
+{% else %}<p class="muted">Regenerate the draft to see its quality report.</p>{% endif %}
+{% elif panel == 'document' %}
 {% if compiled %}
 {% set items = manifest.draft_pages %}
 <div class="trio" style="grid-template-columns:270px minmax(0,1fr) 310px">

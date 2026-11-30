@@ -36,6 +36,7 @@
 <div class="small" style="margin:-6px 0 12px">{% if price.value == want and not stale %}<span class="q-ok">reconciled</span> Form of Tender price = approved BoQ total ({{want}}).{% else %}<span class="q-missing">not reconciled</span> Form of Tender shows {{price.value}}; approved BoQ total is {{want}}.{% endif %}</div>{% endif %}
 {% if stale %}<div class="warn"><b>The approved tender price is out of date.</b> The BoQ has been re-priced since it was approved. Approve the latest run to update the Form of Tender.</div>{% endif %}
 
+{% if latest and latest.summary and not latest.summary.get('reconciliation') %}<div class="warn"><b>This BoQ was priced by an earlier QS engine</b> (run {{latest.id}}, before the bill structure and reconciliation existed): its bills, collections and grand-summary lines are not checked, so it cannot be approved and the draft shows it as provisional. Press <b>Price BoQ</b> below with the same rate book and document to price it again with the current engine; your QS decisions are remembered and reused.</div>{% endif %}
 {% if current and current.status in ('pending','running') %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Pricing the BoQ… a large tender takes a few minutes. This page refreshes itself.</div>{% endif %}
 {% if current and current.status == 'failed' %}<div class="err"><b>Pricing run {{current.id}} failed.</b> {{current.error}}</div>{% endif %}
 
