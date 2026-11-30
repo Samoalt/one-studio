@@ -462,6 +462,12 @@ def cv_inputs(jid,org,data):
         p=match[0]
         try: pdf,_=cvmod.render(cid,p['id'],org)
         except LookupError: continue
+        # inside the tender the page frame is the tender's: the CV's own running header and footer are dropped, so
+        # nothing is printed twice or shrunk below readable size
+        with fitz.open(stream=pdf,filetype='pdf') as src, fitz.open() as body:
+            for i in range(len(src)):
+                pg=body.new_page(width=595,height=740); pg.show_pdf_page(pg.rect,src,i,clip=fitz.Rect(0,62,595,802))
+            pdf=body.tobytes(garbage=3,deflate=True)
         out.append(dict(kind='forms',title=f'Curriculum vitae — {p["name"]} ({role})',key=f'cv-{slug}',pdf=pdf,
                         source={'id':f'cv-{slug}','producer':'cv','entity_id':p['id'],'company_id':cid,'role':role,'requirement_keys':list(keys)}))
         done.add(slug)
