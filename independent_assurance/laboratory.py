@@ -28,7 +28,15 @@ CASES={
    ("EQU — Equipment",["Equipment type","Quantity","Ownership"]),
    ("FIN-3.1 — Financial situation",["Total assets 2024","Total assets 2023","Total assets 2022","Currency"]),
    ("FIN-3.2 — Average annual construction turnover",["2024 construction turnover","2023 construction turnover","2022 construction turnover","Average"]),
-   ("Bill of Quantities",["Excavation | m3 | 100 | Rate ____ | Amount ____","Concrete | m3 | 25 | Rate ____ | Amount ____"]),
+   ("Bill of Quantities",{"bill":"BILL NO. 1: SUBSTRUCTURE","elements":[
+     ("ELEMENT 1: EXCAVATION AND EARTHWORKS",[
+       ("A","Excavate oversite average 150mm deep to remove vegetable soil and deposit on site","SM",400),
+       ("B","Excavate foundation trenches not exceeding 1.50m deep from reduced level","CM",100),
+       ("C","Return, fill and ram selected excavated material around foundations","CM",40)]),
+     ("ELEMENT 2: CONCRETE WORK",[
+       ("D","Plain in-situ concrete class 15 (1:3:6) in 50mm blinding under foundations","SM",120),
+       ("E","Reinforced in-situ concrete class 25 (1:2:4) in strip foundation footings","CM",25),
+       ("F","High yield steel reinforcement bars to BS 4449 in foundations, cut, bent and fixed","KG",1800)])]}),
    ("Evaluation scorecard — evaluator only",["Technical points","Evaluator signature"]),
    ("Contract agreement — after award only",["Contractor","Employer signature"])],
   "docs":{"incorporation":[["Certificate of incorporation","Registered name: Example Builders Ltd","Registration number: TEST-BUILD-001"]],
@@ -38,6 +46,16 @@ CASES={
    "architect_cv":[["CV — A. Example","Employer: Example Builders Ltd","Role: Architect","Academic qualification: BArch"]],
    "engineer_cv":[["CV — B. Example","Employer: Example Builders Ltd","Role: Structural Engineer","Academic qualification: BEng"]],
    "crane_record":[["Equipment register — Example Builders Ltd","Tower crane: 1 unit","Ownership: owned"]]},
+  # The bidder's own rate book (fictional rates, its own wording): an input to pricing, never an expected answer.
+  "rate_book":[("SYNTHETIC TEST FIXTURE - NOT VALID RATES","","","",""),("Code","Description","Unit","Rate (KES)","Trade"),
+   ("","EXCAVATION AND EARTHWORKS","","",""),
+   ("EX01","Oversite excavation to remove top soil, average 150mm deep","SM",95,"Earthworks"),
+   ("EX02","Excavation in foundation trenches, depth not exceeding 1.5m","CM",680,"Earthworks"),
+   ("EX03","Backfilling with selected excavated material, well rammed","CM",320,"Earthworks"),
+   ("","CONCRETE WORK","","",""),
+   ("CO01","Plain concrete class 15 (1:3:6) blinding 50mm thick","SM",720,"Concrete"),
+   ("CO02","Reinforced concrete class 25 (1:2:4) in strip footings","CM",18200,"Concrete"),
+   ("CO03","High yield reinforcement bars to BS 4449, cut, bent and fixed","KG",145,"Concrete")],
   "actions":["Select A. Example as Architect and B. Example as Structural Engineer.","Do not approve pricing or resolve contradictory security instructions."]},
  "roads":{
   "company":"Example Roads Ltd",
@@ -137,12 +155,50 @@ CASES={
   "actions":["Prepare the original tender before uploading the addendum.","Upload addendum as tender amendment, not company evidence. Re-read and regenerate without approving the revised price."]}
 }
 
+BOQ_COLS=[("ITEM",42),("DESCRIPTION",80),("UNIT",352),("QTY",392),("RATE",442),("AMOUNT",502)]
+
+def _wrap(text,width,size=9):
+    import fitz
+    out,buf=[],""
+    for word in text.split():
+        nxt=(buf+" "+word).strip()
+        if fitz.get_text_length(nxt,fontname="helv",fontsize=size)>width and buf: out.append(buf); buf=word
+        else: buf=nxt
+    return out+([buf] if buf else [])
+
+def _boq_page(p, heading, spec):
+    """A bill laid out as bills are: column header row, ruled columns, element headings, item rows with blank rate and
+    amount columns, and the bill's collection line."""
+    p.insert_text((42,62),heading.upper(),fontsize=12)
+    p.insert_text((42,80),spec["bill"],fontsize=11)
+    y0=100
+    for name,x in BOQ_COLS: p.insert_text((x,y0),name,fontsize=9)
+    rules=[38,76,348,388,436,496,557]
+    y=y0+18
+    for element,rows in spec["elements"]:
+        p.insert_text((80,y),element,fontsize=9); y+=16
+        for ref,desc,unit,qty in rows:
+            lines=_wrap(desc,260)
+            p.insert_text((42,y),ref,fontsize=9)
+            for i,l in enumerate(lines): p.insert_text((80,y+12*i),l,fontsize=9)
+            last=y+12*(len(lines)-1)
+            p.insert_text((352,last),unit,fontsize=9)
+            p.insert_text((392,last),f"{qty:,}",fontsize=9)
+            y=last+18
+        y+=4
+    p.insert_text((80,y+6),"Carried to Collection",fontsize=9)
+    y+=20
+    for x in rules: p.draw_line((x,y0-12),(x,y),width=.5)
+    p.draw_line((38,y0-12),(557,y0-12),width=.5); p.draw_line((38,y0+5),(557,y0+5),width=.5); p.draw_line((38,y),(557,y),width=.5)
+
 def _pdf(pages, scanned=False):
     import fitz
     with fitz.open() as doc:
         for lines in pages:
             p=doc.new_page(width=595,height=842)
             p.insert_text((42,38),"SYNTHETIC TEST FIXTURE - NOT A VALID DOCUMENT",fontsize=9,color=(.65,.15,.15))
+            if isinstance(lines,tuple):  # (heading, bill spec): a bill of quantities
+                _boq_page(p,*lines); continue
             y=75
             for line in lines:
                 # Use measured wrapping so long clauses cannot disappear.
@@ -182,6 +238,7 @@ def generate(root, selected=None):
         title=oracle[cid]["title"]
         pages=[["INVITATION TO TENDER",title,"Fictional Procuring Entity","Tender reference: TEST-"+cid.upper(),"Closing date: 2030-12-31","Mandatory and qualification requirements",*c["requirements"]]]
         for heading,labels in c["forms"]:
+            if isinstance(labels,dict): pages.append((heading,labels)); continue
             pages.append([heading,*[label if "____" in label else label+": __________________________" for label in labels]])
         write("tender.pdf",pages,"tender")
         for key,doc in c["docs"].items():
@@ -190,6 +247,12 @@ def generate(root, selected=None):
             if cid=="joint_venture" and key.startswith("partner_"): owner="Partner Ltd"
             write("company/"+key+".pdf",doc,"company_evidence",key in c.get("scanned",[]),owner)
         if c.get("addendum"): write("amendments/addendum.pdf",c["addendum"],"tender_addendum")
+        if c.get("rate_book"):
+            import csv, io
+            buf=io.StringIO(); csv.writer(buf,lineterminator="\n").writerows(c["rate_book"]); raw=buf.getvalue().encode()
+            (folder/"rate_book").mkdir(exist_ok=True); (folder/"rate_book/rates.csv").write_bytes(raw)
+            records.append(dict(path="rate_book/rates.csv",role="rate_book",company=c["company"],pages=None,
+                                sha256=hashlib.sha256(raw).hexdigest(),image_only=False))
         # Expected results deliberately kept out of the upload manifest.
         setup=dict(schema="studio.lab-upload.v1",case_id=cid,company=c["company"],files=records,actions=c["actions"])
         (folder/"upload.json").write_text(json.dumps(setup,indent=2),encoding="utf-8")

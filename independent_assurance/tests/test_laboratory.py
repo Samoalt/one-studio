@@ -18,6 +18,8 @@ class LaboratoryTests(unittest.TestCase):
                 for f in u["files"]:
                     raw=(root/case["case_id"]/f["path"]).read_bytes()
                     self.assertEqual(hashlib.sha256(raw).hexdigest(),f["sha256"])
+                    if not f["path"].endswith(".pdf"):  # a rate book: tabular input, marked synthetic like every page
+                        self.assertEqual(f["role"],"rate_book"); self.assertIn(b"SYNTHETIC TEST FIXTURE",raw[:200]); continue
                     with fitz.open(stream=raw,filetype="pdf") as d:
                         self.assertEqual(len(d),f["pages"])
                         for p in d:

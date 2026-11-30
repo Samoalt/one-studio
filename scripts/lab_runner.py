@@ -35,7 +35,7 @@ ap.add_argument("--mode", required=True, choices=["mocked", "live"])
 ap.add_argument("--case", action="append")
 ap.add_argument("--resume", action="store_true", help="re-compose the cases already prepared in OUT's own laboratory database")
 ap.add_argument("--initiate-technical", action="store_true",
-                help="with --resume: also start the Technical Agent (a paid AI step in live mode); fresh runs always start it")
+                help="with --resume: also start the workflows (BoQ reading, pricing with a supplied rate book, the Technical Agent - a paid AI step in live mode); fresh runs always start them")
 ARGS = ap.parse_args()
 OUT = os.path.abspath(ARGS.out)
 if ARGS.resume and not os.path.exists(os.path.join(OUT, "lab.db")):
@@ -128,7 +128,9 @@ def setup_from_actions(actions, companies, bidder):
 def _answer_stage_a(c, jid, structure):
     with session_scope() as s:
         qa = {q.question_key: q for q in s.query(Question).filter_by(job_id=jid, stage="A")}
-    want = {"preparation_mandate": "complete", "bidder_structure": structure, "eligibility_confirmed": "yes", "site_visit": "no"}
+    # every Stage A question a contractor answers: completing Stage A is what starts the product's own preparation pass
+    want = {"preparation_mandate": "complete", "price_boq": "studio", "bidder_structure": structure, "eligibility_confirmed": "yes",
+            "site_visit": "no"}
     c.post(f"/jobs/{jid}/answers", data={f"q_{qa[k].id}": v for k, v in want.items() if k in qa})
     run_pending()
     with session_scope() as s:  # the structure is recorded even when Stage A asked nothing about it
@@ -137,22 +139,68 @@ def _answer_stage_a(c, jid, structure):
         _respond(jid, "bidder_structure", structure, text="Bidder structure")
 
 
+def _usage(s):
+    from app.models import Usage as UsageRecord
+    return s.query(UsageRecord).count(), round(sum(u.cost_usd or 0 for u in s.query(UsageRecord)), 6)
+
+
+def _spent(before, after):
+    return dict(ai_calls=after[0] - before[0], cost_usd=round(after[1] - before[1], 6))
+
+
 def initiate_workflows(c, jid):
-    """What a contractor starts in Studio after preparation, recorded as initiated or not and why. The technical proposal
-    is drafted by the Technical Agent from the tender's BoQ (AI in live mode). Pricing needs a rate book: the A10 corpus
-    has none, so it is never initiated here and the run says so - its absence is a corpus limit, not an engine result."""
-    from app.models import Task
-    from app import technical_studio as ts
-    out = {"pricing": {"initiated": False, "reason": "No rate book in the laboratory corpus (A10 outstanding: rate book and structured BoQ fixtures)"}}
+    """What a contractor starts in Studio after preparation, in the engines' dependency order, each recorded as initiated
+    or not, its outcome and its actual AI cost: (1) the QS engine reads the tender's bill (structural, no pricing);
+    (2) pricing with the contractor's rate book when the corpus supplies one (never approved - the case's actions say so);
+    (3) the Technical Agent drafts methodology and programme from the bill's work packages (AI in live mode)."""
+    from app import qs, technical_studio as ts
+    from app.models import Job, RateBook, Task
+    out = {}
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        doc = qs.boq_document(s, job)
+        t0 = _usage(s)
+        try:
+            st = qs.structural_boq(s, job, fetch=True)
+            payable = [x for x in (st or {}).get("items", []) if x.get("row_class") not in qs.NEVER_WORK]
+            out["boq_extraction"] = dict(initiated=True, document=doc.filename if doc else None, items=len((st or {}).get("items", [])),
+                                         payable=len(payable), bills=[b.get("name") for b in ((st or {}).get("structure") or {}).get("bills", [])],
+                                         findings=[f.get("code") for f in ((st or {}).get("structure") or {}).get("hierarchy_findings", [])],
+                                         **_spent(t0, _usage(s)))
+        except Exception as e:  # noqa: BLE001 - an engine that cannot be reached or refuses is a result
+            out["boq_extraction"] = dict(initiated=True, document=doc.filename if doc else None, error=f"{type(e).__name__}: {e}"[:300])
+        book = s.query(RateBook).filter_by(org_id=s.get(Company, job.company_id).org_id).order_by(RateBook.id.desc()).first()
+        book_id, doc_id = (book.id if book else None), (doc.id if doc else None)
+    if book_id and doc_id:
+        with session_scope() as s:
+            t0 = _usage(s)
+        r = c.post(f"/jobs/{jid}/qs/price", data={"rate_book_id": book_id, "region": "", "document_id": doc_id}, follow_redirects=False)
+        run_pending()
+        with session_scope() as s:
+            run = qs.latest_run(s, jid)
+            out["pricing"] = dict(initiated=r.status_code in (200, 303), rate_book=s.get(RateBook, book_id).filename,
+                                  status=run.status if run else None, error=run.error if run else None, total=run.total if run else None,
+                                  needs_qs=run.needs_qs if run else None, approved=bool(qs.approved_run(s, jid)),
+                                  coverage=((run.summary or {}).get("reconciliation") or {}).get("pricing") if run else None,
+                                  **_spent(t0, _usage(s)))
+    else:
+        out["pricing"] = dict(initiated=False, reason="No rate book supplied with this case" if not book_id else "No bill of quantities document")
+    with session_scope() as s:
+        t0 = _usage(s)
     r = c.post(f"/jobs/{jid}/technical/generate", data={"revision": ""}, follow_redirects=False)
     err = re.search(r"err=([^&]+)", r.headers.get("location", ""))
     run_pending()
     with session_scope() as s:
         t = s.query(Task).filter_by(job_id=jid, kind="technical_propose").order_by(Task.id.desc()).first()
         latest = ts.latest(s, jid)
+        m = latest.model if latest else {}
         out["technical"] = {"initiated": not err, "task_status": t.status if t else None, "error": (t.error if t else None) or
                             (__import__("urllib.parse").parse.unquote(err.group(1)) if err else None),
-                            "revision": latest.revision if latest else None}
+                            "revision": latest.revision if latest else None,
+                            "work_packages": len((m or {}).get("activities") or []),
+                            "documents": sorted(((m or {}).get("documents") or {}).keys()) if isinstance((m or {}).get("documents"), dict) else
+                                         [d.get("key") or d.get("title") for d in (m or {}).get("documents") or []],
+                            **_spent(t0, _usage(s))}
     return out
 
 
@@ -221,6 +269,10 @@ def run_case(case_id, folder, dest):
                  for f in up["files"] if f["role"] == "company_evidence" and f["company"] == name]
         if files:
             c.post(f"/companies/{cid}/documents", files=files)
+    for f in up["files"]:  # the contractor's own rate book, uploaded as a contractor does (Rate books)
+        if f["role"] == "rate_book":
+            c.post("/rate-books", data={"name": f"{up['company']} rate book"},
+                   files={"file": (os.path.basename(f["path"]), open(os.path.join(folder, f["path"]), "rb").read(), "text/csv")})
     run_pending()
     plan = setup_from_actions(up.get("actions") or [], list(companies), up["company"])
     tid = _id(c.post("/tenders", data={"title": ""}, follow_redirects=False))
@@ -261,7 +313,16 @@ def run_case(case_id, folder, dest):
     z = zipfile.ZipFile(io.BytesIO(artifacts["draft.zip"]))
     if "review/provenance.json" in z.namelist():
         open(os.path.join(dest, "provenance.json"), "wb").write(z.read("review/provenance.json"))
-    json.dump(dict(plan=plan, companies=companies, jobs=jobs, tender_id=tid, mode=ARGS.mode, provider=settings.llm_provider, workflows=workflows),
+    with session_scope() as s:
+        from app.models import Usage as UsageRecord
+        ledger = {}
+        for u in s.query(UsageRecord).all():
+            e = ledger.setdefault(u.prompt_name, dict(calls=0, cost_usd=0.0, model=u.model))
+            e["calls"] += 1
+            e["cost_usd"] = round(e["cost_usd"] + (u.cost_usd or 0), 6)
+        usage = dict(by_prompt=ledger, calls=sum(e["calls"] for e in ledger.values()), cost_usd=round(sum(e["cost_usd"] for e in ledger.values()), 6))
+    json.dump(dict(plan=plan, companies=companies, jobs=jobs, tender_id=tid, mode=ARGS.mode, provider=settings.llm_provider, workflows=workflows,
+                   usage=usage),
               open(os.path.join(dest, "setup.json"), "w"), indent=2)
     return dict(jid=jid, company_id=companies[plan["inspect"]], companies=companies, data=data, manifest=manifest,
                 package=artifacts["draft.zip"], plan=plan)

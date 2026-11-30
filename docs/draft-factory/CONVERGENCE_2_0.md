@@ -283,3 +283,22 @@ Every fix below was reproduced and verified against the audited `lab.db` itself,
 | R-01 | Intermittent PostgreSQL failure in an execution-assembly test (seen once at 638a1f1; not reproduced in 5 later fresh-database runs). Lead, unconfirmed: the server log shows `uq_evidence_unit_rev` duplicate-key errors from concurrent evidence-unit revisions. | Open – must be root-caused before release |
 | R-02 | Laboratory Stage A completion (`price_boq`) and the AI criteria pass on fresh live runs | Open – needs a paid live run; decision pending |
 | R-03 | Technical and pricing workflows not qualified (not initiated; no rate book) | Open – A10 fixtures outstanding |
+
+## 13. BoQ, pricing and technical qualification (construction case)
+
+The engines were run in their dependency order on the synthetic tender. Nothing was mocked or hard-coded: the bill below is read by the QS engine itself.
+
+1. **Was the synthetic BoQ valid?** No. The A10 tender printed its bill as two text lines ("Excavation | m3 | 100 | Rate ____ | Amount ____"). It had no column header row, item references, ruled table or collection line. The QS engine reads a bill by its column header (ITEM / DESCRIPTION / UNIT / QTY / RATE / AMOUNT) and correctly found 0 lines. This is a fixture defect, not an engine defect. **Fix (A10 input fixture):** the construction bill is now a realistic page: Bill No. 1 Substructure, two elements, six measured items, a ruled table and "Carried to Collection". The engine reads all six with their units and quantities.
+2. **Did the laboratory start BoQ extraction before technical generation?** Only implicitly: the Technical Agent's worker asks the QS engine for the structural bill. The lab now runs, and records, (a) structural extraction, (b) pricing and (c) technical generation, in that order. It also answers Stage A's "Who prices the BoQ?" ("Studio"). That starts the product's own preparation pass, which is paid AI in live mode.
+3. **Is the bill persisted and shared?** Yes. The structural bill is cached by the document's hash (`storage/qs-structure`). It feeds Technical Studio when no priced run exists; once pricing completes, Technical uses the priced run's lines (same reader, same item ids). The priced run is stored as a `QsRun` (service id, total, coverage), and the draft's priced BoQ comes from that run.
+4. **Can Technical generate from those work packages?** Yes in the mocked run: 2 work packages (one per element), methodology, method statements and a work programme rendered in the draft. The live measure needs a fresh live run.
+5. **Does the synthetic rate book enable pricing?** The corpus had none (A10 outstanding). A fictional rate book is now supplied with the case, in the bidder's own wording. The QS engine priced 6 of 6 lines (5 matched, 1 "closest", flagged for the QS) for KES 921,200. Every amount equals quantity × the rate-book rate. Pricing is never approved, per the case's actions, so the draft marks it **PROVISIONAL**.
+
+**Mocked fresh run** (QS engine real, AI test doubles): production rose from 2/10 to 5/10. Methodology, programme and BoQ now pass; every other category is unchanged. The resumed live database still scores 19/22, with no AI.
+
+**Tests:**
+- `services/qs-boq/tests/test_lab_fixture.py`: every printed item is read, and amounts are checked only against quantity × the book's rate, with no expected totals.
+- The A10 test now also accepts a tabular rate book (hash-checked and marked synthetic).
+- Suites: SQLite 173 passed, 1 skipped; PostgreSQL 173 passed, 1 skipped; QS 63 passed; independent assurance 93 OK.
+
+**Note for the independent-assurance owner:** the bill and rate book were authored inside `laboratory.py` (A10). They are inputs only; the oracle is unchanged. Bill names carry the fixture disclaimer as their running header. Roads still has a one-line bill.

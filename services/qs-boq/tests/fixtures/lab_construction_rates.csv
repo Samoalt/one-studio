@@ -1,0 +1,10 @@
+SYNTHETIC TEST FIXTURE - NOT VALID RATES,,,,
+Code,Description,Unit,Rate (KES),Trade
+,EXCAVATION AND EARTHWORKS,,,
+EX01,"Oversite excavation to remove top soil, average 150mm deep",SM,95,Earthworks
+EX02,"Excavation in foundation trenches, depth not exceeding 1.5m",CM,680,Earthworks
+EX03,"Backfilling with selected excavated material, well rammed",CM,320,Earthworks
+,CONCRETE WORK,,,
+CO01,Plain concrete class 15 (1:3:6) blinding 50mm thick,SM,720,Concrete
+CO02,Reinforced concrete class 25 (1:2:4) in strip footings,CM,18200,Concrete
+CO03,"High yield reinforcement bars to BS 4449, cut, bent and fixed",KG,145,Concrete
