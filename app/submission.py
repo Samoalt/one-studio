@@ -592,10 +592,10 @@ def section_inputs(data,blobs,forms=(),opt=None,stage='draft'):
         reg=data.get('requirements') or []
         for r in reg:
             kind='mandatory' if r.get('stage')=='mandatory' else 'qualification'
-            if r.get('workflow')=='forms':
+            if data.get('production_plan') is not None or r.get('workflow')=='forms':
                 want=_words(r.get('text'))
                 for f in forms:
-                    if f['source']['id'] not in placed_forms and len(_words(f['title'])&want)>=2:
+                    if f['source']['id'] not in placed_forms and (r['key'] in f['source'].get('requirement_keys', []) if data.get('production_plan') is not None else len(_words(f['title'])&want)>=2):
                         placed_forms.add(f['source']['id']); sections[kind].append(dict(f,kind=kind,title=f"{r['label']}: {f['title']}"))
             items=[e for e in data['evidence'] if e['requirement_key']==r['key']]
             if items: evidence_part(kind,items,f"{r['label']}: {_short(r.get('text'))} — ")
@@ -993,8 +993,12 @@ def compile_package(jid,org,opt,progress=None):
     if progress: progress('Examining current tender response')
     data,blobs=examine(jid,org,include_bytes=True)
     if any(f['key']=='changed' and f['domain']=='workspace' for f in data['findings']): raise ValueError('Source changed during examination; retry')
+    from . import draft_plan, production_manifest as pm, pdf_audit
+    plan=pm.build(draft_plan.plan(jid,org))
+    data['production_plan']=plan
     if progress: progress('Rendering prepared forms and technical documents')
     inputs=render_inputs(jid,org,data)+technical_inputs(data['technical']); convert_docx(inputs)
+    pm.bind_forms(plan, inputs)
     sections=section_inputs(data,blobs,[x for x in inputs if x['kind']=='forms'],opt)
     for item in inputs:
         if item['kind']=='technical': sections['technical'].append(item)
@@ -1013,7 +1017,9 @@ def compile_package(jid,org,opt,progress=None):
                 summary=dict(kind='pricing',title='Grand summary',key='boq-grand-summary',pdf=dd.boq_summary_pdf(data,fm,dd.brand_from(opt['theme'],THEMES,fm.get('brand')),bills,fm.get('discount')),source={'generated':'grand summary from the priced workbook'})
                 sections['pricing'].insert(0,summary)
         except Exception: summary=None  # the priced bills still go in; the summary is an addition
+    production=pm.capture(plan, sections)
     draft,mapping=compose(data,sections,opt,'draft',fm)
+    audit=pdf_audit.inspect(draft,mapping,sections,production)
     exec_sections=section_inputs(data,blobs,[x for x in inputs if x['kind']=='forms'],opt,stage='execution')
     for item in inputs:
         if item['kind']=='technical': exec_sections['technical'].append(item)
@@ -1027,11 +1033,14 @@ def compile_package(jid,org,opt,progress=None):
     # Immutable manifest references actual byte hashes; internal review files never enter the submission volume.
     manifest={'schema':'studio.submission.v1','examiner_fingerprint':data['fingerprint'],'options':opt,'tender_constraints':applied,'draft_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in draft],
               'draft_pages':mapping,'execution_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in execution],'execution_pages':execution_map,
-              'evidence':data['evidence'],'pricing':data['pricing'],'forms':data['forms'],'execution':exec_plan}
+              'evidence':data['evidence'],'pricing':data['pricing'],'forms':data['forms'],'execution':exec_plan,
+              'production_manifest':production,'rendered_audit':audit}
     files={f'draft/{x["name"]}':x['pdf'] for x in draft}
     files.update({f'editable/{x["key"]}.docx':x['docx'] for x in inputs})
     if 'pricing_xlsx' in blobs: files['editable/priced-boq.xlsx']=blobs['pricing_xlsx']
     files['review/manifest.json']=json.dumps(manifest,indent=2,ensure_ascii=False,default=str).encode()
+    files['review/production-manifest.json']=json.dumps(production,indent=2,ensure_ascii=False,default=str).encode()
+    files['review/rendered-audit.json']=json.dumps(audit,indent=2,ensure_ascii=False,default=str).encode()
     # the examiner's record, not a copy of the technical proposal (that is in the pack as documents)
     tech=data.get('technical') or {}
     slim=dict(data,technical={k:tech.get(k) for k in ('revision','approval')}|{'working_days':(tech.get('result') or {}).get('working_days'),
