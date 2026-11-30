@@ -218,3 +218,99 @@ def test_c01_approval_is_bound_to_the_revision(engine_url):
     assert gs["bills"][0]["text"] == "1 WORKS" and gs["tax_treatment"] == "inclusive" and gs["reconciled"]
     with pytest.raises(ValueError, match="newer pricing run"):
         qs.approve(jid, first, "qs@test.example")
+
+
+# ---------------------------------------------------------------- C02: canonical tender commitments
+def test_c02_commitments_record_and_revisions(engine_url):
+    from app import commitments as cm
+    from app.models import Response, Question
+    jid, tid = _road_job()
+    with session_scope() as s:
+        s.add_all([TenderFact(tender_id=tid, key="bid_validity_days", value="120", page=3),
+                   TenderFact(tender_id=tid, key="tender_security_amount", value="KES 2,500,000", page=6),
+                   TenderFact(tender_id=tid, key="max_completion_period", value="6 Months", page=1)])
+    snap = cm.snapshot(jid, _run(jid, CLEAN)[1], persist=True, actor="qs@test.example")
+    org = s_org = None
+    with session_scope() as s:
+        org = s.get(Company, s.get(Job, jid).company_id).org_id
+    by = {x["key"]: x for x in snap["commitments"]}
+    assert snap["schema"] == "studio.tender-commitments.v1" and snap["revision"] == 1
+    assert all(x["status"] in cm.STATUSES and x["id"].startswith("commit:") and x["consumers"] is not None for x in snap["commitments"])
+    t = by["tender_sum"]
+    assert t["status"] == "proposed" and t["value"] == {"amount": 1000.0, "currency": "KES"} and t["sources"][0]["kind"] == "qs_run"
+    assert by["amount_in_words"]["value"]["text"] and "thousand" in by["amount_in_words"]["value"]["text"].lower()
+    assert by["vat"]["value"]["treatment"] == "inclusive" and by["vat"]["status"] == "confirmed"
+    assert by["tender_validity"]["value"] == {"days": 120} and by["tender_validity"]["status"] == "proposed"   # the tender's; not yet offered
+    assert by["security_amount"]["status"] == "external" and by["security_amount"]["value"]["amount"] == 2500000.0
+    assert by["completion_period"]["value"] == {"months": 6}
+    assert by["discount"]["status"] == "unresolved" and by["authorised_signatory"]["status"] == "unresolved"
+    assert not snap["settled"]
+    # unchanged -> no new revision; approval -> a new revision with tender_sum (and its dependants) changed
+    assert cm.snapshot(jid, org)["history"][-1]["revision"] == 1
+    with session_scope() as s:
+        from app.models import QsRun
+        rid = s.query(QsRun).filter_by(job_id=jid).order_by(QsRun.id.desc()).first().id
+    qs.approve(jid, rid, "qs@test.example")
+    snap2 = cm.snapshot(jid, org, actor="qs@test.example")
+    assert snap2["revision"] == 2 and "commit:tender_sum" in snap2["history"][-1]["changed"]
+    assert {x["key"]: x for x in snap2["commitments"]}["tender_sum"]["status"] == "approved"
+    # re-pricing invalidates: the approved revision is no longer current, the tender sum returns to proposed
+    _run(jid, CLEAN, total=1200.0)
+    snap3 = cm.snapshot(jid, org)
+    ts3 = {x["key"]: x for x in snap3["commitments"]}["tender_sum"]
+    assert ts3["status"] == "proposed" and "superseded" in ts3["note"] and ts3["value"]["amount"] == 1200.0
+    assert snap3["revision"] == 3 and {"commit:tender_sum", "commit:amount_in_words"} <= set(snap3["history"][-1]["changed"])
+    # an offered validity shorter than the tender requires is a conflict, never silently accepted
+    with session_scope() as s:
+        from app.catalogue import DECISIONS
+        from app.preparation import _add_question
+        q = _add_question(s, jid, "bid_validity", DECISIONS["bid_validity"]["stage"], DECISIONS["bid_validity"])
+        s.flush()
+        s.add(Response(job_id=jid, question_id=q.id, question_key="bid_validity", value="90 days", respondent="customer"))
+    v = cm.get(jid, org, "tender_validity")
+    assert v["status"] == "conflicting" and v["contradiction"]["open"]
+    # isolation and the JSON interface
+    with pytest.raises(LookupError):
+        cm.snapshot(jid, org + 10_000)
+    j = client.get(f"/jobs/{jid}/commitments.json").json()
+    assert j["schema"] == "studio.tender-commitments.v1" and j["history"]
+    out = {o["output_id"]: o for o in so.outputs(jid, org)["outputs"]}
+    assert out[f"job{jid}:commitments:tender-commitments"]["state"] == "blocked"   # the validity conflict
+
+
+def test_c02_nyamache_commitments_keep_the_tenders_contradictions(engine_url):
+    """Nyamache states KES 2.5M and four million shillings, and 150 versus 180 days: the commitment is conflicting,
+    shows every statement with its page, and holds no value until a person resolves it."""
+    import gzip
+    import json
+    import os
+    from app import clarifications, commitments as cm
+    pages = json.loads(gzip.open(os.path.join(os.path.dirname(__file__), "fixtures", "nyamache_tender_pages.json.gz"), "rt").read())
+    cid = _onboard([("profile.txt", "legal_name: Nyamache Benchmark Builders Limited")])
+    with session_scope() as s:
+        c = s.get(Company, cid)
+        t = Tender(org_id=c.org_id, title="Nyamache Level IV Hospital (commitments benchmark)")
+        s.add(t)
+        s.flush()
+        tid = t.id
+        s.add(Document(owner_type="tender", owner_id=tid, filename="nyamache.pdf", path="/dev/null", sha256="n" * 64, status="extracted",
+                       pages=pages, page_count=len(pages)))
+        job = Job(company_id=cid, tender_id=tid, company_master_version=c.master_version, tender_version=1, spend_limit_usd=1.0)
+        s.add(job)
+        s.flush()
+        jid, org = job.id, c.org_id
+    by = {x["key"]: x for x in cm.snapshot(jid, org)["commitments"]}
+    sa = by["security_amount"]
+    assert sa["status"] == "conflicting" and sa["value"] is None and sa["contradiction"]["open"]
+    vals = {x["value"] for x in sa["contradiction"]["items"]}
+    assert {2500000.0, 4000000.0} <= vals and all(x["page"] for x in sa["contradiction"]["items"])
+    sv = by["security_validity"]
+    assert sv["status"] == "conflicting" and {150, 180} <= {x["value"] for x in sv["contradiction"]["items"]}
+    assert by["tender_sum"]["status"] == "unresolved"
+    assert by["defects_liability_period"]["status"] == "unresolved"   # named but never given a figure in this tender
+    # resolved by a person (with the procuring entity's answer): the commitment becomes external, with the resolution
+    with session_scope() as s:
+        key = next(c["key"] for c in clarifications.for_tender(s, tid) if c["kind"] == "security_amount")
+        clarifications.resolve(s, tid, key, "clarified", "Addendum 1: KES 2,500,000", "owner@test.example")
+    sa2 = cm.get(jid, org, "security_amount")
+    assert sa2["status"] == "external" and "Addendum 1" in sa2["note"]

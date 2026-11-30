@@ -709,6 +709,22 @@ class CataloguePublication(Base):
     withdrawn_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class CommitmentRevision(Base):
+    """Specialist C02: one revision of a workspace's canonical tender commitments (studio.tender-commitments.v1).
+    A new revision is written only when the content changes; earlier revisions are kept (history)."""
+
+    __tablename__ = "commitment_revisions"
+    __table_args__ = (UniqueConstraint("job_id", "revision", name="uq_commitment_revision"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    changed: Mapped[list] = mapped_column(JSON, default=list)
+    created_by: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class TechnicalRevision(Base):
     """Build 4: one revision of a workspace's technical proposal (work packages, logic, method statements, documents,
     resource allocations) with its calculated result. Append-only; part of the Tender Response Master for the job.

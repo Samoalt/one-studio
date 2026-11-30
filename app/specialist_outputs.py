@@ -142,5 +142,16 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
             add("technical", k, title, state, dict(technical_revision=row.revision if row else None, state=row.state if row else None),
                 deps=["qs:boq-structure"], artifact=f"technical-{k}", data=content if present else None,
                 requirements=req["technical"].get(k, []), why=why)
+        # ---------------------------------------------------------------- the canonical tender commitments (C02)
+        from . import commitments as cm
+        items = cm.build(s, job, assessment)
+        settled = [x for x in items if x["key"] in ("tender_sum", "amount_in_words", "tender_validity", "security_amount",
+                                                       "security_validity", "completion_period")]
+        open_ = [x for x in settled if x["status"] in ("unresolved", "conflicting")]
+        add("commitments", "tender-commitments", "Tender commitments", "blocked" if any(x["status"] == "conflicting" for x in settled)
+            else "proposed" if open_ or any(x["status"] == "proposed" for x in settled) else "ready",
+            dict(schema=cm.SCHEMA), deps=["qs:boq-priced", "technical:programme"], data=dict(schema=cm.SCHEMA, commitments=items),
+            requirements=[k for x in items for k in x["requirements"]],
+            why="; ".join(f"{x['label']}: {x['status']}" for x in open_)[:300] or None)
         return dict(schema=SCHEMA, job_id=job_id, outputs=out,
                     counts={k: sum(1 for o in out if o["state"] == k) for k in STATES})

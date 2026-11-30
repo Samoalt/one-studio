@@ -158,6 +158,16 @@ def ws_plan_json(request: Request, jid: int):
     return JSONResponse(p)
 
 
+@router.get("/jobs/{jid}/commitments.json")
+def ws_commitments_json(request: Request, jid: int):
+    """The canonical tender commitments (studio.tender-commitments.v1) with revision history; a read stores a new
+    revision only when the commitments changed."""
+    from . import commitments
+    with session_scope() as s:
+        job_or_404(s, jid)
+    return JSONResponse(commitments.snapshot(jid, request.state.org_id, persist=True, actor=getattr(request.state, "user_email", None)))
+
+
 @router.post("/tenders/{tid}/clarifications")
 def resolve_clarification(request: Request, tid: int, key: str = F(...), how: str = F(...), note: str = F("")):
     from urllib.parse import quote
