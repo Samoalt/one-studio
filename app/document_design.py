@@ -418,48 +418,61 @@ def stamp(page, br, company, reference, section, n, total, stage, label=None, he
 
 # ------------------------------------------------------------------ BoQ grand summary
 def boq_summary_pdf(data, fm, br, by_bill, discount=None):
-    """The grand summary: each bill's total from the priced workbook; the total carried to the Form of Tender."""
+    """Render recorded reconciliation; legacy or unresolved totals remain provisional."""
+    from decimal import Decimal
+    pricing=data.get("pricing") or {}
+    summary=pricing.get("summary") or {}
+    rec=summary.get("reconciliation") or {}
+    rows=rec.get("summary_bills") or []
+    entries=[(r["text"],r["amount"],0) for r in rows] if rows else list(by_bill)
+    money=lambda x: Decimal(str(x)).quantize(Decimal(".01"))
+    line_sum=sum((money(a) for _,a,_ in entries),Decimal(0))
+    subtotal=money(summary["subtotal"]) if summary.get("subtotal") is not None else line_sum
+    total=money(pricing["total"]) if pricing.get("total") not in (None,"","None") else None
+    tax=money(summary["tax"]) if summary.get("tax") is not None else None
+    agrees=abs(line_sum-subtotal)<=Decimal(".01") and total is not None and abs(subtotal+(tax or 0)-total)<=Decimal(".01")
+    approved=bool(rec.get("complete") and pricing.get("approved") and agrees)
     with fitz.open() as pdf:
-        p = pdf.new_page(width=W, height=H)
-        x, wd = 56, W - 112
-        put(p, x, 40, "PRICED BILLS OF QUANTITIES", 8, br["dark"], True)
-        put(p, x, 68, "Grand summary", 22, INK, True)
-        y = para(p, x, 90, "Each bill's total is carried from the priced bills that follow. The total equals the amount in the Form of Tender.",
-                 wd, 9.5, MUTED) + 10
-        p.draw_line((x, y), (x + wd, y), color=INK, width=1.1)
-        put(p, x, y - 6, "BILL", 7.5, MUTED, True)
-        put(p, x + wd - tl("AMOUNT (KES)", 7.5, True), y - 6, "AMOUNT (KES)", 7.5, MUTED, True)
-        y += 4
-        total = 0.0
-        for name, amt, open_ in by_bill:
-            total += amt
-            lines = wrap(name, wd - 170, 9)
-            for i, ln in enumerate(lines[:2]):
-                put(p, x, y + 13 + i * 12, ln, 9)
-            v = f"{amt:,.2f}"
-            put(p, x + wd - tl(v, 9), y + 13, v, 9)
-            if open_:
-                put(p, x + wd - 150, y + 13, f"{open_} unpriced", 7.5, DRAFT_RED)
-            y += 12 * min(2, len(lines)) + 8
-            p.draw_line((x, y), (x + wd, y), color=LINE, width=0.5)
-            if y > H - 160:
-                put(p, x, y + 14, "(continued in the priced bills)", 8, MUTED)
-                break
-        y += 18
-        put(p, x, y, "Sub-total", 10, INK, True)
-        put(p, x + wd - tl(f"{total:,.2f}", 10, True), y, f"{total:,.2f}", 10, INK, True)
-        if discount:
-            y += 18
-            put(p, x, y, f"Less discount {discount['label']}", 10)
-            v = f"({discount['amount']:,.2f})"
-            put(p, x + wd - tl(v, 10), y, v, 10)
-            total -= discount["amount"]
-        y += 14
-        p.draw_rect(fitz.Rect(x, y, x + wd, y + 28), color=None, fill=br["dark"])
-        put(p, x + 8, y + 18, "Total tender sum carried to the Form of Tender", 10, WHITE, True)
-        v = f"KES {total:,.2f}"
-        put(p, x + wd - 8 - tl(v, 10.5, True), y + 18, v, 10.5, WHITE, True)
-        return pdf.tobytes(garbage=3, deflate=True)
+        x,wd=56,W-112
+        def heading():
+            page=pdf.new_page(width=W,height=H)
+            put(page,x,40,"PRICED BILLS OF QUANTITIES",8,br["dark"],True)
+            put(page,x,68,"Grand summary" if len(pdf)==1 else "Grand summary (continued)",22,INK,True)
+            msg="Approved QS reconciliation. Form of Tender checked separately." if approved else "PROVISIONAL: reconciliation or approval outstanding. Not a final tender commitment."
+            y=para(page,x,90,msg,wd,9.5,MUTED)+10
+            put(page,x,y,"BILL",7.5,MUTED,True)
+            put(page,x+wd-tl("AMOUNT (KES)",7.5,True),y,"AMOUNT (KES)",7.5,MUTED,True)
+            page.draw_line((x,y+5),(x+wd,y+5),color=INK,width=1.1)
+            return page,y+8
+        p,y=heading()
+        for name,amount,open_ in entries:
+            lines=wrap(name,wd-170,9)
+            h=12*len(lines)+8
+            if y+h>H-180: p,y=heading()
+            for i,ln in enumerate(lines): put(p,x,y+13+i*12,ln,9)
+            v=f"{money(amount):,.2f}"
+            put(p,x+wd-tl(v,9),y+13,v,9)
+            if open_: put(p,x+wd-150,y+13,f"{open_} unpriced",7.5,DRAFT_RED)
+            y+=h
+            p.draw_line((x,y),(x+wd,y),color=LINE,width=.5)
+        if y>H-245: p,y=heading()
+        def amount_row(label,value):
+            nonlocal y
+            y+=18
+            put(p,x,y,label,10,INK,True)
+            v=f"{value:,.2f}" if value is not None else "Unresolved"
+            put(p,x+wd-tl(v,10,True),y,v,10,INK,True)
+        amount_row("Sub-total",subtotal)
+        if tax is not None: amount_row(f"VAT ({summary.get('tax_rate') or ''}%)",tax)
+        elif summary.get("tax_treatment")=="inclusive":
+            y+=18; put(p,x,y,"VAT inclusive",9,MUTED)
+        if not agrees:
+            y+=18; put(p,x,y,"Bill amounts and recorded total require reconciliation.",9,DRAFT_RED)
+        amount_row("Recorded QS tender total",total)
+        if discount and total is not None:
+            amount_row("Confirmed discount (separate commitment)",-money(discount["amount"]))
+            amount_row("Evaluated amount after discount",total-money(discount["amount"]))
+        return pdf.tobytes(garbage=3,deflate=True)
 
 
 def bills_from_workbook(xlsx: bytes):

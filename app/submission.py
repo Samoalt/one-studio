@@ -198,7 +198,7 @@ def examine(jid,org,*,include_bytes=False):
     # the form register runs in its own transaction before the examination reads anything (tenders read before 1.9 too)
     from .form_register import apply as register_forms
     with session_scope() as s0:
-        _j=s0.get(Job,jid); _tid=_j.tender_id if _j else None
+        _j,_c,_t=owned(s0,jid,org); _tid=_t.id
     if _tid: register_forms(_tid)
     def issue(domain,severity,key,message):
         k=(domain,severity,str(key),str(message))
@@ -283,7 +283,11 @@ def examine(jid,org,*,include_bytes=False):
                     with fitz.open(stream=pdf,filetype='pdf') as qpdf:
                         if qpdf.needs_pass or not len(qpdf): raise ValueError('Invalid QS PDF')
                     if not zipfile.is_zipfile(io.BytesIO(xlsx)): raise ValueError('Invalid QS workbook')
-                    pricing=dict(run_id=run.id,total=str(run.total),approved=bool(approved and approved.id==run.id),pdf_sha=sha(pdf),xlsx_sha=sha(xlsx),lines_digest=digest(lines),document_id=d.id,source_sha=d.sha256)
+                    pricing=dict(run_id=run.id,total=str(run.total),approved=bool(approved and approved.id==run.id),pdf_sha=sha(pdf),xlsx_sha=sha(xlsx),lines_digest=digest(lines),document_id=d.id,source_sha=d.sha256,summary=dict(run.summary or {}))
+                    blobs['pricing_lines']=lines
+                    for finding in (pricing['summary'].get('reconciliation') or {}).get('findings') or []:
+                        if finding.get('severity') in ('critical','blocking'):
+                            issue('pricing','blocking',finding.get('code','reconciliation'),finding.get('detail','Commercial reconciliation failed'))
                     blobs['pricing_pdf']=pdf; blobs['pricing_xlsx']=xlsx
                     if not lines or any(x.get('status')=='none' for x in lines): issue('pricing','blocking','lines','BoQ has missing rates or no lines')
                     price=res.get('tender_price')
@@ -1016,15 +1020,14 @@ def compile_package(jid,org,opt,progress=None):
     from . import document_design as dd
     summary=None
     if 'pricing_xlsx' in blobs and sections.get('pricing'):
-        try:
-            from .models import QsRun
-            with session_scope() as s_:
-                run_=s_.get(QsRun,(data.get('pricing') or {}).get('run_id') or 0); sid=run_.service_id if run_ else None
-            bills=dd.bills_from_items(qs.items(sid)) if sid else dd.bills_from_workbook(blobs['pricing_xlsx'])
-            if bills:
-                summary=dict(kind='pricing',title='Grand summary',key='boq-grand-summary',pdf=dd.boq_summary_pdf(data,fm,dd.brand_from(opt['theme'],THEMES,fm.get('brand')),bills,fm.get('discount')),source={'generated':'grand summary from the priced workbook'})
-                sections['pricing'].insert(0,summary)
-        except Exception: summary=None  # the priced bills still go in; the summary is an addition
+        pricing=data['pricing']
+        bills=dd.bills_from_items(blobs.get('pricing_lines') or [])
+        if bills:
+            summary=dict(kind='pricing',title='Grand summary',key='boq-grand-summary',
+                         pdf=dd.boq_summary_pdf(data,fm,dd.brand_from(opt['theme'],THEMES,fm.get('brand')),bills,fm.get('discount')),
+                         source={'generated':'grand summary','run_id':pricing['run_id'],
+                                 'reconciled':bool(pricing.get('summary',{}).get('reconciliation'))})
+            sections['pricing'].insert(0,summary)
     pm.bind_artifacts(plan, sections)
     production=pm.capture(plan, sections)
     draft,mapping=compose(data,sections,opt,'draft',fm)
