@@ -248,3 +248,21 @@ def test_c07_incomplete_library_never_invents_and_runs_repeat():
     assert rep1["reconciliation"]["total"] == rep2["reconciliation"]["total"]
     assert [(w["page"], w["amount"]) for w in rep1["total_writes"]] == [(w["page"], w["amount"]) for w in rep2["total_writes"]]
     assert [b["bill"] for b in rep1["structure"]["summary_bills"]] == ["1", "2", "3", "4", "5"]
+
+
+BW = open(os.path.join(FX, "nyamache_builders_work.pdf"), "rb").read()
+
+
+def test_c01_element_summary_and_closing_lines_reconcile():
+    """Nyamache Builder's Work (pages 236-260 + the grand summary): each element closes with 'TOTAL CARRIED TO SUMMARY
+    OF BILL'; the element summary carries those closings in order and adds up to the bill; headings carry nothing."""
+    outs, rep = run(BW, LIB, "SAMPLE_rate_library.xlsx", "nyamache.pdf")
+    w = rep["total_writes"]
+    closes = [x for x in w if x["line"].startswith("TOTAL CARRIED TO SUMMARY OF BILL")]
+    els = [x for x in w if (x.get("basis") or "").startswith("element ")]
+    assert len(closes) == 8 and len(els) == 8
+    assert [e["amount"] for e in els] == [c["amount"] for c in closes]
+    bill = next(x for x in w if x["line"].startswith("TOTAL FOR BUILDER"))
+    assert round(sum(e["amount"] for e in els), 2) == bill["amount"]
+    assert not [x for x in w if x["line"].strip() in ("SUMMARY", "BILL NO. 1 - SUMMARY", "GRAND SUMMARY")]   # headings
+    assert all(x["amount"] is not None for x in closes + els)

@@ -462,6 +462,11 @@ def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None, resolut
 
 
 # ------------------------------------------------------------------ totals written on the original pages
+AMOUNT_LINE = re.compile(r"total|carried|c\s*/\s*f|b\s*/\s*[fd]|brought|sub-?\s*total|collection\s*page", re.I)
+SEGMENT_CLOSE = re.compile(r"carried\s*(?:forward\s*)?to\s*(?:the\s*)?summary|c\s*/\s*f\s*to\s*(?:the\s*)?summary", re.I)
+COLLECT_CLOSE = re.compile(r"carried\s*(?:forward\s*)?to\s*(?:the\s*)?collection", re.I)
+
+
 def total_writes(doc, items, totals, struct, rec):
     """Every total line of the original bill with the amount it must carry, from the reconciled hierarchy, so the
     priced tender pages, the workbook and the reconciliation agree:
@@ -488,7 +493,7 @@ def total_writes(doc, items, totals, struct, rec):
     hier = {b["bill"]: b for b in (struct or {}).get("summary_bills") or []}
     close_of = {b["pages"][1]: b["bill"] for b in hier.values()}
     item_pages = sorted(page_sum)
-    writes, last_collection = [], 0
+    writes, last_collection, closings = [], 0, []
 
     def running(group, upto):
         return sum(page_sum.get(p, 0) for p in group_pages.get(group, []) if p <= upto)
@@ -511,13 +516,22 @@ def total_writes(doc, items, totals, struct, rec):
                 continue
             text = t["text"]
             amt, basis = None, None
+            if not AMOUNT_LINE.search(text):
+                continue          # a heading ("GRAND SUMMARY", "BILL NO. 1 - SUMMARY"), not a line that carries an amount
             if page in close_of and (CLOSES.search(text) or (re.search(r"\btotal\b", text, re.I) and re.search(r"carried\s+to\s*$", text, re.I))):
                 b = parents.get(close_of[page])
                 amt, basis = (b["amount"], f"grand-summary bill {b['bill']}") if b else (None, None)
-            elif re.search(r"\b(?:to|from)\s+(?:the\s+)?(?:next|previous)\s+page|\bc\s*/\s*f\s+to\s+next|\bb\s*/\s*f\b", text, re.I):
+            elif re.search(r"(?:to|from)\s*(?:the\s*)?(?:next|previous)\s*page|\bc\s*/\s*f\s*to\s*next|\bb\s*/\s*[fd]\b|brought\s*down", text, re.I):
                 g = page_group.get(page) or page_group.get(max([p for p in item_pages if p < page] or [0]), None)
                 upto = page if re.search(r"next|c\s*/\s*f", text, re.I) else max([p for p in group_pages.get(g, []) if p < page] or [0])
                 amt, basis = round(running(g, upto), 2), f"running total of {g} to page {upto}"
+            elif page in page_sum and SEGMENT_CLOSE.search(text):
+                # "carried to summary" closes a section (an element): every row since the previous closing line
+                parent = next((b for b in hier.values() if b["pages"][0] <= page <= b["pages"][1]), None)
+                lo = max([c["page"] for c in closings if parent and parent["pages"][0] <= c["page"] < page] or
+                         [(parent["pages"][0] - 1) if parent else page - 1])
+                pages_ = [p for p in item_pages if lo < p <= page]
+                amt, basis = round(sum(page_sum[p] for p in pages_), 2), f"pages {pages_[0]}-{pages_[-1]} since the previous closing line"
             elif t.get("row_class") == "carry_forward" and page in page_sum:
                 amt, basis = round(page_sum[page], 2), f"page {page}"
             elif t.get("row_class") == "bill_total" and re.search(r"bill\s*no\.?\s*(\d+)", text, re.I):
@@ -530,8 +544,24 @@ def total_writes(doc, items, totals, struct, rec):
                     basis = f"bill {k} of grand-summary bill {parent['bill']}"
             elif t.get("row_class") in ("collection", "bill_total") and bf and re.search(r"\btotal\b", text, re.I):
                 amt, basis = round(sum(w["amount"] or 0 for w in writes if w["page"] == page), 2), "sum of the collection"
+            elif page not in page_sum and (SEGMENT_CLOSE.search(text) or COLLECT_CLOSE.search(text)):
+                # a closing line on a page with no rows of its own ("TOTAL CARRIED TO SUMMARY OF BILL"): the rows since
+                # the previous such closing line within the same parent bill
+                parent = next((b for b in hier.values() if b["pages"][0] <= page <= b["pages"][1]), None)
+                lo = max([c["page"] for c in closings if parent and parent["pages"][0] <= c["page"] < page] or
+                         [(parent["pages"][0] - 1) if parent else 0])
+                pages_ = [p for p in item_pages if lo < p < page]
+                if pages_ and parent:
+                    amt, basis = round(sum(page_sum[p] for p in pages_), 2), f"pages {pages_[0]}-{pages_[-1]} since the previous closing line"
+            if amt is not None and SEGMENT_CLOSE.search(text):
+                closings.append(dict(page=page, amount=amt, line=text))
+            if amt is None and page not in page_sum and re.search(r"carried\s*(?:forward\s*)?to\s*(?:the\s*)?(?:summary|form\s*of\s*tender|grand)|"
+                                                                  r"c\s*/\s*f\s*to\s*summary", text, re.I):
+                above = [w for w in writes if w["page"] == page and w["amount"] is not None]
+                if above and all(w.get("y", 0) <= (t.get("y") or 0) for w in above):
+                    amt, basis = round(sum(w["amount"] for w in above), 2), f"sum of the {len(above)} line(s) above on this page"
             if basis or t.get("row_class") != "collection":
-                writes.append(dict(page=page, box=t.get("amount_box"), line=text, amount=amt, basis=basis))
+                writes.append(dict(page=page, box=t.get("amount_box"), line=text, amount=amt, basis=basis, y=t.get("y")))
     # element summaries ("1.0 SUBSTRUCTURES", "2.0 REINFORCED CONCRETE FRAME"): rows the reader keeps as descriptive on a
     # page of only such rows; each carries the payable rows of its parent bill filed under that element heading
     for page in sorted({it["page"] for it in items}):
@@ -557,6 +587,13 @@ def total_writes(doc, items, totals, struct, rec):
         whole = round(sum(it.get("amount") or 0 for it in mine), 2)
         part = round(sum(it.get("amount") or 0 for it in mine if it["id"] in filed), 2)
         ok = abs(whole - part) <= 0.5 and len(filed) == sum(len(u) for _, u in els)   # every row in exactly one element
+        segs = [c for c in closings if parent["pages"][0] <= c["page"] < page]
+        if not ok and len(segs) == len(els) and abs(round(sum(c["amount"] for c in segs), 2) - whole) <= 0.5:
+            # the tender's own element closings ("Total carried to summary of bill"), in order, one per element
+            for (el, _), c in zip(els, segs):
+                writes.append(dict(page=page, box=el.get("amount_box"), line=el["text"], amount=c["amount"],
+                                   basis=f"element {el.get('ref')}: closing line on page {c['page']}"))
+            continue
         for el, under in els:
             writes.append(dict(page=page, box=el.get("amount_box"), line=el["text"],
                                amount=round(sum(it.get("amount") or 0 for it in under), 2) if ok else None,

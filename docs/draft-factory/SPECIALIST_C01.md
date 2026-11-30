@@ -25,3 +25,19 @@ This addresses ChatGPT's re-audit in `M1_CHATGPT_AUDIT_OF_CLAUDE.md` and the man
 
 - **Unfilled summary lines.** Bill-summary element lines that do not reconcile are left blank, not guessed. The mechanical sub-summaries on pages 294–319, which cite pages as "M-18", "HVAC-1" and so on, are not yet mapped: 23 lines.
 - **Resolution in the UI.** It is available on the approval form but has no dedicated UI controls yet.
+
+## Completion: total lines
+
+| Rule | Behaviour |
+|---|---|
+| Headings | A line with no total, carried or brought-forward wording ("GRAND SUMMARY", "BILL NO. 1 - SUMMARY") is not a total line and carries nothing |
+| "Carried to summary" | Closes a section: every row since the previous closing line in the same parent bill, even across pages. "Carried to collection" stays the page's sum |
+| Element summaries | When the element rows' headings do not partition the bill, the elements take the tender's own element closings, in order, provided the counts agree and they add up to the bill |
+| Squashed running totals | "Total b/d from previousPage" and "brought down" are read as running totals |
+| Summary pages | A final "carried to summary / Form of Tender" line on a page with no rows is the sum of the lines written above it on that page |
+
+**Nyamache, 330 pages:** 143 of 156 total lines are written. The Builder's Work element summary on page 260 reconciles: eight elements, KES 82,526,212.30 with the sample library.
+
+**Left blank and reported (13 lines):** the mechanical sub-summaries on pages 294–320. They cite page labels ("M-13", "HVAC-10") that the tender's text never prints on its pages, and they summarise each other across pages. Matching them by name was tried and withdrawn: it could not split the rows exactly, and nothing is written that does not reconcile.
+
+**Test:** `test_c01_element_summary_and_closing_lines_reconcile`, on the fixture `nyamache_builders_work.pdf` (pages 236–260 and the grand summary).
