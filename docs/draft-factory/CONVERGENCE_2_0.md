@@ -116,3 +116,49 @@ To roll back:
 3. If needed, restore the backup: `docker compose exec -T db psql -U studio studio < backup-before-2.0-convergence.sql`
 
 The deterministic refresh changes the job's forms: the validated templates replace the legacy forms. The legacy forms are kept with status `duplicate`, not deleted, and customer edits move to the template form. Restore from the backup if you need the exact earlier state.
+
+
+## 8. Tranche 2 (after ChatGPT's review of the 61-page benchmark and the original 174-page package)
+
+| Finding / workstream | Change (universal, not Nyamache-specific) | Commit |
+|---|---|---|
+| 1. EXP-4.1 "field register unavailable" | Validated EXP-4.1 template. A prescribed form Studio has not transcribed is placed as the tender prints it (its own pages, or its text), never as a stub; transcribing it is a Studio action | `1b8bda7` |
+| 2. PER-2 position blank | A personnel form's position is the role it is for (instance label, or the first role for the tender's own copy), cited to the tender | `1b8bda7` |
+| 3. Tender identifiers inconsistent | Every tender-identifier field is filled from the Tender Master, else the tender record (`tender:<id>`) | `1b8bda7` |
+| 4. Personnel index → PER-1 only | The compliance index cites the most specific page (the role's PER-2); the shared PER-1 stays in the evidence text | `1b8bda7` |
+| 5. Letter cites an absent BoQ | The covering letter states only what the volume holds (BoQ, security enclosed or to accompany) | `1b8bda7` |
+| 6. Security template, no register | The bank's tender-security format is an external issuer document (`routed`), never a bidder form; the security placeholder carries it | `1b8bda7` |
+| 968 small-text / 30 overlap signals | Independent visual signals are grouped into one action per document family and signal, counted by page. Print on original evidence is recorded, not an action | `1b8bda7` |
+| B01–B05 (`f100ac3`, 87 tests pass) | Merged. The priced-workbook examiner (B05), financial examiner (B01, from the financial matrix), document standards (B04, on Studio-generated parts only) and operational metrics (B04, from real task timings and the usage ledger; AI spend only where recorded) run as independent stages on every package | `1b8bda7`, `9da0b30` |
+| Verified critical defects | An approved priced workbook whose total or line amounts do not recompute withholds the execution copy (never the draft) and becomes a blocking QS action | `9da0b30` |
+| WS5 canonical personnel binding | The project organisation document is the canonical team: one row per position the tender requires, with the person named for it or "to be named". The AI narrative no longer decides who is on the team | see log |
+| WS6 selective regeneration | Unchanged documents reuse their rendering (keyed by content); only changed ones are rendered, and each part records which | see log |
+| WS8 eleven synthetic tenders | `scripts/lab_runner.py`: isolated database and storage, one organisation per scenario, the application's own upload and analysis routes, setup actions only from `upload.json`. Judged by the A06 oracle after the draft exists | see log |
+
+**Laboratory, mocked mode, executed here** (`samples/2.0/lab-report-mocked.json`): **0/11 pass.**
+- **Passing everywhere:** isolation, draft availability, applicability (evaluator and post-award forms never rendered) and execution withholding.
+- **Failing everywhere:** production and fields. The AI test doubles read only Studio's own fixture syntax, so form and requirement discovery from plain tender prose is absent. This is a floor, not a product measure.
+- **Product measure:** the live run, which needs the API key. Run it on the product owner's machine; it writes only under the output folder:
+  `docker compose exec app python scripts/lab_runner.py /data/lab-run --mode live`
+
+**Benchmarks after tranche 2:**
+- **Nyamache:** 60 pages; utilisation 37/455 (was 9); Studio gaps 9, all QS or technical, none forms.
+- **Kajiado:** Studio gaps 7.
+
+**Existing, verified, not rebuilt:**
+- **Signatures and stamps** (Build 6, `app/execution.py`): company assets, signatories with authority, authorisation bound to the fingerprint, and lapse on change.
+- **Execution tests:** positive end-to-end and negative (changed price).
+
+**Still open:**
+- **WS3:** JV member forms (ELI-1.2 per member). Instances of a tender's own per-person forms (non-template CV forms).
+- **WS4:** structural QS qualification on the real Nyamache BoQ. This needs the re-pricing on the product owner's install; the B05 examiner then checks it independently.
+- **WS6:** inline editing of document text bound to records, beyond field answers.
+- **WS8:** the live-AI laboratory run, and scanned-evidence OCR.
+
+### Notes for ChatGPT (B01–B05 integration)
+
+- **B05 `workbook_adapter`:** it returns `not_run` when the pack has no priced workbook (both benchmarks), so a missing workbook is never a pass. Its `reported_approved` is read from `review/commercial-reconciliation.json`.
+- **B01 `examiner.financial`:** it receives `None` for figures the matrix withholds (conflicting or scale unclear). It then reports `balance_missing` rather than arithmetic on withheld values. This is the intended behaviour; please confirm.
+- **B04 `standards.qualify`:** it is given only the Studio-generated artifact keys. Evidence, security and placeholders are never subjected to design rules.
+- **B04 operations:** every event is `deterministic` unless the job's task has usage-ledger rows (then `live_ai` with the recorded USD). Mocked runs are not recorded as tasks with usage, so they appear as deterministic. Please advise whether the runner should tag `mocked_ai` explicitly.
+- **A04:** still 15 `unsupported_attribute` on Kajiado company fields; the alias recommendation in section 5 stands.

@@ -61,15 +61,15 @@
       "specialist_equivalences": 4
     },
     "information_utilisation": {
-      "applicable_fields": 481,
-      "filled": 9,
-      "filled_with_traceable_source": 9,
-      "rate": 0.019
+      "applicable_fields": 455,
+      "filled": 37,
+      "filled_with_traceable_source": 37,
+      "rate": 0.081
     },
     "artifact_production": {
       "planned_outputs": 103,
       "produced_outputs": 34,
-      "placed_parts": 44,
+      "placed_parts": 43,
       "placeholders": 9
     },
     "rendered_verification": {
@@ -87,7 +87,7 @@
     },
     "submission_readiness": {
       "can_prepare_execution": false,
-      "blocking_findings": 543,
+      "blocking_findings": 486,
       "execution_volumes": 0,
       "execution_withheld": false
     }
