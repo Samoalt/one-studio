@@ -66,7 +66,9 @@ def plan(job_id: int, org_id: int) -> dict:
     with session_scope() as s:
         j = s.get(Job, job_id)
         t, c = s.get(Tender, j.tender_id), s.get(Company, j.company_id)
-        forms_all = prep.job_forms(s, j).all()
+        responses = prep.latest_responses(s, job_id)
+        forms_all = [f for f in prep.job_forms(s, j).order_by(Form.id).all()
+                     if prep.form_applicable(f, responses) is not False]
         by_key, instances = {}, {}
         for f in forms_all:
             k = canonical(f.code or "", f.title or "", f.template_family or f.family)
@@ -93,7 +95,8 @@ def plan(job_id: int, org_id: int) -> dict:
             if f is not None:
                 used_forms.add(f.id)
             return out("form", title or (f"{f.code} — {f.title}" if f else key), st, why,
-                       f"/jobs/{job_id}/forms" + (f"?form={f.id}" if f else ""))
+                       f"/jobs/{job_id}/forms" + (f"?form={f.id}" if f else ""),
+                       source={"form_id": f.id, "document_id": f.document_id, "pages": [f.page_start, f.page_end]} if f else {"form_family": key})
 
         for r in a["rows"]:
             wf = (r.get("clause") or {}).get("workflow")
@@ -135,7 +138,7 @@ def plan(job_id: int, org_id: int) -> dict:
                 role = r.get("subject") or label.split("·")[-1].strip()
                 key = f"key_personnel:{prep._role_slug(role)}"
                 f = instances.get(key)
-                if f is None and by_key.get("PER-2") is not None and by_key["PER-2"].id not in used_forms:
+                if f is None and by_key.get("PER-2") is not None and key == "key_personnel:" + prep.first_role_slug(s, j, tf, responses):
                     f = by_key["PER-2"]  # the tender's own PER-2 is the first role (Form Instance Compiler)
                 outs.append(form_out("PER-2", f, f"PER-2 — {role}"))
                 outs.append(form_out("PER-1", by_key.get("PER-1"), f"PER-1 — entry for {role}"))
@@ -182,10 +185,11 @@ def plan(job_id: int, org_id: int) -> dict:
                 state = "ready" if st in ei.SATISFIED else "customer"
                 why = ("pages " + "–".join(str(x) for x in (best.get("page_from"), best.get("page_to")) if x) + " of " + (best.get("filename") or "the document")) \
                     if state == "ready" and best else (comp.get("note") or st or "").replace("_", " ")
-                outs.append(out("original", name, state, why, f"/jobs/{job_id}/evidence"))
-            if not outs:  # a scored parameter with nothing more specific: its evidence is assessed on the row
+                outs.append(out("original", name, state, why, f"/jobs/{job_id}/evidence",
+                                source={"document_id": best.get("document_id"), "pages": [best.get("page_from"), best.get("page_to")], "unit_key": best.get("unit_key")}))
+            if not outs:  # an unresolved production route; keep visible, never count as specific planning
                 st = r["status"]
-                outs.append(out("original" if cat in ("financial", "experience") else "form", text[:110],
+                outs.append(out("unresolved", text[:110],
                                 "ready" if st in ei.SATISFIED else ("customer" if st in ("missing", "review", "decision_needed", "not_established") else "proposed"),
                                 (r.get("note") or st or "").replace("_", " ")[:200], f"/jobs/{job_id}/evidence"))
             items.append(dict(key=r["key"], label=label, stage=r.get("stage"), text=text, page=r.get("page"), status=r["status"], outputs=outs,
@@ -201,7 +205,7 @@ def plan(job_id: int, org_id: int) -> dict:
     counts = {k: sum(1 for o in outputs if o["state"] == k) for k in STATE_ORDER}
     usable = [o for o in outputs if o["kind"] in ("original", "form") and o["state"] in ("ready", "proposed")]
     return dict(job_id=job_id, company=c.name, tender=t.title, items=items, counts=counts, clarifications=cl, open_critical=len(open_crit),
-                measures=dict(coverage=round(100 * sum(1 for i in reqs if i["outputs"]) / len(reqs), 1) if reqs else 0.0,
+                measures=dict(coverage=round(100 * sum(1 for i in reqs if any(o["kind"] != "unresolved" for o in i["outputs"])) / len(reqs), 1) if reqs else 0.0,
                               readiness=round(100 * counts["ready"] / len(outputs), 1) if outputs else 0.0,
                               outputs=len(outputs), requirements=len(reqs), system_gaps=counts["system"], customer_actions=counts["customer"],
                               usable_in_hand=len(usable)))

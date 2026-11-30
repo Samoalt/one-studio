@@ -198,7 +198,7 @@ def examine(jid,org,*,include_bytes=False):
     # the form register runs in its own transaction before the examination reads anything (tenders read before 1.9 too)
     from .form_register import apply as register_forms
     with session_scope() as s0:
-        _j=s0.get(Job,jid); _tid=_j.tender_id if _j else None
+        _j,_c,_t=owned(s0,jid,org); _tid=_t.id
     if _tid: register_forms(_tid)
     def issue(domain,severity,key,message):
         k=(domain,severity,str(key),str(message))
@@ -283,7 +283,11 @@ def examine(jid,org,*,include_bytes=False):
                     with fitz.open(stream=pdf,filetype='pdf') as qpdf:
                         if qpdf.needs_pass or not len(qpdf): raise ValueError('Invalid QS PDF')
                     if not zipfile.is_zipfile(io.BytesIO(xlsx)): raise ValueError('Invalid QS workbook')
-                    pricing=dict(run_id=run.id,total=str(run.total),approved=bool(approved and approved.id==run.id),pdf_sha=sha(pdf),xlsx_sha=sha(xlsx),lines_digest=digest(lines),document_id=d.id,source_sha=d.sha256)
+                    pricing=dict(run_id=run.id,total=str(run.total),approved=bool(approved and approved.id==run.id),pdf_sha=sha(pdf),xlsx_sha=sha(xlsx),lines_digest=digest(lines),document_id=d.id,source_sha=d.sha256,summary=dict(run.summary or {}))
+                    blobs['pricing_lines']=lines
+                    for finding in (pricing['summary'].get('reconciliation') or {}).get('findings') or []:
+                        if finding.get('severity') in ('critical','blocking'):
+                            issue('pricing','blocking',finding.get('code','reconciliation'),finding.get('detail','Commercial reconciliation failed'))
                     blobs['pricing_pdf']=pdf; blobs['pricing_xlsx']=xlsx
                     if not lines or any(x.get('status')=='none' for x in lines): issue('pricing','blocking','lines','BoQ has missing rates or no lines')
                     price=res.get('tender_price')
@@ -592,10 +596,10 @@ def section_inputs(data,blobs,forms=(),opt=None,stage='draft'):
         reg=data.get('requirements') or []
         for r in reg:
             kind='mandatory' if r.get('stage')=='mandatory' else 'qualification'
-            if r.get('workflow')=='forms':
+            if data.get('production_plan') is not None or r.get('workflow')=='forms':
                 want=_words(r.get('text'))
                 for f in forms:
-                    if f['source']['id'] not in placed_forms and len(_words(f['title'])&want)>=2:
+                    if f['source']['id'] not in placed_forms and (r['key'] in f['source'].get('requirement_keys', []) if data.get('production_plan') is not None else len(_words(f['title'])&want)>=2):
                         placed_forms.add(f['source']['id']); sections[kind].append(dict(f,kind=kind,title=f"{r['label']}: {f['title']}"))
             items=[e for e in data['evidence'] if e['requirement_key']==r['key']]
             if items: evidence_part(kind,items,f"{r['label']}: {_short(r.get('text'))} — ")
@@ -993,8 +997,20 @@ def compile_package(jid,org,opt,progress=None):
     if progress: progress('Examining current tender response')
     data,blobs=examine(jid,org,include_bytes=True)
     if any(f['key']=='changed' and f['domain']=='workspace' for f in data['findings']): raise ValueError('Source changed during examination; retry')
+    from . import draft_plan, production_manifest as pm, pdf_audit
+    plan=pm.build(draft_plan.plan(jid,org))
+    # Adapter exists only after the specialist branch is integrated.
+    from importlib.util import find_spec
+    if find_spec(__package__ + '.specialist_outputs') is not None:
+        from . import specialist_outputs
+        pm.extend_specialists(plan, specialist_outputs.outputs(jid,org,{'rows':data['requirements']})['outputs'])
+    with session_scope() as s_:
+        j_,c_,t_=owned(s_,jid,org)
+        if source_state(s_,j_,c_,t_)!=data['source_state']: raise ValueError('Sources changed during production planning')
+    data['production_plan']=plan
     if progress: progress('Rendering prepared forms and technical documents')
     inputs=render_inputs(jid,org,data)+technical_inputs(data['technical']); convert_docx(inputs)
+    pm.bind_forms(plan, inputs)
     sections=section_inputs(data,blobs,[x for x in inputs if x['kind']=='forms'],opt)
     for item in inputs:
         if item['kind']=='technical': sections['technical'].append(item)
@@ -1004,22 +1020,28 @@ def compile_package(jid,org,opt,progress=None):
     from . import document_design as dd
     summary=None
     if 'pricing_xlsx' in blobs and sections.get('pricing'):
-        try:
-            from .models import QsRun
-            with session_scope() as s_:
-                run_=s_.get(QsRun,(data.get('pricing') or {}).get('run_id') or 0); sid=run_.service_id if run_ else None
-            bills=dd.bills_from_items(qs.items(sid)) if sid else dd.bills_from_workbook(blobs['pricing_xlsx'])
-            if bills:
-                summary=dict(kind='pricing',title='Grand summary',key='boq-grand-summary',pdf=dd.boq_summary_pdf(data,fm,dd.brand_from(opt['theme'],THEMES,fm.get('brand')),bills,fm.get('discount')),source={'generated':'grand summary from the priced workbook'})
-                sections['pricing'].insert(0,summary)
-        except Exception: summary=None  # the priced bills still go in; the summary is an addition
+        pricing=data['pricing']
+        bills=dd.bills_from_items(blobs.get('pricing_lines') or [])
+        if bills:
+            summary=dict(kind='pricing',title='Grand summary',key='boq-grand-summary',
+                         pdf=dd.boq_summary_pdf(data,fm,dd.brand_from(opt['theme'],THEMES,fm.get('brand')),bills,fm.get('discount')),
+                         source={'generated':'grand summary','run_id':pricing['run_id'],
+                                 'reconciled':bool(pricing.get('summary',{}).get('reconciliation'))})
+            sections['pricing'].insert(0,summary)
+    pm.bind_artifacts(plan, sections)
+    production=pm.capture(plan, sections)
     draft,mapping=compose(data,sections,opt,'draft',fm)
+    audit=pdf_audit.inspect(draft,mapping,sections,production)
     exec_sections=section_inputs(data,blobs,[x for x in inputs if x['kind']=='forms'],opt,stage='execution')
     for item in inputs:
         if item['kind']=='technical': exec_sections['technical'].append(item)
     if summary: exec_sections['pricing'].insert(0,summary)
     exec_sections={k:[x for x in v if not (x.get('source') or {}).get('placeholder')] for k,v in exec_sections.items()}
+    pm.bind_artifacts(plan, exec_sections)
     execution,execution_map=compose(data,exec_sections,opt,'execution',fm) if data['can_prepare_execution'] else ([],[])
+    execution_audit=pdf_audit.inspect(execution,execution_map,exec_sections,pm.capture(plan,exec_sections)) if execution else None
+    if execution_audit and execution_audit['findings']:
+        raise ValueError('Execution assembly audit failed; inspect draft and regenerate')
     from . import execution as xe
     with session_scope() as s:
         j,_,t=owned(s,jid,org)
@@ -1027,11 +1049,14 @@ def compile_package(jid,org,opt,progress=None):
     # Immutable manifest references actual byte hashes; internal review files never enter the submission volume.
     manifest={'schema':'studio.submission.v1','examiner_fingerprint':data['fingerprint'],'options':opt,'tender_constraints':applied,'draft_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in draft],
               'draft_pages':mapping,'execution_volumes':[{k:v for k,v in x.items() if k!='pdf'} for x in execution],'execution_pages':execution_map,
-              'evidence':data['evidence'],'pricing':data['pricing'],'forms':data['forms'],'execution':exec_plan}
+              'evidence':data['evidence'],'pricing':data['pricing'],'forms':data['forms'],'execution':exec_plan,
+              'production_manifest':production,'rendered_audit':audit,'execution_audit':execution_audit}
     files={f'draft/{x["name"]}':x['pdf'] for x in draft}
     files.update({f'editable/{x["key"]}.docx':x['docx'] for x in inputs})
     if 'pricing_xlsx' in blobs: files['editable/priced-boq.xlsx']=blobs['pricing_xlsx']
     files['review/manifest.json']=json.dumps(manifest,indent=2,ensure_ascii=False,default=str).encode()
+    files['review/production-manifest.json']=json.dumps(production,indent=2,ensure_ascii=False,default=str).encode()
+    files['review/rendered-audit.json']=json.dumps(audit,indent=2,ensure_ascii=False,default=str).encode()
     # the examiner's record, not a copy of the technical proposal (that is in the pack as documents)
     tech=data.get('technical') or {}
     slim=dict(data,technical={k:tech.get(k) for k in ('revision','approval')}|{'working_days':(tech.get('result') or {}).get('working_days'),
