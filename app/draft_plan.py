@@ -135,7 +135,8 @@ def plan(job_id: int, org_id: int) -> dict:
             elif wf == "submission":
                 outs.append(out("rule", r["text"][:120], "ready", "applied by the Submission Composer", f"/jobs/{job_id}/submission"))
             elif cat == "personnel":
-                role = r.get("subject") or label.split("·")[-1].strip()
+                role = r.get("subject") or (r["text"].split(":", 1)[0].strip() if ":" in (r.get("text") or "") and "·" not in label
+                                            else label.split("·")[-1].strip())  # 'Project Manager: degree and 10 years'
                 key = f"key_personnel:{prep._role_slug(role)}"
                 f = instances.get(key)
                 if f is None and by_key.get("PER-2") is not None and key == "key_personnel:" + prep.first_role_slug(s, j, tf, responses):

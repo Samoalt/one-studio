@@ -1143,6 +1143,7 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
             return
         name = str(chosen.value)
         r["selected"] = [name]
+        r["role_key"] = key  # the decision that names this person (I03: the CV is produced for this role)
         person = kgraph.find(s, company.id, "person", name)
         if not person:
             r.update(status="not_in_master", note=f"{name} (your choice) is not in the Company Master: upload their CV and certificates")

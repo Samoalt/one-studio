@@ -446,8 +446,11 @@ def cv_inputs(jid,org,data):
     by_role={}
     for r in data.get('requirements') or []:
         if r.get('category')=='personnel' or (r.get('label') or '').startswith('Personnel'):
-            role=r.get('subject') or (r.get('label') or '').split('·')[-1].strip()
-            if role: by_role.setdefault(prep._role_slug(role),(role,[]))[1].append(r['key'])
+            slug=(r.get('role_key') or '').split(':',1)[1] if r.get('role_key') else None
+            role=r.get('subject') or (slug.replace('_',' ').title() if slug else None)
+            if not role and ':' in (r.get('text') or ''):  # 'Project Manager: degree and 10 years' (as the plan reads it)
+                role=r['text'].split(':',1)[0].strip()
+            if role: by_role.setdefault(slug or prep._role_slug(role),(role,[]))[1].append(r['key'])
     done=set()
     for slug,(role,keys) in by_role.items():
         resp=res.get(f'key_personnel:{slug}')
