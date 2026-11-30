@@ -202,6 +202,23 @@ def ws_technical_gantt(request: Request, jid: int):
     return Raw(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="programme-{jid}.pdf"'})
 
 
+@router.get("/jobs/{jid}/specialist/{key}.docx")
+def ws_specialist_doc(request: Request, jid: int, key: str, mode: str = "clean"):
+    """A specialist document as an editable Word file (C06): grand-summary, fin-3.1, fin-3.2, procurement, resources,
+    risk-register. mode=review adds every reason and source."""
+    from . import specialist_docs
+    with session_scope() as s:
+        job_or_404(s, jid)
+    if key not in specialist_docs.TITLES:
+        raise HTTPException(404)
+    content = specialist_docs.data(jid, request.state.org_id)
+    if key not in content:
+        raise HTTPException(404, "Not available for this tender yet")
+    raw = specialist_docs.docx(key, content[key], "review" if mode == "review" else "clean")
+    return Response(raw, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f'attachment; filename="{key}-{jid}{"-review" if mode == "review" else ""}.docx"'})
+
+
 @router.post("/tenders/{tid}/clarifications")
 def resolve_clarification(request: Request, tid: int, key: str = F(...), how: str = F(...), note: str = F("")):
     from urllib.parse import quote

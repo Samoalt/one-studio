@@ -183,5 +183,17 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
             add("financial", fam.lower(), f"{fam} data", "blocked" if withheld or (fam == "FIN-3.2" and sch.get("withheld_reason")) else
                 "ready" if fa["matrix"]["periods"] else "missing", dict(company_id=job.company_id), deps=["financial:financial-matrix"],
                 data=sch, requirements=fin_req, why=(f"{withheld} figure(s) withheld" if withheld else sch.get("withheld_reason")))
+        # ---------------------------------------------------------------- specialist documents (C06): editable, placed by the Composer
+        from .specialist_docs import TITLES
+        ids = {o["output_id"].split(":", 1)[1]: o for o in out}
+        docs_src = {"grand-summary": "qs:boq-grand-summary", "fin-3.1": "financial:fin-3.1", "fin-3.2": "financial:fin-3.2",
+                    "procurement": "technical:scope", "resources": "technical:scope", "risk-register": "commitments:tender-commitments"}
+        for k, dep in docs_src.items():
+            base = ids.get(dep)
+            if base is None:
+                continue
+            add("documents", k, TITLES[k], base["state"] if base["state"] != "blocked" else "proposed", dict(record=f"job{job_id}:{dep}"),
+                deps=[dep], artifact=f"specialist-{k}", data=None, requirements=base["requirement_keys"],
+                why=f"Word document from {dep}; GET /jobs/{job_id}/specialist/{k}.docx")
         return dict(schema=SCHEMA, job_id=job_id, outputs=out,
                     counts={k: sum(1 for o in out if o["state"] == k) for k in STATES})
