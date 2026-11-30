@@ -7,6 +7,7 @@
 /jobs/{jid}/documents    every document of the bid: tender, company, generated
 /jobs/{jid}/advanced     the engineering register, inspectors, gates, runs and spend (unchanged)
 """
+import json
 import re
 from collections import Counter
 from urllib.parse import quote
@@ -166,6 +167,15 @@ def ws_commitments_json(request: Request, jid: int):
     with session_scope() as s:
         job_or_404(s, jid)
     return JSONResponse(commitments.snapshot(jid, request.state.org_id, persist=True, actor=getattr(request.state, "user_email", None)))
+
+
+@router.get("/jobs/{jid}/financials.json")
+def ws_financials_json(request: Request, jid: int):
+    """The canonical financial matrix with the tender's financial requirements applied (studio.financial-assessment.v1)."""
+    from . import financials
+    with session_scope() as s:
+        job = job_or_404(s, jid)
+        return JSONResponse(json.loads(json.dumps(financials.assess(s, job), default=str)))
 
 
 @router.post("/tenders/{tid}/clarifications")

@@ -153,5 +153,19 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
             dict(schema=cm.SCHEMA), deps=["qs:boq-priced", "technical:programme"], data=dict(schema=cm.SCHEMA, commitments=items),
             requirements=[k for x in items for k in x["requirements"]],
             why="; ".join(f"{x['label']}: {x['status']}" for x in open_)[:300] or None)
+        # ---------------------------------------------------------------- the canonical financial matrix (C03)
+        from . import financials as fin
+        fa = fin.assess(s, job)
+        fin_req = [r["key"] for r in (assessment or {}).get("rows") or [] if r.get("category") == "financial"]
+        add("financial", "financial-matrix", "Financial matrix", "blocked" if fa["blocking"] else ("ready" if fa["matrix"]["periods"] else "missing"),
+            dict(company_id=job.company_id, sha256=fa["matrix"]["sha256"]), data=fa, requirements=fin_req,
+            why="; ".join(f["detail"] for f in fa["blocking"])[:300] or (None if fa["matrix"]["periods"] else "No financial statements on file"))
+        for fam in ("FIN-3.1", "FIN-3.2", "FIN-3.3", "FIN-3.4"):
+            sch = fin.schedule(fa, fam)
+            withheld = sum(1 for cells in (sch.get("rows") or {}).values() if isinstance(cells, list) for c in cells if c.get("state") == "withheld") \
+                if isinstance(sch.get("rows"), dict) else 0
+            add("financial", fam.lower(), f"{fam} data", "blocked" if withheld or (fam == "FIN-3.2" and sch.get("withheld_reason")) else
+                "ready" if fa["matrix"]["periods"] else "missing", dict(company_id=job.company_id), deps=["financial:financial-matrix"],
+                data=sch, requirements=fin_req, why=(f"{withheld} figure(s) withheld" if withheld else sch.get("withheld_reason")))
         return dict(schema=SCHEMA, job_id=job_id, outputs=out,
                     counts={k: sum(1 for o in out if o["state"] == k) for k in STATES})
