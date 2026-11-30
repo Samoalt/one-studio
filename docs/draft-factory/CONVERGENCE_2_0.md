@@ -202,3 +202,15 @@ These corrections stay within the existing runner and the frozen 2.0 scope.
    `docker compose exec app python scripts/lab_runner.py /data/lab-live-all --mode live`
 
 **Suites:** application SQLite 163 passed and 1 skipped; PostgreSQL 163 passed and 1 skipped; QS 61 passed; independent assurance 87 passed.
+
+## 10. P0: XML-forbidden characters in a Word rendering (first live construction run, `c614081`)
+
+- **Defect:** `exports.Renderer.heading` → `add_heading` raised "All strings must be XML compatible" on text read from the tender (a control character), and the whole composition failed.
+- **Fix:** `app/xml_safe.py`, installed when the `app` package loads, sits at the one point where python-docx turns a string into run content. Headings, paragraphs, runs, table cells, headers and footers, field answers, technical narratives and specialist documents all pass through it.
+  - A form feed or vertical tab becomes a line break.
+  - NUL, other C0 control characters, U+FFFE/U+FFFF and unpaired surrogates are dropped.
+  - All valid Unicode, tabs, line breaks and mathematical symbols are kept.
+  - Stored facts, answers and original evidence are never changed; only the rendered text is.
+- **Regression tests (`tests/test_zxml_safe.py`):** the cleaning rule; every python-docx text path; Studio's renderers (form heading, canonical organisation, identifier cleaning); and an end-to-end composition whose form title and customer answer carry forbidden characters. The draft is produced and the stored answer is unchanged.
+- **Resuming:** `scripts/lab_runner.py OUT --mode live --resume [--case X]` re-composes a case from its existing laboratory database. It makes no upload, no analysis and no AI call; it re-applies the setup responses (idempotently), then runs the deterministic refresh, the composition and the observation. The report is written to `lab-report-resumed.json`, and the case files carry `"resumed": true`.
+- **Suites:** SQLite 167 passed and 1 skipped; PostgreSQL 167 passed and 1 skipped.

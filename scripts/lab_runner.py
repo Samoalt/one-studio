@@ -2,6 +2,9 @@
 actual, isolated Studio workspaces, judged by the independent oracle (independent_assurance.benchmark, A06).
 
     python scripts/lab_runner.py OUT --mode mocked|live [--case construction ...]
+    python scripts/lab_runner.py OUT --mode live --resume [--case construction]   # compose again from the stored
+                                     # workspace: no upload, no analysis, no AI call - only the deterministic refresh,
+                                     # the composition and the observation
 
 OUT must be a new folder: it receives its own database and storage (never the customer database) and, per case,
 cases/<id>/ with the actual draft.zip, the observation, the provenance, the setup taken and the oracle result.
@@ -30,10 +33,13 @@ ap = argparse.ArgumentParser(description="ONE STUDIO laboratory runner (A10 corp
 ap.add_argument("out")
 ap.add_argument("--mode", required=True, choices=["mocked", "live"])
 ap.add_argument("--case", action="append")
+ap.add_argument("--resume", action="store_true", help="re-compose the cases already prepared in OUT's own laboratory database")
 ARGS = ap.parse_args()
 OUT = os.path.abspath(ARGS.out)
-if os.path.exists(os.path.join(OUT, "lab.db")):
-    sys.exit(f"{OUT} already holds a laboratory database: use a new output folder (runs never share a database)")
+if ARGS.resume and not os.path.exists(os.path.join(OUT, "lab.db")):
+    sys.exit(f"{OUT} holds no laboratory database to resume")
+if not ARGS.resume and os.path.exists(os.path.join(OUT, "lab.db")):
+    sys.exit(f"{OUT} already holds a laboratory database: use a new output folder (runs never share a database), or --resume")
 if ARGS.mode == "live":
     if not os.getenv("OPENAI_API_KEY"):
         sys.exit("live mode needs OPENAI_API_KEY (it is the product measure; a mocked run is never reported as live)")
@@ -125,6 +131,53 @@ def _answer_stage_a(c, jid, structure):
         have = {r.question_key: r.value for r in s.query(Response).filter_by(job_id=jid)}
     if have.get("bidder_structure") != structure:
         _respond(jid, "bidder_structure", structure, text="Bidder structure")
+
+
+def resume_case(case_id, folder, dest):
+    """The case's workspace as the earlier run left it (tender analysed, documents read, job prepared): find it in this
+    laboratory database, apply the setup actions again (idempotent responses), and compose. No upload, no analysis and
+    no AI call are repeated."""
+    from app.models import Job, Membership, User
+    up = json.load(open(os.path.join(folder, "upload.json")))
+    with session_scope() as s:
+        org = s.query(Membership).join(User, Membership.user_id == User.id).filter(User.email == f"lab-{case_id}@lab.example").one().org_id
+        companies = {c.name: c.id for c in s.query(Company).filter_by(org_id=org)}
+        jobs = {}
+        for j in s.query(Job).filter(Job.company_id.in_(list(companies.values()))).order_by(Job.id):
+            jobs[next(n for n, i in companies.items() if i == j.company_id)] = (j.id, j.tender_id)
+    if not jobs:
+        raise RuntimeError("No prepared job for this case in the laboratory database: run it without --resume")
+    plan = setup_from_actions(up.get("actions") or [], list(companies), up["company"])
+    for name, (jid, _t) in jobs.items():
+        with session_scope() as s:
+            have = {r.question_key: r.value for r in s.query(Response).filter_by(job_id=jid)}
+        if have.get("bidder_structure") != plan["bidder_structure"]:
+            _respond(jid, "bidder_structure", plan["bidder_structure"], text="Bidder structure")
+        if plan["jv_partner"] and have.get("jv_partner") != plan["jv_partner"]:
+            _respond(jid, "jv_partner", plan["jv_partner"], text="Joint venture partner")
+        for person, role in plan["roles"]:
+            key = f"key_personnel:{prep._role_slug(role)}"
+            if have.get(key) != person:
+                _respond(jid, key, person, text=f"Who is the {role}?")
+        prep.deterministic_refresh(jid)
+    jid, tid = jobs.get(plan["inspect"]) or next(iter(jobs.values()))
+    with session_scope() as s:
+        org = s.get(Company, companies[plan["inspect"]]).org_id
+    data, manifest, artifacts = sub.compile_package(jid, org, sub.default_options())
+    return _keep(dest, artifacts, dict(plan=plan, companies=companies, jobs={n: j for n, (j, _) in jobs.items()}, tender_id=tid,
+                                       mode=ARGS.mode, provider=settings.llm_provider, resumed=True),
+                 dict(jid=jid, company_id=companies[plan["inspect"]], companies=companies, data=data, manifest=manifest,
+                      package=artifacts["draft.zip"], plan=plan))
+
+
+def _keep(dest, artifacts, setup, run):
+    os.makedirs(dest, exist_ok=True)
+    open(os.path.join(dest, "draft.zip"), "wb").write(artifacts["draft.zip"])
+    z = zipfile.ZipFile(io.BytesIO(artifacts["draft.zip"]))
+    if "review/provenance.json" in z.namelist():
+        open(os.path.join(dest, "provenance.json"), "wb").write(z.read("review/provenance.json"))
+    json.dump(setup, open(os.path.join(dest, "setup.json"), "w"), indent=2)
+    return run
 
 
 def run_case(case_id, folder, dest):
@@ -382,13 +435,18 @@ def isolation(run):
 
 def main():
     corpus = os.path.join(OUT, "corpus")
-    index = laboratory.generate(corpus, ARGS.case)
+    if ARGS.resume and os.path.exists(os.path.join(corpus, "index.json")):  # the corpus the workspace was built from
+        index = json.load(open(os.path.join(corpus, "index.json")))
+        if ARGS.case:
+            index["cases"] = [c for c in index["cases"] if c["case_id"] in ARGS.case]
+    else:
+        index = laboratory.generate(corpus, ARGS.case)
     results = []
     for case in index["cases"]:
         cid = case["case_id"]
         dest = os.path.join(OUT, "cases", cid)
         try:
-            run = run_case(cid, os.path.join(corpus, cid), dest)
+            run = (resume_case if ARGS.resume else run_case)(cid, os.path.join(corpus, cid), dest)
             expected = json.load(open(os.path.join(corpus, case["expected"])))  # read only now: the draft exists
             obs = observe(cid, run, expected)
             obs["isolation"] = isolation(run)
@@ -403,10 +461,10 @@ def main():
             os.makedirs(dest, exist_ok=True)
             open(os.path.join(dest, "error.txt"), "w").write(traceback.format_exc())
             results.append(dict(case_id=cid, passed=False, error=f"{type(e).__name__}: {e}"[:300], folder=dest))
-    report = dict(schema="studio.lab-run.v1", mode=ARGS.mode, provider=settings.llm_provider, cases=results,
+    report = dict(schema="studio.lab-run.v1", mode=ARGS.mode, resumed=ARGS.resume, provider=settings.llm_provider, cases=results,
                   passed=sum(r.get("passed") is True for r in results), isolation_passed=sum(r.get("isolation") is True for r in results),
                   total=len(results), note="mocked: the AI steps are Studio's test doubles - a floor, not a product measure; live: the configured model.")
-    json.dump(report, open(os.path.join(OUT, "lab-report.json"), "w"), indent=2, default=str)
+    json.dump(report, open(os.path.join(OUT, "lab-report-resumed.json" if ARGS.resume else "lab-report.json"), "w"), indent=2, default=str)
     print(json.dumps({k: v for k, v in report.items() if k != "cases"}, indent=1))
     for r in results:
         print(r["case_id"], "PASS" if r.get("passed") else "FAIL", "isolation:" + str(r.get("isolation")), r.get("counts") or r.get("error"),
