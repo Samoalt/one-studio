@@ -129,11 +129,13 @@ The deterministic refresh changes the job's forms: the validated templates repla
 | 5. Letter cites an absent BoQ | The covering letter states only what the volume holds (BoQ, security enclosed or to accompany) | `1b8bda7` |
 | 6. Security template, no register | The bank's tender-security format is an external issuer document (`routed`), never a bidder form; the security placeholder carries it | `1b8bda7` |
 | 968 small-text / 30 overlap signals | Independent visual signals are grouped into one action per document family and signal, counted by page. Print on original evidence is recorded, not an action | `1b8bda7` |
-| B01–B05 (`f100ac3`, 87 tests pass) | Merged. The priced-workbook examiner (B05), financial examiner (B01, from the financial matrix), document standards (B04, on Studio-generated parts only) and operational metrics (B04, from real task timings and the usage ledger; AI spend only where recorded) run as independent stages on every package | `1b8bda7`, `9da0b30` |
-| Verified critical defects | An approved priced workbook whose total or line amounts do not recompute withholds the execution copy (never the draft) and becomes a blocking QS action | `9da0b30` |
-| WS5 canonical personnel binding | The project organisation document is the canonical team: one row per position the tender requires, with the person named for it or "to be named". The AI narrative no longer decides who is on the team | see log |
-| WS6 selective regeneration | Unchanged documents reuse their rendering (keyed by content); only changed ones are rendered, and each part records which | see log |
-| WS8 eleven synthetic tenders | `scripts/lab_runner.py`: isolated database and storage, one organisation per scenario, the application's own upload and analysis routes, setup actions only from `upload.json`. Judged by the A06 oracle after the draft exists | see log |
+| B01–B05 (`f100ac3`, 87 tests pass) | Merged. The priced-workbook examiner (B05), financial examiner (B01, from the financial matrix), document standards (B04, on Studio-generated parts only) and operational metrics (B04, from real task timings and the usage ledger; AI spend only where recorded) run as independent stages on every package | `1b8bda7`, `d617b89` |
+| Verified critical defects | An approved priced workbook whose total or line amounts do not recompute withholds the execution copy (never the draft) and becomes a blocking QS action | `d617b89` |
+| WS5 canonical personnel binding | The project organisation document is the canonical team: one row per position the tender requires, with the person named for it or "to be named". The AI narrative no longer decides who is on the team | `652a62f` |
+| WS6 selective regeneration | Unchanged documents reuse their rendering (keyed by content); only changed ones are rendered, and each part records which | `8b0d623` |
+| WS8 eleven synthetic tenders | `scripts/lab_runner.py`: isolated database and storage, one organisation per scenario, the application's own upload and analysis routes, setup actions only from `upload.json`. Judged by the A06 oracle after the draft exists | `426b719` |
+
+**Suites after tranche 2 (executed here):** application suite SQLite 160 passed and 1 skipped; PostgreSQL 160 passed and 1 skipped; QS service 61 passed; independent assurance 87 passed.
 
 **Laboratory, mocked mode, executed here** (`samples/2.0/lab-report-mocked.json`): **0/11 pass.**
 - **Passing everywhere:** isolation, draft availability, applicability (evaluator and post-award forms never rendered) and execution withholding.
