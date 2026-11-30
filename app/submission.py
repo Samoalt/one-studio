@@ -431,6 +431,39 @@ def render_inputs(jid,org,data):
     return inputs
 
 
+def cv_inputs(jid,org,data):
+    """I03: one CV per person named for a required role - the standard CV from the person's own record (cv.render),
+    keyed cv-<role> so the planned 'CV - role' output binds to it and the register places it after that role's PER-2.
+    A role with no named person, or a name that matches no person of THIS company, produces nothing (the plan keeps
+    it as a customer item): no CV is ever borrowed from another company's people."""
+    from . import cv as cvmod
+    from .binding import _name_tokens
+    out=[]
+    with session_scope() as s:
+        j,c,t=owned(s,jid,org); res=prep.latest_responses(s,jid)
+        people=[p for p in cvmod.people(s,c.id) if not p['corporate_only'] or p['technical']]
+        cid=c.id
+    by_role={}
+    for r in data.get('requirements') or []:
+        if r.get('category')=='personnel' or (r.get('label') or '').startswith('Personnel'):
+            role=r.get('subject') or (r.get('label') or '').split('·')[-1].strip()
+            if role: by_role.setdefault(prep._role_slug(role),(role,[]))[1].append(r['key'])
+    done=set()
+    for slug,(role,keys) in by_role.items():
+        resp=res.get(f'key_personnel:{slug}')
+        name=str(resp.value).strip() if resp and resp.value else ''
+        want=_name_tokens(name)
+        if len(want)<2: continue
+        match=[p for p in people if len(want&_name_tokens(p['name']))>=2]
+        if len(match)!=1: continue  # ambiguous or not this company's person: never guessed
+        p=match[0]
+        try: pdf,_=cvmod.render(cid,p['id'],org)
+        except LookupError: continue
+        out.append(dict(kind='forms',title=f'Curriculum vitae — {p["name"]} ({role})',key=f'cv-{slug}',pdf=pdf,
+                        source={'id':f'cv-{slug}','producer':'cv','entity_id':p['id'],'company_id':cid,'role':role,'requirement_keys':list(keys)}))
+        done.add(slug)
+    return out
+
 def specialist_inputs(jid,org,data):
     """I04: the specialist documents placed in the tender (technical section, by applicability) and the specialist files
     kept beside it. Placed: the programme bar chart, the long-lead procurement schedule and the equipment deployment
@@ -1061,7 +1094,7 @@ def compile_package(jid,org,opt,progress=None):
     data['production_plan']=plan
     if progress: progress('Rendering prepared forms and technical documents')
     spec_place,spec_files=specialist_inputs(jid,org,data)
-    inputs=render_inputs(jid,org,data)+technical_inputs(data['technical'])+spec_place; convert_docx([x for x in inputs if 'pdf' not in x])
+    inputs=render_inputs(jid,org,data)+cv_inputs(jid,org,data)+technical_inputs(data['technical'])+spec_place; convert_docx([x for x in inputs if 'pdf' not in x])
     pm.bind_forms(plan, inputs)
     sections=section_inputs(data,blobs,[x for x in inputs if x['kind']=='forms'],opt)
     for item in inputs:

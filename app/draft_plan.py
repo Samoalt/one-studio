@@ -143,8 +143,10 @@ def plan(job_id: int, org_id: int) -> dict:
                 outs.append(form_out("PER-2", f, f"PER-2 — {role}"))
                 outs.append(form_out("PER-1", by_key.get("PER-1"), f"PER-1 — entry for {role}"))
                 st = r["status"]
-                outs.append(out("generated", f"CV — {role}", "proposed" if st in ei.SATISFIED else "customer",
-                                "from the person's record" if st in ei.SATISFIED else "name the person for this role, or add their CV", f"/jobs/{job_id}/evidence"))
+                cv_out = out("generated", f"CV — {role}", "proposed" if st in ei.SATISFIED else "customer",
+                             "from the person's record" if st in ei.SATISFIED else "name the person for this role, or add their CV", f"/jobs/{job_id}/evidence")
+                cv_out["artifact_key"] = f"cv-{prep._role_slug(role)}"  # I03: produced by the CV engine for the named person
+                outs.append(cv_out)
                 outs.append(out("original", f"Academic and professional certificates — {role}", "ready" if st in ei.SATISFIED else "customer",
                                 r.get("note") or "certificates of the person proposed", f"/jobs/{job_id}/evidence"))
             elif cat == "equipment":

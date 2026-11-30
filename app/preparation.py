@@ -1205,6 +1205,23 @@ def first_role_slug(s, job, tf, responses) -> str:
     return slug
 
 
+def same_role(a: str, b: str) -> bool:
+    """I03: one role under two wordings ('Site Agent' / 'Site agent (civil works)', 'Quantity Surveyor' / 'QS').
+    'Site Agent' and 'Site Engineer' are different roles: a one-word role matches only itself."""
+    stop = {"the", "and", "of", "for", "a", "an", "works", "civil", "key", "personnel"}
+    toks = lambda x: [w for w in re.findall(r"[a-z]+", (x or "").lower()) if w not in stop]
+    ta, tb = toks(a), toks(b)
+    if not ta or not tb:
+        return False
+    if set(ta) == set(tb):
+        return True
+    small, big = (set(ta), set(tb)) if len(set(ta)) <= len(set(tb)) else (set(tb), set(ta))
+    if len(small) >= 2 and small <= big:
+        return True
+    abbrev = lambda t: "".join(w[0] for w in t)
+    return (len(ta) == 1 and ta[0] == abbrev(tb)) or (len(tb) == 1 and tb[0] == abbrev(ta))
+
+
 def required_roles(tf, crits, tender_id: int | None = None) -> list[tuple[str, str, dict]]:
     """[(role, requirement, rule)] from the tender's personnel criteria; then the Tender Master facts; then (1.9) the
     key personnel the tender's own technical scoring lists, read deterministically (requirements.personnel)."""
@@ -1213,16 +1230,19 @@ def required_roles(tf, crits, tender_id: int | None = None) -> list[tuple[str, s
         for item in _role_items(tf):
             role, _, req = item.partition(":")
             out.append((role.strip(), req.strip(), {}))
-    if not out:
-        tid = tender_id or next((c.tender_id for c in crits), None) or next((getattr(f, "tender_id", None) for f in (tf or {}).values()), None)
-        if tid:
-            from . import requirements as treq
-            with session_scope() as s2:
-                reg = treq.read_tender(s2, tid)
-            lv = {"degree": "degree holder", "diploma": "diploma holder", "certificate": "certificate holder (NCA-accredited tradesman)"}
-            for p in reg["personnel"]:
-                out.append((p["role"], f"{lv.get(p['level'], p['level'])}, as listed in the tender's technical scoring (page {p['page']})",
-                            {"level": p["level"], "source": "tender_scoring", "page": p["page"]}))
+    # I03: the deterministic reading of the tender's scoring is reconciled with the criteria, not only a fallback - a
+    # scored role the criteria missed is added; one they hold is not repeated
+    tid = tender_id or next((c.tender_id for c in crits), None) or next((getattr(f, "tender_id", None) for f in (tf or {}).values()), None)
+    if tid:
+        from . import requirements as treq
+        with session_scope() as s2:
+            reg = treq.read_tender(s2, tid)
+        lv = {"degree": "degree holder", "diploma": "diploma holder", "certificate": "certificate holder (NCA-accredited tradesman)"}
+        for p in reg["personnel"]:
+            if any(same_role(r, p["role"]) for r, _q, _x in out):
+                continue
+            out.append((p["role"], f"{lv.get(p['level'], p['level'])}, as listed in the tender's technical scoring (page {p['page']})",
+                        {"level": p["level"], "source": "tender_scoring", "page": p["page"]}))
     return out
 
 

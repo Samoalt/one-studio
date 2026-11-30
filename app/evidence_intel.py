@@ -799,15 +799,18 @@ def obligations(s, job: Job) -> tuple[list[dict], dict]:
                          clause=parse_clause(text), category="equipment", subject=item["item"], rule={"quantity": item["quantity"]},
                          from_tender_text=True))
         added.append(text)
-    # key personnel the scoring names, one row per role (unless the Tender Master already has personnel criteria)
-    if not any(c.category == "personnel" for c in crits):
-        for p in reg["personnel"]:
-            lv = {"degree": "degree holder", "diploma": "diploma holder", "certificate": "certificate holder"}.get(p["level"], p["level"])
-            text = f"Key personnel: {p['role']} ({lv}) — CV with academic and professional certificates"
-            rows.append(dict(key=digest("kp", job.tender_id, kgraph.norm(p["role"])), label=f"Personnel · {p['role']}", stage="qualification",
-                             text=text, page=p["page"], document_id=p.get("document_id"), clause=parse_clause(text),
-                             category="personnel", subject=p["role"], rule={"level": p["level"]}, from_tender_text=True))
-            added.append(text)
+    # key personnel the scoring names, one row per role. I03: reconciled with the AI-derived criteria - a role the
+    # criteria already hold is not repeated; a role only the deterministic reading found is added, never dropped
+    from .preparation import same_role
+    for p in reg["personnel"]:
+        if any(c.category == "personnel" and same_role(c.subject or "", p["role"]) for c in crits):
+            continue
+        lv = {"degree": "degree holder", "diploma": "diploma holder", "certificate": "certificate holder"}.get(p["level"], p["level"])
+        text = f"Key personnel: {p['role']} ({lv}) — CV with academic and professional certificates"
+        rows.append(dict(key=digest("kp", job.tender_id, kgraph.norm(p["role"])), label=f"Personnel · {p['role']}", stage="qualification",
+                         text=text, page=p["page"], document_id=p.get("document_id"), clause=parse_clause(text),
+                         category="personnel", subject=p["role"], rule={"level": p["level"]}, from_tender_text=True))
+        added.append(text)
     # completeness: every labelled row printed in the tender is in the register; every summarised item is accounted for
     labels = [r["label"] for r in checklist]
     numbers = sorted(int(re.sub(r"\D", "", x)) for x in labels)
