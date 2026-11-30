@@ -1094,11 +1094,9 @@ def compile_package(jid,org,opt,progress=None):
         if any(f['key']=='changed' and f['domain']=='workspace' for f in data['findings']): raise ValueError('Source changed during examination; retry')
     from . import draft_plan, production_manifest as pm, pdf_audit
     plan=pm.build(draft_plan.plan(jid,org))
-    # Adapter exists only after the specialist branch is integrated.
-    from importlib.util import find_spec
-    if find_spec(__package__ + '.specialist_outputs') is not None:
-        from . import specialist_outputs
-        pm.extend_specialists(plan, specialist_outputs.outputs(jid,org,{'rows':data['requirements']})['outputs'])
+    # D4: integrated - the specialist producer contract is a hard dependency, never silently skipped
+    from . import specialist_outputs
+    pm.extend_specialists(plan, specialist_outputs.outputs(jid,org,{'rows':data['requirements']})['outputs'])
     with session_scope() as s_:
         j_,c_,t_=owned(s_,jid,org)
         if source_state(s_,j_,c_,t_)!=data['source_state']: raise ValueError('Sources changed during production planning')

@@ -1,0 +1,112 @@
+{
+  "kajiado": {
+    "requirement_discovery": {
+      "requirements": 10,
+      "by_stage": {
+        "mandatory": 3,
+        "qualification": 7
+      },
+      "from_tender_text": 0
+    },
+    "planning_coverage": {
+      "requirements_with_planned_output": 10,
+      "requirements": 10,
+      "planned_outputs": 55,
+      "specialist_equivalences": 0
+    },
+    "information_utilisation": {
+      "applicable_fields": 88,
+      "filled": 60,
+      "filled_with_traceable_source": 60,
+      "rate": 0.682
+    },
+    "artifact_production": {
+      "planned_outputs": 55,
+      "produced_outputs": 12,
+      "placed_parts": 25,
+      "placeholders": 13
+    },
+    "rendered_verification": {
+      "text_verified_outputs": 12,
+      "assembly_findings": 0,
+      "unverified_by_reason": {
+        "customer_evidence_missing": 14,
+        "studio_gap": 14,
+        "not_a_document": 8,
+        "not_produced_yet": 2,
+        "outside_volume": 5
+      },
+      "studio_gaps": 14
+    },
+    "submission_readiness": {
+      "can_prepare_execution": false,
+      "blocking_findings": 31,
+      "execution_volumes": 0,
+      "execution_withheld": false
+    },
+    "independent_assurance": {
+      "audit_findings": {
+        "customer_or_external_dependency": 14,
+        "studio_gap": 16
+      },
+      "visual_findings": {},
+      "note": "ChatGPT engineering/independent-assurance, read-only; heuristic, not certification"
+    }
+  },
+  "nyamache": {
+    "requirement_discovery": {
+      "requirements": 42,
+      "by_stage": {
+        "mandatory": 16,
+        "qualification": 26
+      },
+      "from_tender_text": 0
+    },
+    "planning_coverage": {
+      "requirements_with_planned_output": 42,
+      "requirements": 42,
+      "planned_outputs": 102,
+      "specialist_equivalences": 4
+    },
+    "information_utilisation": {
+      "applicable_fields": 587,
+      "filled": 9,
+      "filled_with_traceable_source": 9,
+      "rate": 0.015
+    },
+    "artifact_production": {
+      "planned_outputs": 102,
+      "produced_outputs": 33,
+      "placed_parts": 42,
+      "placeholders": 9
+    },
+    "rendered_verification": {
+      "text_verified_outputs": 33,
+      "assembly_findings": 0,
+      "unverified_by_reason": {
+        "customer_evidence_missing": 41,
+        "blocked": 1,
+        "not_a_document": 11,
+        "studio_gap": 9,
+        "not_produced_yet": 2,
+        "outside_volume": 5
+      },
+      "studio_gaps": 9
+    },
+    "submission_readiness": {
+      "can_prepare_execution": false,
+      "blocking_findings": 539,
+      "execution_volumes": 0,
+      "execution_withheld": false
+    },
+    "independent_assurance": {
+      "audit_findings": {
+        "customer_or_external_dependency": 41,
+        "blocked": 1,
+        "studio_gap": 11
+      },
+      "visual_findings": {},
+      "note": "ChatGPT engineering/independent-assurance, read-only; heuristic, not certification"
+    }
+  }
+}
