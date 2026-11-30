@@ -62,3 +62,18 @@ def test_regenerate_with_form_rules_produces_per1_equ_con2_without_ai(monkeypatc
     assert sum(t.split(":")[0].startswith("Equipment") or "EQU" in t for t in titles) >= 8
     gaps = [u["title"] for u in manifest["rendered_audit"]["unverified"] if u["reason"] == "studio_gap"]
     assert not [g for g in gaps if g.startswith(("PER-1", "EQU", "CON-2"))], gaps
+
+
+def test_internal_identifiers_never_reach_the_tender():
+    from app.external_text import clean, form_title, leaks
+    # the PAVICON 174-page draft printed these in its contents and technical proposal
+    assert form_title("PER-2#structural_engineer", "Resume and Declaration", "Structural Engineer") == "PER-2 — Resume and Declaration — Structural Engineer"
+    assert form_title("tenderers_eligibility_confidential_business_questi", "TENDERER'S ELIGIBILITY-CONFIDENTIAL BUSINESS QUESTIONNAIRE") \
+        == "TENDERER'S ELIGIBILITY-CONFIDENTIAL BUSINESS QUESTIONNAIRE"
+    assert form_title("FORMFIN-3.1", "Financial Situation and Performance") == "FIN-3.1 — Financial Situation and Performance"
+    assert form_title("SD1", "Self Declaration") == "SD1 — Self Declaration"
+    t = clean("direction from the Director (entity:3); support from entity:4 and entity:5. The Registered Engineer (entity:19) "
+              "addresses the requirement for a Structural Engineer (req:aa286dc2f9f58d2f).", {"entity:4": "Jane Wanjiku", "entity:5": "Ann Kamau"})
+    assert t == ("direction from the Director; support from Jane Wanjiku and Ann Kamau. The Registered Engineer addresses the "
+                 "requirement for a Structural Engineer.")
+    assert not leaks(t) and leaks("Site Engineer (entity:20) and PER-2#masonry") == ["PER-2#masonry", "entity:20"]

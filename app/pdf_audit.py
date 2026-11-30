@@ -57,6 +57,11 @@ def inspect(volumes, mapping, sections, production):
                     issue("artifact_page_count", key, "Source and rendered page counts differ")
                     continue
                 complete = True
+                if not key.startswith(("evidence-", "security")):  # 2.0: Studio's own pages carry no internal identifiers
+                    from .external_text import leaks
+                    found = leaks(" ".join(p.get_text() for p in source))
+                    if found:
+                        issue("internal_identifier", key, "Internal identifiers in a tender page: " + ", ".join(found[:6]))
                 for index, page in enumerate(source):
                     expected = words(page.get_text())
                     actual = words(doc[first-1+index].get_text())

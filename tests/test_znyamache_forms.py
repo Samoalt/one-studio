@@ -177,14 +177,14 @@ def test_draft_plan_answers_every_requirement_and_separates_customer_work_from_s
     p = draft_plan.plan(jid, org)
     assert p["measures"]["requirements"] == 42 and p["measures"]["coverage"] == 100.0
     items = {i["label"]: i for i in p["items"]}
-    assert [o["title"] for o in items["MR08"]["outputs"]] == ["FORM OF TENDER — Form of Tender"]
+    assert [o["title"] for o in items["MR08"]["outputs"]] == ["Form of Tender"]
     assert items["MR03"]["state"] == "blocked"  # security amount and validity contradict themselves
     assert any(o["kind"] == "rule" and o["state"] == "blocked" for o in items["MR13"]["outputs"])  # handwritten BoQ
     assert [o["state"] for o in items["Personnel · Architect"]["outputs"]][0] != "system"  # the tender's own PER-2 is the first role
     assert all(o["state"] == "system" for o in items["Technical 3"]["outputs"])  # technical proposal not drafted: Studio's gap
     assert p["counts"]["system"] == 4 and p["counts"]["customer"] > 50
     extra = items.get("Tender forms")
-    assert extra and [o["title"].split(" — ")[0] for o in extra["outputs"]] == ["CODE OF ETHICS"]
+    assert extra and [o["title"].split(" — ")[0] for o in extra["outputs"]] == ["Declaration and Commitment to the Code of Ethics"]
     page = c.get(f"/jobs/{jid}/plan").text
     assert "What the draft will contain" in page and "Studio gap" in page and "Needs you" in page
     assert c.get(f"/jobs/{jid}/plan.json").json()["measures"]["coverage"] == 100.0

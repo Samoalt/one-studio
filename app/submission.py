@@ -427,7 +427,8 @@ def render_inputs(jid,org,data):
             else:
                 renderer.doc.add_heading(form.title,level=1)
                 renderer.doc.add_paragraph('Form field register unavailable. Review original tender.')
-            inputs.append(dict(kind='forms',title=f"{form.code} — {form.title}",key=f'form-{form.id}',docx=renderer.bytes(),source=row))
+            from .external_text import form_title
+            inputs.append(dict(kind='forms',title=form_title(form.code,form.title,form.instance_label),key=f'form-{form.id}',docx=renderer.bytes(),source=row))
     return inputs
 
 
@@ -523,8 +524,12 @@ def technical_inputs(technical):
             st_=d.styles[name]; st_.font.name='Arial'; st_.font.size=Pt(size); st_.font.bold=True; st_.font.color.rgb=RGBColor(0x15,0x3D,0x32)
         for sec in d.sections: sec.left_margin=sec.right_margin=Cm(2.2); sec.top_margin=sec.bottom_margin=Cm(2.2)
         d.add_heading(title,0); return d
+    # 2.0: Studio's internal identifiers never reach the tender - people and requirements by name
+    from .external_text import clean_docx
+    names={r['id']:r['name'] for r in ctx.get('resources',[]) if r.get('id')}
+    reqs={r['id']:(r.get('label') or '').split('·')[-1].strip() or r.get('label') for r in ctx.get('requirements',[]) if r.get('id')}
     def save(d,k,title):
-        b=io.BytesIO(); d.save(b); return dict(kind='technical',title=title,key=f'technical-{k}',docx=b.getvalue(),source={'technical_revision':technical.get('revision'),'approval':technical.get('approval')})
+        b=io.BytesIO(); d.save(b); return dict(kind='technical',title=title,key=f'technical-{k}',docx=clean_docx(b.getvalue(),names,reqs),source={'technical_revision':technical.get('revision'),'approval':technical.get('approval')})
     out=[]
     for k in ('methodology','mobilisation','organisation'):
         if (model.get('documents') or {}).get(k):

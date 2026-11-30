@@ -94,7 +94,8 @@ def plan(job_id: int, org_id: int) -> dict:
             st, why = _form_state(f, answers)
             if f is not None:
                 used_forms.add(f.id)
-            return out("form", title or (f"{f.code} — {f.title}" if f else key), st, why,
+            from .external_text import form_title
+            return out("form", title or (form_title(f.code, f.title, f.instance_label) if f else key), st, why,
                        f"/jobs/{job_id}/forms" + (f"?form={f.id}" if f else ""),
                        source={"form_id": f.id, "document_id": f.document_id, "pages": [f.page_start, f.page_end]} if f else {"form_family": key})
 

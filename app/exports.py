@@ -172,8 +172,9 @@ class Renderer:
 
     def heading(self, form: Form):
         title = form.title.strip()
-        code = form.code.split("#")[0]
-        text = f"{code} — {title}" if OFFICIAL_CODE.match(code) and code.lower() not in title.lower() else title
+        from .external_text import form_code
+        code = form_code(form.code) or ""
+        text = f"{code} — {title}" if code and OFFICIAL_CODE.match(code) and code.lower() not in title.lower() else title
         h = self.doc.add_heading(text, level=1)
         for r in h.runs:
             r.font.color.rgb = INK
