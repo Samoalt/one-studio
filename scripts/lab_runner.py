@@ -61,7 +61,8 @@ from app.db import init_db, session_scope  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Answer, Company, CompanyFact, Field, Form, Question, Response  # noqa: E402
 from app.worker import run_pending  # noqa: E402
-from independent_assurance import benchmark, laboratory  # noqa: E402
+from independent_assurance import benchmark, laboratory
+from independent_assurance.qualification_fixes import own_content, security_conflict  # noqa: E402
 
 assert settings.llm_provider == ("mock" if ARGS.mode == "mocked" else "openai"), "mode and provider disagree"
 assert settings.database_url.endswith(f"{OUT}/lab.db"), "the laboratory must never use another database"
@@ -272,16 +273,7 @@ def _pages(m, vols):
 
 
 def _own_content(title, pages):
-    """The part's own content is on its pages: a distinctive word of its title in the page body (the running header and
-    footer, which repeat the title, are excluded), or - a scanned original - an image on the page."""
-    words = [w for w in re.findall(r"[a-z]{4,}", (title or "").lower()) if w not in STOP]
-    for _, (text, images) in pages:
-        lines = text.split("\n")
-        body = "\n".join(lines[3:-5]) if len(lines) > 9 else text
-        if images or any(w in body.lower() for w in words[:10]):
-            return True
-    return False
-
+    return own_content(title, pages)
 
 def observe(case_id, run, expected):
     """Read what Studio produced. `expected` only names which oracle keys to look up; every value comes from Studio's
@@ -405,6 +397,8 @@ def observe(case_id, run, expected):
             deps.add("financial_conflict")
         if re.search(r"addend", msg) and re.search(r"price", msg):
             deps.add("reprice_after_addendum")
+    if security_conflict(data["findings"], (manifest.get("quality") or {}).get("actions") or []):
+        deps.add("security_conflict")
     evidence = {}
     image_only = set((manifest.get("rendered_audit") or {}).get("unverified_image_artifacts") or [])
     for m in manifest["draft_pages"]:

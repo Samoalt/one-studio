@@ -1213,7 +1213,9 @@ def independent_report(package,sources,discovery_input=None,extra=None):
     # B01/B04/B05: the independent commercial (priced workbook), financial and document-standards examiners and the
     # observed operational metrics, each its own stage; a failing stage is recorded, never fatal
     def stage(name,fn):
-        try: rep['stages'][name]={'state':'completed','result':fn()}
+        try:
+            result=fn()
+            rep['stages'][name]=({'state':'not_run','reason':result.get('reason','Not run')} if result.get('state')=='not_run' else {'state':'completed','result':result})
         except Exception as e: rep['stages'][name]={'state':'error','error':str(e)[:300]}  # noqa: BLE001
     ex=extra or {}
     try:
@@ -1224,6 +1226,10 @@ def independent_report(package,sources,discovery_input=None,extra=None):
     if ex.get('financial_records') is not None: stage('financial',lambda:examiner.financial(ex['financial_records']))
     if ex.get('generated_keys'): stage('document_standards',lambda:standards.qualify(package,[{'artifact_key':k,'generated':True} for k in ex['generated_keys']]))
     if ex.get('events') is not None: stage('operations',lambda:operations.measure(ex['events']))
+    from independent_assurance.qualification_fixes import summarise
+    for name in ('financial','document_standards','operations'):
+        rep['stages'].setdefault(name,{'state':'not_run','reason':'Required inputs absent'})
+    summarise(rep)
     rep['critical']=critical_findings(rep)
     return rep
 
