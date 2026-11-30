@@ -14,5 +14,6 @@ COPY app ./app
 COPY --from=revision /BUILD_COMMIT ./BUILD_COMMIT
 COPY tests ./tests
 COPY independent_assurance ./independent_assurance
+COPY scripts ./scripts
 EXPOSE 8096
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8096"]
