@@ -591,11 +591,64 @@ def actions_report(s, org: int, scope: dict | None = None, email: str | None = N
         st = states.get(a["key"])
         a["assignee"], a["due"], a["work"], a["history"] = (st.assignee, st.due, st.status, st.history or []) if st else (None, None, "open", [])
         a["historical"] = any(j.id in hist for j in a.get("jobs") or [] if j) and all(j.id in hist for j in a.get("jobs") or [] if j)
+    for a in out:
+        a["party"], a["cause"] = action_party(a), action_cause(a)
     m["causes"] = len(out)
     m["customer"] = len([a for a in out if a["kind"] != "problem"])
     m["problems"] = len([a for a in out if a["kind"] == "problem"])
     m["blockers"] = len([a for a in out if a["kind"] == "mandatory"])
     return dict(rows=out, metrics=m)
+
+
+PARTIES = [("contractor", "You (the contractor)"), ("qs", "Quantity surveyor"), ("technical", "Technical lead"),
+           ("signatory", "Authorised signatory"), ("procuring_entity", "Procuring entity (clarification)"), ("studio", "Studio (its own work)")]
+CAUSES = [("document_missing", "A document Studio does not hold"), ("document_expired", "A document that has expired or expires soon"),
+          ("information", "Information only you hold"), ("decision", "A decision or authorisation"), ("form_details", "Form details still open"),
+          ("pricing", "Pricing to complete or approve"), ("technical", "Technical proposal to approve"), ("signature", "Signing and execution"),
+          ("records", "Records to reconcile"), ("studio", "Studio's own processing")]
+
+
+def action_party(a: dict) -> str:
+    """D2: who resolves an action - never the contractor for Studio's own failures."""
+    k, url, key = a.get("kind"), str(a.get("url") or ""), str(a.get("reason") or "")
+    if k == "problem":
+        return "studio"
+    if "/qs" in url or "pricing" in key.lower():
+        return "qs"
+    if "/technical" in url or "technical" in key.lower():
+        return "technical"
+    if "/execution" in url or a.get("title", "").startswith("Sign "):
+        return "signatory"
+    if re.search(r"clarif", f"{a.get('title')} {key}", re.I):
+        return "procuring_entity"
+    return "contractor"
+
+
+def action_cause(a: dict) -> str:
+    """D2: the root cause of an action, in the customer's words."""
+    k, t, url = a.get("kind"), str(a.get("title") or ""), str(a.get("url") or "")
+    if k == "problem":
+        return "studio"
+    if k == "document":
+        return "document_expired" if t.startswith("Renew") else "document_missing"
+    if k == "question":
+        return "information"
+    if k == "decision":
+        return "records" if "/reconcile" in url else "decision"
+    if k == "approval":
+        return "pricing" if "/qs" in url else "technical" if "/technical" in url else "signature" if "/execution" in url else "decision"
+    if k == "mandatory":
+        if "/forms" in url:
+            return "form_details"
+        if "/evidence" in url:
+            return "document_missing"
+        if "/qs" in url:
+            return "pricing"
+        if "/technical" in url:
+            return "technical"
+        if "/execution" in url:
+            return "signature"
+    return "decision"
 
 
 ACTION_KINDS = [("all", "All actions"), ("mandatory", "Required to release"), ("document", "Documents"), ("question", "Questions"),

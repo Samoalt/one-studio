@@ -410,6 +410,9 @@ def place(pdf, src, i, label=None, trim=False):
     trim (Studio-prepared pages only, never original evidence): the page's own blank margins are dropped first, so a
     prescribed form is not shrunk below readable size by the margins of its rendering; never enlarged."""
     sp = src[i]
+    if sp.first_annot is not None:  # stamps, signatures and notes added with a PDF editor are annotations, which a placed
+        src.bake(annots=True, widgets=True)  # page does not carry: they become page content first (A4: source preserved)
+        sp = src[i]
     land = sp.rect.width > sp.rect.height
     pw, ph = (H, W) if land else (W, H)
     p = pdf.new_page(width=pw, height=ph)

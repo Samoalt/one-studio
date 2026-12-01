@@ -537,3 +537,71 @@ Remaining system gaps (4 per tender) are the technical documents, absent only be
 Regression: `tests/test_znyamache_forms.py::test_a_validated_template_and_the_copy_it_superseded_never_set_each_other_aside`
 fails on 354af4b and passes now. SQLite 185 passed / 1 skipped; PostgreSQL 185 / 1; QS 65; independent assurance 105; synthetic
 construction lab 22/22 (offline resume, no AI). R-01 (intermittent PostgreSQL assembly) remains open.
+
+## 20. Real-world qualification – consolidated integration candidate (A2–A4, B2–B3, C1–C4, D1–D2)
+
+Measured on the exported real workspaces (Kajiado job 2, Nyamache job 4), replayed privately from the original PDFs, and
+on the saved QS runs (Kajiado run 6, Nyamache run 7) re-priced by the local deterministic QS engine. Company data stays outside
+Git; the figures below are counts and engine totals only. No AI was called for any measurement.
+
+### What changed (universal; nothing tender-specific)
+
+| Item | Change |
+|---|---|
+| A2 | `app/utilisation.py`: Studio's own register of every Company Master record: used, located awaiting the customer, available but unused (a Studio defect), not chosen, not asked, excluded. In the draft pack (`review/information-utilisation.json`), in Quality & actions, and as Studio actions. |
+| A3 | `financials`: the audited statement is the authority for its own figures. Statements are read by word position (column layouts lose rows in plain text). "Capital employed / represented by" balance sheets are read via section subtotals and kept only when they balance. Profit before tax is read from the face of the income statement (the line before the tax charge), and operating cash flow from the cash-flow statement (a misprinted "2023 2023" header is corrected from the title year). Figures from a previously completed tender form, a tax note or a misread line are replaced, each with a `superseded_by_statement` finding. Currency is spelled KES in every year. |
+| A4 | Original pages keep their annotations: certification stamps, signatures and labels are baked into page content before placement. Certification is read from stamp annotations. On scanned pages it is "unknown" and never claimed absent. A section divider page ends the document before it. |
+| B2 | QS engine `diagnose_unpriced`: a root cause for every unpriced row (rate-book gap, matching, unit, extraction, market, decision), with the nearest rate-book evidence. It prices nothing. Shown on the QS page. |
+| B3 | `qs.suggest_region`: the rate book's own Regions sheet places the site, and the QS page warns when a run used another region. The previous hard-coded default region is removed. |
+| C1 | `reclassify_packages`: a package whose every line is a provisional/PC sum or a continuous obligation spans the contract instead of sitting on the critical path. |
+| C2 | `allocate_required`: required equipment no package uses is allocated to the packages whose lines are its work. It prefers the contractor's own evidenced unit, else the proposed hire, and is authorised as a commitment. Proposed hire counts toward the allocation check. |
+| C3 | Verified on the real data: commercial-only lines (overheads/profit and attendance) are phased (9ebddab). |
+| C4 | `align_documents`: a narrative line stating a package's duration differently from the programme is corrected to the programme's figure and recorded. A person's edited document is only reported. Recohere saves document-only changes. |
+| D1 | `app/activity.py`: on every workspace page, what Studio is reading, thinking about, processing and checking (from its own task records), what is ready for review, and Studio's own failures as Studio's. |
+| D2 | Action centre: group by who resolves it (contractor, QS, technical lead, signatory, procuring entity, Studio) or by root cause. |
+
+### Before / after on the real tenders
+
+| Measure | Kajiado before | Kajiado after | Nyamache before | Nyamache after |
+|---|---|---|---|---|
+| Active forms / fields | 18 / 271 | 25 / 341 | 22 / 364 | 36 / 560 |
+| Filled fields | 166 | 223 | 113 | 197 |
+| Studio form gaps | 4 | 0 | 25 | 0 |
+| Requirements with a planned output | 86.7% | 100% | – | 100% |
+| Customer actions in the production plan | 59 (after A1) | 53 | 91 (after A1) | 90 |
+| FIN-3.1 cells wrong / open | 3 wrong, 11 open | 0 wrong, 0 open | FIN-3.1 not active | 0 wrong, 0 open |
+| FIN-3.2 construction turnover | withheld | withheld (customer confirmation) | withheld | withheld |
+| Company records used or located (A2) | – | 136 of 136 usable | – | 96 of 96 usable |
+| Original pages losing stamps or text (A4) | 3 observed (most profile pages carry annotations) | none | same profile | none |
+| Unpriced rows by root cause (B2) | 194 (169 "too far") | rate-book gap 155, matching 19, unit 3, market 11, extraction 2, decision 4 | 253 | 198 / 10 / 3 / 26 / 4 / 12 |
+| Pricing region | Central (book: S. Rift) | warned; S. Rift total +5.3% | Central (book: Western) | warned; Western total +4.3% |
+| Programme working days | 352 | 352 | 1,043 (> 130 weeks) | 368 |
+| Phased cost vs QS total | short by the commercial-only lines | equal | equal | equal |
+| Mobilisation narrative vs programme | 10 vs 5 days | aligned to 5 | – | – |
+| Required equipment unallocated | 4 | allocated or hire authorised | 8 | allocated where the works use it |
+
+Replay limitations: technical revisions, evidence requests and AI-transcribed page text are not part of the export, so
+the four technical-document gaps per tender and one scanned certificate page appear only in the replay.
+
+### Regression (this candidate)
+
+SQLite 195 passed / 1 skipped · PostgreSQL 195 / 1 · QS engine 66 · independent assurance 105 OK · synthetic construction
+lab 22/22 (offline resume, no AI). One earlier test was updated deliberately: a narrative duration that disagrees with the
+programme is now aligned (C4), not only reported.
+
+### Outstanding release-blocker register
+
+| # | Blocker | Owner | State |
+|---|---|---|---|
+| R-01 | Intermittent PostgreSQL assembly failure | Studio | open (not reproduced in this candidate's runs) |
+| RB-02 | Unpriced rows: rate-book gaps and matching (Kajiado 174, Nyamache 208) | QS / customer | open – QS rates or rate-book entries |
+| RB-03 | Supplied products needing supplier prices (Kajiado 11, Nyamache 26) | QS (Market Agent) | open – needs a live Market Agent run |
+| RB-04 | Studio extraction failures in the bills (Kajiado 2, Nyamache 4 rows read with only their lead-in) | Studio | open |
+| RB-05 | Pricing region: both runs priced at Central; the rate book places the sites in S. Rift and Western | Customer / QS | decision required, then re-price |
+| RB-06 | QS runs not approved (both) | QS | open |
+| RB-07 | Construction turnover (FIN-3.2) not evidenced as construction | Customer | confirmation or certified payment summary |
+| RB-08 | Certified copies Studio cannot confirm on scanned pages (e.g. incorporation certificate) | Customer | confirm the stamp, or supply a certified copy |
+| RB-09 | Documents not held (NCA practising licence; subcontractor licences and completions) | Customer | open |
+| RB-10 | Technical proposals: re-run the consistency check on the deployed build, then approve | Technical lead | open |
+| RB-11 | Draft packs regenerated with this candidate, and independent assurance re-run on them | Customer / ChatGPT | after deployment |
+| RB-12 | Technical approval and release readiness | Customer | separate decisions; nothing here certifies a submission |

@@ -82,6 +82,34 @@ def regions_of(path: str) -> list[str]:
     return [n for n in names[start:] if n and not skip.match(n)]
 
 
+def suggest_region(path: str, regions: list[str], texts: list[str]) -> dict | None:
+    """B3: the rate book's own region for the tender's site, from the handbook's 'Regions' sheet (region -> towns /
+    counties) and the tender's title, procuring entity and address. {region, place, basis} or None when the book has
+    no such sheet or no place is named. A suggestion for the QS to confirm; nothing is priced from it."""
+    if not path or not path.lower().endswith(".xlsx") or not regions:
+        return None
+    import openpyxl
+    try:
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        if "Regions" not in wb.sheetnames:
+            return None
+        table = [r for r in wb["Regions"].iter_rows(values_only=True) if r and len(r) >= 3 and r[1] and r[2]]
+    except Exception:  # noqa: BLE001
+        return None
+    text = " ".join(t or "" for t in texts)
+    hits = []
+    for _, name, towns in table:
+        label = next((c for c in regions if c.lower() == str(name).lower() or f"({c.lower()})" in str(name).lower()), None)
+        for town in [t.strip() for t in str(towns).split(",") if t.strip()]:
+            m = re.search(rf"\b{re.escape(town)}\b", text, re.I)
+            if label and m:
+                hits.append((m.start(), label, town))
+    if not hits:
+        return None
+    _, label, town = min(hits)  # the place named first (the title names the site before any address)
+    return dict(region=label, place=town, basis=f"the rate book's Regions sheet lists {town} under {label}")
+
+
 def refresh_regions(books) -> None:
     """Rate books uploaded before 1.1.2 kept a region list read by position; re-read it by heading."""
     for b in books:

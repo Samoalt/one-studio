@@ -31,7 +31,8 @@ DOCUMENTS = {
 BLOCKING = {"empty", "no_boq", "unknown_boq", "boq_coverage", "duration", "cost_mismatch", "unknown_resource", "capacity_overclaim",
             "resource_conflict", "contract_period", "planning_target", "milestone", "unknown_requirement", "methodology",
             "unknown_document", "basis"}
-AUTHORISE = {"assumption", "commitment", "calendar", "fast_track", "sequence_split", "duration_compression"}
+AUTHORISE = {"assumption", "commitment", "calendar", "fast_track", "sequence_split", "duration_compression", "equipment_allocated",
+             "package_reclassified"}
 # curing_unstated, resource_inconsistent, duplicate_listing, document_duration: attention (Studio needs the contractor)
 
 
@@ -516,7 +517,7 @@ def examine(model: dict, ctx: dict) -> dict:
     allocated = {str(x["resource_id"]) for a in acts for x in a.get("allocations") or []}
     for row in ctx.get("equipment_rows") or []:
         name = str(row.get("subject") or "")
-        res = [r for r in resources.values() if r.get("kind") == "equipment" and name and
+        res = [r for r in resources.values() if r.get("kind") in ("equipment", "proposed") and name and
                set(re.findall(r"[a-z]{4,}", name.lower())) & set(re.findall(r"[a-z]{4,}", str(r.get("name") or "").lower()))]
         if name and not any(str(r["id"]) in allocated for r in res):
             flag("equipment_unallocated", f"{name}: required by the tender, but no work package allocates it - allocate it, or state in "
@@ -660,8 +661,128 @@ def cohere(model: dict, ctx: dict) -> list[dict]:
             if seq and a.get("duration_days") and a["duration_days"] < seq and not OVERLAP_MODEL.search(f"{a.get('methodology')} {a.get('basis')}"):
                 notes.append(dict(code="duration_compression", ref=str(a["id"]), message=f"{a['id']}: {a['duration_days']} days set, its lines "
                                   f"take {seq} in sequence and no overlap is modelled"))
+    notes += reclassify_packages(model, ctx)
+    notes += allocate_required(model, ctx)
+    notes += align_documents(model)
     model["coherence"] = [n for n in (model.get("coherence") or []) if n.get("code") not in
-                          ("sequence_split", "curing_unstated", "duration_compression")] + notes if notes else model.get("coherence") or []
+                          ("sequence_split", "curing_unstated", "duration_compression", "document_duration_aligned", "equipment_allocated", "package_reclassified")] + notes \
+        if notes else model.get("coherence") or []
+    return notes
+
+
+def reclassify_packages(model: dict, ctx: dict) -> list[dict]:
+    """C1 on revisions made before line classification: a package the agent made a timed activity although every one of
+    its lines is a commercial provision (provisional and prime-cost sums) or a continuous obligation (builder's work in
+    connection, attendance) is not work on the critical path - it spans the contract instead (seen in qualification: a
+    'General' element of provisional sums held hundreds of days after the finishes and pushed the programme past the
+    time for completion). A person's edited package is never changed."""
+    notes = []
+    lines = {str(b["id"]): b for b in ctx.get("boq") or []}
+    acts = model.get("activities") or []
+    for a in acts:
+        own = [lines[str(x)] for x in a.get("boq_ids") or [] if str(x) in lines]
+        if a.get("spans") or a.get("edited") or not own:
+            continue
+        natures = {nature_of(b) for b in own}
+        if not natures or not natures <= {"commercial", "continuous"}:
+            continue
+        nat = "continuous" if "continuous" in natures else "commercial"
+        was = a.get("duration_days")
+        a.update(spans=True, nature=nat, duration_days=None, predecessors=[])
+        for o in acts:  # nothing waits for a provision that spans the contract
+            o["predecessors"] = [p for p in o.get("predecessors") or [] if str(p["id"] if isinstance(p, dict) else p) != str(a["id"])]
+        notes.append(dict(code="package_reclassified", ref=str(a["id"]), message=f"{a['id']} ({a.get('title') or ''}): every line is a "
+                          f"{'continuous obligation or commercial provision' if nat == 'continuous' else 'commercial provision (provisional or prime-cost sum)'}"
+                          f" - it spans the contract instead of {was} days on the critical path"))
+    return notes
+
+
+EQUIP_WORK = [(r"excavat|backhoe|digger|jcb", r"excavat|trench|earthwork|reduce\s*level|cut\s*to"),
+              (r"roller|compactor|plate", r"compact|hardcore|sub-?base|base\s*course|murram|gravel|pavement|road|cabro|paving"),
+              (r"hoist|crane|lift", r"suspended|upper|first\s*floor|second\s*floor|roof|column|beam|lintel|superstructure|walling"),
+              (r"mixer", r"concrete|screed|mortar"), (r"vibrator|poker", r"concrete"),
+              (r"tipper|truck|lorry", r"cart\s*away|disposal|hardcore|excavat|imported\s*fill|murram"),
+              (r"grader|dozer", r"level|grade|earthwork|clear"), (r"bar\s*bend|bar\s*cut|rebar", r"reinforcement|\bbars?\b|mesh"),
+              (r"scaffold", r"plaster|render|walling|column|beam|soffit|ceiling|paint"), (r"concrete\s*pump", r"concrete"),
+              (r"bowser|water\s*tank", r"curing|concrete|compact")]
+
+
+def allocate_required(model: dict, ctx: dict) -> list[dict]:
+    """C2: equipment the tender requires is planned where the works use it. When no package allocates a required item,
+    the packages whose own BoQ lines are that item's work (excavators to excavation, rollers to compaction, hoists to
+    upper-floor and roof work...) are given one unit - the contractor's own when evidenced, else the proposed hire. A
+    person's edited packages are never changed; each allocation is a commitment to authorise."""
+    notes = []
+    lines = {str(b["id"]): b for b in ctx.get("boq") or []}
+    acts = [a for a in model.get("activities") or [] if not a.get("spans")]
+    allocated = {str(x["resource_id"]) for a in acts for x in a.get("allocations") or []}
+    pool = [dict(r, own=True) for r in ctx.get("resources") or [] if r.get("kind") == "equipment"] + \
+           [dict(id=p["id"], name=p.get("name") or "", own=False) for p in model.get("proposed_resources") or []]
+    for row in ctx.get("equipment_rows") or []:
+        name = str(row.get("subject") or "")
+        words = set(re.findall(r"[a-z]{4,}", name.lower()))
+        cands = [r for r in pool if words & set(re.findall(r"[a-z]{4,}", str(r["name"]).lower()))]
+        if not name or not cands or any(str(r["id"]) in allocated for r in cands):
+            continue
+        work = next((w for e, w in EQUIP_WORK if re.search(e, name, re.I)), None)
+        if not work:
+            continue
+        scored = []
+        for a in acts:
+            if a.get("edited"):
+                continue
+            n = sum(1 for b in a.get("boq_ids") or [] if re.search(work, str((lines.get(str(b)) or {}).get("description") or ""), re.I))
+            if n:
+                scored.append((n, a))
+        if not scored:
+            continue
+        res = sorted(cands, key=lambda r: not r["own"])[0]
+        for _, a in sorted(scored, key=lambda x: -x[0])[:3]:
+            a.setdefault("allocations", []).append(dict(resource_id=str(res["id"]), quantity=1))
+            notes.append(dict(code="equipment_allocated", ref=str(a["id"]), message=f"{name}: 1 {res['name']} allocated to {a['id']} "
+                              f"({a.get('title') or ''})"[:200] + " - its lines are this equipment's work; review the allocation"))
+        allocated.add(str(res["id"]))
+    return notes
+
+
+DOC_DURATION = re.compile(r"((?:duration|total)\s*:?\s*)(\d{1,3})(\s*(?:working\s+)?days?)", re.I)
+
+
+def align_documents(model: dict) -> list[dict]:
+    """C4: the canonical revision is the programme. A narrative line that states a package's duration ('Mobilisation ...
+    Duration: 10 working days') differently from the programme is corrected to the programme's
+    figure, the same lines document_findings reads; each correction is recorded. Edited documents are reported only."""
+    notes = []
+    dur = {str(a["id"]): int(a["duration_days"]) for a in model.get("activities") or []
+           if not a.get("spans") and isinstance(a.get("duration_days"), (int, float))}
+    keyw = {str(a["id"]): [w.lower() for w in re.findall(r"[A-Za-z]{5,}", str(a.get("element") or a.get("title") or ""))[:3]]
+            for a in model.get("activities") or [] if str(a["id"]) in dur}
+    edited = set(model.get("documents_edited") or [])
+    for doc, text in list((model.get("documents") or {}).items()):
+        if not isinstance(text, str) or not text.strip():
+            continue
+        out, current, changed = [], None, False
+        for line in text.splitlines(keepends=True):
+            low = line.lower()
+            hit = next((k for k in keyw if k.lower() in low or (keyw[k] and sum(w in low for w in keyw[k]) >= min(2, len(keyw[k])))), None)
+            if hit and not re.search(r"\d+\s*(?:working\s+)?days?", line):
+                current = hit
+                out.append(line)
+                continue
+            k = hit or current
+            m = DOC_DURATION.search(line)
+            if m and k and int(m.group(2)) != dur[k] and len(DOC_DURATION.findall(line)) == 1:
+                if doc in edited:
+                    notes.append(dict(code="document_duration", ref=k, message=f"{doc}: states {m.group(2)} working days for {k} (edited by a "
+                                      f"person, not changed); the programme has {dur[k]}"))
+                else:
+                    line = line[:m.start(2)] + str(dur[k]) + line[m.end(2):]
+                    changed = True
+                    notes.append(dict(code="document_duration_aligned", ref=k, message=f"{doc}: {k} duration corrected from {m.group(2)} "
+                                      f"to {dur[k]} working days, the programme's figure"))
+            out.append(line)
+        if changed:
+            model["documents"][doc] = "".join(out)
     return notes
 
 

@@ -44,13 +44,14 @@
 {% if not books %}<p>No rate book yet. <a href="/rate-books">Upload the Costs Handbook</a> first.</p>
 {% elif not docs %}<p>This tender has no PDF document. Upload the tender PDF on the <a href="/tenders/{{tender.id}}">tender page</a>.</p>
 {% else %}
+{% if region_hint %}{% if latest and latest.region and latest.region != region_hint.region %}<div class="warn"><b>Check the pricing region:</b> run {{ latest.id }} used <b>{{ latest.region }}</b> rates, but {{ region_hint.basis }} (the tender names {{ region_hint.place }}). Confirm the region, or price again with {{ region_hint.region }}.</div>{% elif not latest %}<p class="small muted">Region suggested: {{ region_hint.region }} — {{ region_hint.basis }}.</p>{% endif %}{% endif %}
 <form method="post" action="/jobs/{{job.id}}/qs/price" class="grid">
   <label>Rate book<select name="rate_book_id" id="rb">{% for b in books %}<option value="{{b.id}}" data-regions="{{ b.regions|join('|') }}" {% if latest and latest.rate_book_id==b.id %}selected{% endif %}>{{b.name}}</option>{% endfor %}</select></label>
   <label>Region<select name="region" id="region"></select></label>
   <label>Tender document (with the BoQ)<select name="document_id">{% for d in docs %}<option value="{{d.id}}" {% if latest and latest.document_id==d.id %}selected{% endif %}>{{d.filename}}{% if d.page_count %} · {{d.page_count}} pages{% endif %}</option>{% endfor %}</select></label>
   <div style="align-self:end"><button {% if busy or not engine_ok %}disabled{% endif %}>Price BoQ</button></div>
 </form>
-<script>(function(){var rb=document.getElementById('rb'),rg=document.getElementById('region'),want={{ (latest.region if latest else 'S. Rift')|tojson }};
+<script>(function(){var rb=document.getElementById('rb'),rg=document.getElementById('region'),want={{ (latest.region if latest else (region_hint.region if region_hint else ''))|tojson }};
 function fill(){var r=(rb.selectedOptions[0].dataset.regions||'').split('|').filter(Boolean);rg.innerHTML='';
  if(!r.length){rg.innerHTML='<option value="">(single rate)</option>';return}
  r.forEach(function(x){var o=document.createElement('option');o.value=o.textContent=x;if(x===want)o.selected=true;rg.appendChild(o)})}
@@ -66,6 +67,10 @@ rb.addEventListener('change',fill);fill()})();</script>
   {% for g in latest.summary.groups or [] %}<tr><td>{{g['name']}}</td><td>{{g['items']}}</td><td>{{g['flagged']}}</td><td style="text-align:right">{{ '{:,.2f}'.format(g['amount']) }}</td></tr>{% endfor %}
   <tr><th>Total</th><th></th><th></th><th style="text-align:right">{{ '{:,.2f}'.format(latest.total or 0) }}</th></tr></table>
   {% set unpriced = (latest.summary.by_status or {}).get('none', 0) %}
+  {% set rc = ((latest.summary.reconciliation or {}).pricing or {}).by_root_cause %}{% if rc %}
+  <p class="small" style="margin-top:10px"><b>Why {{ unpriced }} line(s) have no rate</b> (the engine's own diagnosis; it proposes no rate):
+  {% for k, l in [('rate_book_gap','not in the rate book'),('matching','comparable rate-book items too different to use automatically'),('unit','in the rate book in another unit'),('market','supplied products — Market Agent'),('extraction','description not read by Studio'),('decision','QS decisions')] if rc.get(k) %}<span class="status q-{{ 'missing' if k in ('extraction',) else 'muted' }}">{{ l }} {{ rc[k] }}</span> {% endfor %}
+  — Studio's own failures (extraction) are Studio's to fix; the rest need a QS rate, a rate-book entry or supplier prices.</p>{% endif %}
   <form method="post" action="/jobs/{{job.id}}/qs/approve" class="row" style="margin-top:12px"><input type="hidden" name="run_id" value="{{latest.id}}">
     <button {% if unpriced or (approved and approved.id == latest.id) %}disabled{% endif %}>Approve KES {{ '{:,.2f}'.format(latest.total or 0) }} as the tender price</button>
     <span class="small muted">{% if approved and approved.id == latest.id %}This run is the approved price.{% elif unpriced %}{{unpriced}} line(s) still have no rate — give each a rate below first.{% else %}Writes the total into the Form of Tender (figures and words).{% endif %}</span></form>

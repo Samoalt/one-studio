@@ -127,14 +127,62 @@ def _run(pages: list[str], start: int, kinds: set, limit: int = 30) -> int:
     end = start
     for i in range(start, min(len(pages), start - 1 + limit)):
         k = ev.page_type(pages[i])
-        if k and k not in kinds:
+        if (k and k not in kinds) or _divider(pages[i]):
             break
         end = i + 1
     return end
 
 
-def _certified(pages: list[str], a: int, b: int) -> bool:
-    return any(CERT_STAMP.search(pages[i - 1] or "") for i in range(a, b + 1) if 0 < i <= len(pages))
+def _divider(text: str) -> bool:
+    """A section divider or title page of a profile ('WORK METHODOLOGIES  1. Building ...  2. Road works ...'): a few
+    words, mostly capitals, no date or reference - never the continuation of the document before it."""
+    t = text or ""
+    words = re.findall(r"[A-Za-z]{2,}", t)
+    if not words or len(words) > 30 or re.search(r"\b(19|20)\d{2}\b|ref\s*(no|:)|\d{1,2}/\d{1,2}/\d{2,4}", t, re.I):
+        return False
+    letters = "".join(words)
+    return sum(c.isupper() for c in letters) / len(letters) > 0.6
+
+
+CERT_STAMP_ANNOT = re.compile(r"advocate|commissioner|notar|certif|true\s*copy", re.I)
+CERT_TEXT = re.compile(r"certify\s+(this|that)\s+.{0,20}true\s+copy|true\s+copy\s+of\s+the\s+original", re.I)
+
+
+def _stamp_marks(doc, a: int, b: int) -> tuple[bool, bool]:
+    """(certification stamp annotation present, page is a scan) over pages a..b of the original PDF. Certification
+    stamps applied with a PDF editor are annotations, not page text: they are read from the annotation itself."""
+    import os
+    if doc is None or not getattr(doc, "path", None) or not os.path.exists(doc.path):
+        return False, False
+    try:
+        import pymupdf as fitz
+        stamp = scan = False
+        off = (doc.page_from - 1) if doc.parent_id and doc.page_from else 0
+        with fitz.open(doc.path) as pdf:
+            for n in range(a, b + 1):
+                if not 0 < n + off <= pdf.page_count:
+                    continue
+                pg = pdf[n + off - 1]
+                for an in pg.annots() or []:
+                    inf = an.info or {}
+                    if an.type[1] == "Stamp" and CERT_STAMP_ANNOT.search(" ".join(str(inf.get(k) or "") for k in ("subject", "name", "content", "title"))):
+                        stamp = True
+                area = pg.rect.width * pg.rect.height
+                if any(fitz.Rect(i["bbox"]).get_area() > 0.4 * area for i in pg.get_image_info()):
+                    scan = True
+        return stamp, scan
+    except Exception:  # noqa: BLE001
+        return False, False
+
+
+def _certified(pages: list[str], a: int, b: int, doc=None) -> bool | None:
+    """True when a certification is on the pages (stamp text, or a certification stamp annotation); None when the pages
+    are scans and a stamp printed in the image cannot be read (never claimed absent); False only for pages Studio can read
+    completely that carry none."""
+    if any((CERT_STAMP.search(pages[i - 1] or "") or CERT_TEXT.search(pages[i - 1] or "")) for i in range(a, b + 1) if 0 < i <= len(pages)):
+        return True
+    stamp, scan = _stamp_marks(doc, a, b)
+    return True if stamp else (None if scan else False)
 
 
 def _category(*texts) -> str | None:
@@ -269,7 +317,7 @@ def propose_units(s, company_id: int, facts: list | None = None) -> list[dict]:
         pages = _pages(docs[did]) if did in docs else []
         u = dict(unit_key=digest(company_id, entity.id, doc_type, did, a, b, holding), entity_id=entity.id, entity_name=entity.name,
                  entity_kind=entity.kind, doc_type=doc_type, document_id=did, page_from=a, page_to=b, holding=holding,
-                 certified=(_certified(pages, a, b) if holding == "original" and a else None), basis=basis,
+                 certified=(_certified(pages, a, b, docs.get(did)) if holding == "original" and a else None), basis=basis,
                  fact_ids=sorted(set(fids)), why=why, reference=None, category=None, issued_on=None, expires_on=None,
                  source_sha256=docs[did].sha256 if did in docs else None)
         u.update({k: v for k, v in extra.items() if v})
@@ -889,8 +937,10 @@ def _judge(u: dict, clause: dict, close: date | None, today: date) -> tuple[str,
         if int(m.group(0)) not in clause["categories"]:
             return "category_mismatch", f"{u['category']}: the tender accepts NCA {', '.join(map(str, clause['categories']))} only"
     if clause.get("certified") and u.get("certified") is not True:
-        return ("needs_certified_copy" if u.get("certified") is False else "certification_unknown",
-                "the tender asks for a copy certified by a Commissioner for Oaths; no certification stamp on these pages")
+        if u.get("certified") is False:
+            return "needs_certified_copy", "the tender asks for a copy certified by a Commissioner for Oaths; no certification stamp on these pages"
+        return ("certification_unknown", "the tender asks for a copy certified by a Commissioner for Oaths: the pages are scans and "
+                "Studio cannot read a stamp printed in the image - confirm the certification stamp on the page")
     since = f"; valid at closing, expired since {exp:%d %b %Y} — use a current one for any new tender" if exp and exp < today else ""
     return ("verified" if u.get("confirmed") else "established",
             (("confirmed by " + (u.get("reviewed_by") or "a reviewer")) if u.get("confirmed") else

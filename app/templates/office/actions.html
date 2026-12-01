@@ -3,32 +3,7 @@
 {% from "office/_bits.html" import kind_chip %}
 {% block title %}Action centre{% endblock %}
 {% block crumbs %}Your office / <b>Action centre</b>{% endblock %}
-{% block body %}
-{% set M = metrics %}
-<div class="page-head"><div><div class="eyebrow">Work coordination</div><h1>Action centre</h1><p>One task for each thing Studio needs from you — grouped across forms and tenders. Details Studio can fill itself are filled, and its own processing problems are listed separately.</p></div></div>
-<div class="metrics" aria-label="How these actions were counted">
-  <div class="metric"><b>{{ M.customer }}</b><span>Your actions</span></div>
-  <div class="metric"><b>{{ M.blockers }}</b><span>Required before release</span></div>
-  <div class="metric"><b>{{ M.raw }}</b><span>Individual checks behind them</span></div>
-  <div class="metric"><b>{{ M.auto + M.resolved }}</b><span>Resolved by Studio{% if M.auto %} ({{ M.auto }} filled from your records){% endif %}</span></div>
-  <div class="metric"><b>{{ M.history if not history else '—' }}</b><span>{% if history %}Past tenders included{% else %}On past tenders, not counted{% endif %}</span></div>
-  <div class="metric"><b>{{ M.problems }}</b><span>Studio problems</span></div>
-</div>
-<div class="tabbar">
-  {% for k, label in kinds %}<a href="/actions?kind={{ k }}{{ '&mine=1' if mine }}{{ '&level=' ~ level if level }}{{ '&history=1' if history }}" class="{{ 'on' if kind == k }}">{{ label }} <span class="count">{{ counts.get(k, 0) }}</span></a>{% endfor %}
-</div>
-<form class="toolbar" method="get"><input type="hidden" name="kind" value="{{ kind }}">
-  <select name="level" onchange="this.form.submit()" aria-label="Level">
-    <option value="">Every level</option>
-    <option value="organisation" {{ 'selected' if level == 'organisation' }}>Office ({{ levels.get('organisation', 0) }})</option>
-    <option value="company" {{ 'selected' if level == 'company' }}>Company ({{ levels.get('company', 0) }})</option>
-    <option value="tender" {{ 'selected' if level == 'tender' }}>Tender ({{ levels.get('tender', 0) }})</option></select>
-  <label class="row small" style="gap:6px"><input type="checkbox" name="mine" value="1" {{ 'checked' if mine }} onchange="this.form.submit()"> Assigned to me</label>
-  <label class="row small" style="gap:6px"><input type="checkbox" name="history" value="1" {{ 'checked' if history }} onchange="this.form.submit()"> Include past tenders</label>
-</form>
-<div class="cols" style="grid-template-columns:minmax(0,1fr) 300px">
-<div class="panel">
-  {% for a in rows %}
+{% macro action_row(a) %}
   <div class="list-item" id="a-{{ a.key }}" style="align-items:flex-start">
     <div class="grow">
       <div class="row" style="gap:8px;flex-wrap:wrap"><span class="lvl">{{ {'organisation':'Office','company':'Company','tender':'Tender'}.get(a.level, '') }}</span>{{ kind_chip(a.kind) }}{% if a.historical %}<span class="chip chip-neutral">Past tender</span>{% endif %}{% if a.work != 'open' %}{{ chip('blue', a.work.replace('_',' ')) }}{% endif %}{% if a.due %}<span class="chip chip-neutral">Due {{ a.due }}</span>{% endif %}{% if a.labels %}<span class="tag">{{ a.labels|join(', ') }}</span>{% endif %}</div>
@@ -49,9 +24,42 @@
     </div>
     <div class="row">{% if a.doc_url %}<a class="btn ghost sm" href="{{ a.doc_url }}" data-view data-title="{{ a.title }}">{{ ic('eye','sm') }} View</a>{% endif %}<a class="btn sm" href="{{ a.url }}">{{ 'Review' if a.level == 'organisation' else 'Resolve' }} {{ ic('arrow','sm') }}</a></div>
   </div>
+{% endmacro %}
+{% block body %}
+{% set M = metrics %}
+<div class="page-head"><div><div class="eyebrow">Work coordination</div><h1>Action centre</h1><p>One task for each thing Studio needs from you — grouped across forms and tenders. Details Studio can fill itself are filled, and its own processing problems are listed separately.</p></div></div>
+<div class="metrics" aria-label="How these actions were counted">
+  <div class="metric"><b>{{ M.customer }}</b><span>Your actions</span></div>
+  <div class="metric"><b>{{ M.blockers }}</b><span>Required before release</span></div>
+  <div class="metric"><b>{{ M.raw }}</b><span>Individual checks behind them</span></div>
+  <div class="metric"><b>{{ M.auto + M.resolved }}</b><span>Resolved by Studio{% if M.auto %} ({{ M.auto }} filled from your records){% endif %}</span></div>
+  <div class="metric"><b>{{ M.history if not history else '—' }}</b><span>{% if history %}Past tenders included{% else %}On past tenders, not counted{% endif %}</span></div>
+  <div class="metric"><b>{{ M.problems }}</b><span>Studio problems</span></div>
+</div>
+<div class="tabbar">
+  {% for k, label in kinds %}<a href="/actions?kind={{ k }}{{ '&mine=1' if mine }}{{ '&level=' ~ level if level }}{{ '&history=1' if history }}{{ '&group=' ~ group if group }}" class="{{ 'on' if kind == k }}">{{ label }} <span class="count">{{ counts.get(k, 0) }}</span></a>{% endfor %}
+</div>
+<form class="toolbar" method="get"><input type="hidden" name="kind" value="{{ kind }}">
+  <select name="level" onchange="this.form.submit()" aria-label="Level">
+    <option value="">Every level</option>
+    <option value="organisation" {{ 'selected' if level == 'organisation' }}>Office ({{ levels.get('organisation', 0) }})</option>
+    <option value="company" {{ 'selected' if level == 'company' }}>Company ({{ levels.get('company', 0) }})</option>
+    <option value="tender" {{ 'selected' if level == 'tender' }}>Tender ({{ levels.get('tender', 0) }})</option></select>
+  <select name="group" onchange="this.form.submit()" aria-label="Group by">
+    <option value="">Group: none</option>
+    <option value="party" {{ 'selected' if group == 'party' }}>Group by who resolves it</option>
+    <option value="cause" {{ 'selected' if group == 'cause' }}>Group by root cause</option></select>
+  <label class="row small" style="gap:6px"><input type="checkbox" name="mine" value="1" {{ 'checked' if mine }} onchange="this.form.submit()"> Assigned to me</label>
+  <label class="row small" style="gap:6px"><input type="checkbox" name="history" value="1" {{ 'checked' if history }} onchange="this.form.submit()"> Include past tenders</label>
+</form>
+<div class="cols" style="grid-template-columns:minmax(0,1fr) 300px">
+<div class="panel">
+  {% if group %}{% for label, items in grouped %}<div class="panel-head" style="border-top:1px solid var(--line)"><h3>{{ label }}</h3><span class="sub">{{ items|length }} action{{ "" if items|length == 1 else "s" }}</span></div>{% for a in items %}{{ action_row(a) }}{% endfor %}{% endfor %}{% if not grouped %}<div class="empty"><b>Nothing here</b>Studio has everything it needs for now.</div>{% endif %}{% else %}
+  {% for a in rows %}
+{{ action_row(a) }}
   {% else %}
   <div class="empty"><b>Nothing here</b>{{ 'Studio has everything it needs for now.' if kind == 'all' else 'No actions of this kind.' }}{% if M.history and not history %} {{ M.history }} action{{ '' if M.history == 1 else 's' }} on past tenders are not shown — tick “Include past tenders” to see them.{% endif %}</div>
-  {% endfor %}
+  {% endfor %}{% endif %}
 </div>
 <div>
   <div class="panel"><div class="panel-head"><h3>Studio is working</h3></div><div class="panel-body small">

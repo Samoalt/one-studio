@@ -31,7 +31,9 @@ def measures(data: dict, manifest: dict, answers: list[tuple[str, object]] | Non
         "document_production": {"produced_outputs": len(produced & set(outs)), "planned_outputs": len(outs),
                                 "studio_gaps": sum(u.get("reason") == "studio_gap" for u in audit.get("unverified") or [])},
         "information_utilisation": {"applicable_fields": len(applicable), "filled": len(filled),
-                                    "rate": round(len(filled) / len(applicable), 3) if applicable else None},
+                                    "rate": round(len(filled) / len(applicable), 3) if applicable else None,
+                                    "company_records": (manifest.get("information_utilisation") or {}).get("counts") or {},
+                                    "company_record_rate": (manifest.get("information_utilisation") or {}).get("rate")},
         "rendered_verification": {"text_verified_outputs": len(audit.get("text_verified_output_ids") or []),
                                   "assembly_findings": len(audit.get("findings") or []),
                                   "unverified_by_reason": audit.get("unverified_by_reason") or {},
@@ -140,6 +142,8 @@ def actions(data: dict, manifest: dict, independent: dict | None = None) -> list
             add("contractor", "conflicting_candidates", "Choose between conflicting company records", r.get("attribute"), "exception")
         elif r.get("status") == "answer_value_mismatch":
             add("studio", "answer_value_mismatch", "Correct answers that differ from the company's records", r.get("attribute"), "studio")
+    for r in (manifest.get("information_utilisation") or {}).get("available_unused") or []:  # Studio's own register (A2)
+        add("studio", "record_unused", "Use company records Studio holds for open fields", f"{r.get('entity')} · {r.get('attribute')}: {r.get('reason')}", "studio")
     jid = data.get("job_id")
     for f in data.get("findings") or []:
         party, m = _party(f), f.get("message") or ""

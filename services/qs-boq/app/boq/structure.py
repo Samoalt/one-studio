@@ -821,6 +821,70 @@ def unpriced_rows(items):
                 by_reason=dict(by_reason), by_bill=dict(by_bill), rows=rows)
 
 
+ROOT_CAUSE = {"extraction": "Studio did not read the item's description from the bill (extraction)",
+              "unit": "The rate book prices this work, but in another unit (a conversion is needed)",
+              "matching": "The rate book holds comparable items in this unit, but none close enough to use automatically",
+              "rate_book_gap": "The rate book has no comparable work",
+              "market": "A supplied product: supplier prices are needed (Market Agent)",
+              "decision": "A QS decision (an obligation or an allowance)"}
+
+
+GENERIC_WORDS = {"internal", "external", "double", "single", "surface", "surfaces", "finish", "finishes", "floor", "floors", "wall",
+                 "walls", "type", "size", "sizes", "members", "unit", "units", "point", "points", "high", "long", "deep"}
+
+
+def _keywords(text):
+    from .match import tokens
+    return {w for w in tokens(text) if len(w) > 3 and w not in GENERIC_WORDS and not re.fullmatch(r"[\d.x/\-\"]+(mm|m|cm)?", w)}
+
+
+def diagnose_unpriced(rows, items, rates):
+    """B2: the root cause of every unpriced row, so rate-book gaps are not confused with Studio's own extraction, unit
+    and matching failures. Searches the rate book for items that share the row's work words (its own description and
+    its lead-in); prices nothing and never proposes a rate. Adds root_cause / root_cause_label / evidence to each row."""
+    from .match import COMPAT
+    by_id = {it["id"]: it for it in items}
+    idx = [(r, _keywords(r.get("description") or "")) for r in rates or []]
+    for row in rows:
+        it = by_id.get(row["id"]) or {}
+        own = (it.get("resolved") or it.get("text") or "").strip()
+        lead = it.get("leadin") or ""
+        if row["reason"] in ("qs_decision", "allowance_no_base", "percent_no_base"):
+            cause, ev = "decision", None
+        elif row["reason"] == "market_candidate":
+            cause, ev = "market", None
+        elif not re.search(r"[A-Za-z]{3,}", re.sub(r"\b(ditto|dto|do|mm|nr|no|dia|diameter|thick|wide|high|long)\b", "", own, flags=re.I)) and not lead:
+            cause, ev = "extraction", f"description read as '{own or '(blank)'}' with no lead-in"
+        elif not own:
+            cause, ev = "extraction", f"item line not read; only its lead-in: '{lead[:80]}'"
+        else:
+            mine, ctx = _keywords(own), _keywords(lead) | _keywords(" ".join((it.get("headings") or [])[-1:]))
+            want = mine | ctx
+            unit = it.get("unit") or row.get("unit")
+            ok_units = COMPAT.get(unit, {unit})
+            best_same = best_other = None
+            for r, kw in idx:
+                # comparable: shares the row's own work words (with its lead-in), and covers most of the rate's words
+                n = len(want & kw)
+                if not mine & kw or n < 2 or not kw or n / len(kw) < 0.4 or len(mine & kw) / len(mine) < 0.34:
+                    continue
+                tgt = "same" if r.get("unit") in ok_units else "other"
+                cur = best_same if tgt == "same" else best_other
+                if cur is None or n > cur[0]:
+                    if tgt == "same":
+                        best_same = (n, r)
+                    else:
+                        best_other = (n, r)
+            if best_same:
+                cause, ev = "matching", f"{best_same[1]['code']} '{best_same[1]['description'][:70]}' ({best_same[1]['unit']})"
+            elif best_other:
+                cause, ev = "unit", f"{best_other[1]['code']} '{best_other[1]['description'][:70]}' is priced per {best_other[1]['unit']}, the bill measures {unit or 'no unit'}"
+            else:
+                cause, ev = "rate_book_gap", None
+        row.update(root_cause=cause, root_cause_label=ROOT_CAUSE[cause], evidence=ev)
+    return dict(Counter(r["root_cause"] for r in rows))
+
+
 def rate_book_gaps(rows):
     """The unpriced rows grouped as rate-book work: by trade (the row's bill) and unit, with how many rows and the
     best candidate, so the rates to add are known. From unpriced_rows(...)["rows"]."""

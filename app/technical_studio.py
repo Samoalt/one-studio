@@ -249,12 +249,12 @@ def recohere(job_id: int, org_id: int) -> int | None:
             return None
         model = json.loads(json.dumps(row.model))
         base = row.revision
-    before = json.dumps(model.get("activities"), sort_keys=True, default=str)
+    before = json.dumps([model.get("activities"), model.get("documents")], sort_keys=True, default=str)
     eng.cohere(model, ctx)
-    if json.dumps(model.get("activities"), sort_keys=True, default=str) == before:
+    if json.dumps([model.get("activities"), model.get("documents")], sort_keys=True, default=str) == before:
         return None
     return save(job_id, org_id, model, "Technical consistency check", base, origin="consistency", ctx=ctx,
-                note="Durations and sequence made consistent with the packages' own basis and method statements")
+                note="Durations, sequence and the documents' stated durations made consistent with the programme")
 
 
 def state(job_id: int, org_id: int) -> dict:

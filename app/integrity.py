@@ -89,8 +89,8 @@ def integrity_pass(job_id: int) -> dict:
                     if person is None:
                         if f.source_class in ("decision", "company") and f.field_type != "signature" and \
                                 a.status not in ("awaiting_decision", "not_applicable", "reserved_for_signature"):
-                            role = fm.instance_label or "this role"
-                            _withdraw(a, f"Prepared once the {role} is named (no person assigned to this CV yet)", "awaiting_decision")
+                            role = f"the {fm.instance_label}" if fm.instance_label else "the person for this CV"
+                            _withdraw(a, f"Prepared once {role} is named (no person assigned to this CV yet)", "awaiting_decision")
                             report["withdrawn"].append(f.field_key)
                         continue
                     if a.status not in PREPARED or f.source_class not in ("decision", "company"):

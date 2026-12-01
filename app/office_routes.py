@@ -374,7 +374,7 @@ def set_company_filter(request: Request, company: int = Form(0), back: str = For
 
 
 @router.get("/actions")
-def action_centre(request: Request, kind: str = "all", mine: int = 0, level: str = "", history: int = 0):
+def action_centre(request: Request, kind: str = "all", mine: int = 0, level: str = "", history: int = 0, group: str = ""):
     org, scope = request.state.org_id, office.scope_of(request)
     if request.state.role != "viewer":
         office.autofill_org(org, scope)
@@ -400,7 +400,11 @@ def action_centre(request: Request, kind: str = "all", mine: int = 0, level: str
         running = [p for p in s.query(Project).filter(Project.org_id == org, Project.status == "running").order_by(Project.updated_at.desc()).all()
                    if p.company_id in allowed and (not company or p.company_id == company)
                    and (not scope or not p.job_id or office.job_allowed(s, s.get(Job, p.job_id), scope))][:5]
-        return render(request, "office/actions.html", rows=rows, counts=counts, kind=kind, kinds=office.ACTION_KINDS, members=members,
+        group = group if group in ("party", "cause") else ""
+        labels = dict(office.PARTIES if group == "party" else office.CAUSES) if group else {}
+        order = [k for k, _ in (office.PARTIES if group == "party" else office.CAUSES)] if group else []
+        grouped = [(labels[g], [a for a in rows if a.get(group) == g]) for g in order if any(a.get(group) == g for a in rows)] if group else []
+        return render(request, "office/actions.html", group=group, grouped=grouped, rows=rows, counts=counts, kind=kind, kinds=office.ACTION_KINDS, members=members,
                       company=company, mine=mine, running=running, metrics=rep["metrics"], level=level, levels=lv, history=history)
 
 

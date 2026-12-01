@@ -31,6 +31,8 @@ def run(pdf_bytes, library_bytes, library_name, tender_name="tender.pdf", overri
     from .structure import authority, reconcile, structure
     struct = structure(boq, fitz.open(stream=pdf_bytes, filetype="pdf"))
     rec = reconcile(items, struct, rates_include_vat=kb.policy.get("rates_include_vat"))
+    from .structure import diagnose_unpriced
+    rec["pricing"]["by_root_cause"] = diagnose_unpriced(rec["unpriced"], items, rates)
     from .structure import note_writes, total_writes
     writes = total_writes(fitz.open(stream=pdf_bytes, filetype="pdf"), items, boq["totals"], struct, rec)
     note_writes(rec, writes)

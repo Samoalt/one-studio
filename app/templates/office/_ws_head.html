@@ -11,4 +11,11 @@
 </div>
 {% if ws.stale_company %}<div class="notice warn" style="margin-top:10px">{{ ic('refresh') }}<div class="grow">The company's records changed since this tender was prepared (new documents, declarations or corrections). Refresh to use them — affected forms and outputs are marked for regeneration; your approved answers and manual edits are kept.</div>
   <form method="post" action="/jobs/{{ b.id }}/refresh_company"><button class="btn sm">Refresh company records</button></form></div>{% endif %}
+{% set act = ws.activity %}{% if act and (act.now or act.ready or act.problems) %}
+<div class="agent-activity" role="status" aria-live="polite" style="margin-top:10px;border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:var(--surface,#fff)">
+  {% for a in act.now %}<div class="row small" style="gap:8px;align-items:baseline">{{ chip('working', a.label) }}<b>{{ a.title }}</b><span class="muted">{{ a.detail }}{% if a.minutes is not none %} · {{ a.minutes }} min{% endif %}</span></div>{% endfor %}
+  {% for a in act.problems %}<div class="row small" style="gap:8px;align-items:baseline">{{ chip('fail', a.label) }}<b>{{ a.title }}</b><span class="muted">{{ a.detail }}</span> <a href="{{ a.link }}">Details</a></div>{% endfor %}
+  {% for a in act.ready %}<div class="row small" style="gap:8px;align-items:baseline">{{ chip('review', a.label) }}<a href="{{ a.link }}"><b>{{ a.title }}</b></a><span class="muted">{{ a.detail }}</span></div>{% endfor %}
+  {% if act.busy %}<div class="small muted" style="margin-top:4px">Studio is working on this tender: this page refreshes itself.</div><script>setTimeout(function(){if(!document.querySelector('form :focus'))location.reload()},15000)</script>{% endif %}
+</div>{% endif %}
 <div class="tabbar" style="margin-top:14px">{% for key, label, suffix in ws.tabs %}<a href="/jobs/{{ b.id }}{{ suffix }}" class="{{ 'on' if ws_tab == key }}">{{ label }}</a>{% endfor %}</div>

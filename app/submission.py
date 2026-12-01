@@ -1296,7 +1296,8 @@ def compile_package(jid,org,opt,progress=None):
         data,blobs=examine(jid,org,include_bytes=True)
         if any(f['key']=='changed' and f['domain']=='workspace' for f in data['findings']): raise ValueError('Source changed during examination; retry')
     from . import draft_plan, production_manifest as pm, pdf_audit
-    plan=pm.build(draft_plan.plan(jid,org))
+    raw_plan=draft_plan.plan(jid,org)
+    plan=pm.build(raw_plan)
     # D4: integrated - the specialist producer contract is a hard dependency, never silently skipped
     from . import specialist_outputs
     pm.extend_specialists(plan, specialist_outputs.outputs(jid,org,{'rows':data['requirements']})['outputs'])
@@ -1412,6 +1413,12 @@ def compile_package(jid,org,opt,progress=None):
     from . import quality_report
     with session_scope() as s_:
         ans=[(a.status,a.value) for a in s_.query(Answer).filter_by(job_id=jid)]
+        from . import utilisation
+        util=utilisation.register(s_,jid,raw_plan)  # A2: Studio's own account of every company record in this tender
+    files['review/information-utilisation.json']=json.dumps(util,indent=2,ensure_ascii=False,default=str).encode()
+    manifest['information_utilisation']={k:util[k] for k in ('counts','by_domain','rate','note')}
+    manifest['information_utilisation']['available_unused']=[{k:r.get(k) for k in ('entity','attribute','reason')}
+                                                            for r in util['facts'] if r['status']=='available_unused'][:40]
     quality=quality_report.report(data,manifest,ans,ia)
     manifest['quality']={k:quality[k] for k in ('measures','open_items_by_party','actions')}
     files['review/quality-report.json']=json.dumps(quality,indent=2,ensure_ascii=False,default=str).encode()
@@ -1653,10 +1660,10 @@ def download(jid,org,rid,name):
             current_for(r)
             if not approval(s,r): raise ValueError('Execution copy has not been approved')
             return read_blob(r,r.artifacts[name])
-        if name=='diagnostics.json':  # Advanced diagnostics: the independent report with every raw finding (review only)
+        if name in ('diagnostics.json','information-utilisation.json'):  # review only: read from the stored draft pack
             import zipfile as _z
             z=_z.ZipFile(io.BytesIO(read_blob(r,r.artifacts['draft.zip'])))
-            return z.read('review/independent-quality-report.json')
+            return z.read('review/independent-quality-report.json' if name=='diagnostics.json' else 'review/information-utilisation.json')
         if name=='signing-guide.pdf':
             from . import execution as xe
             current_for(r)

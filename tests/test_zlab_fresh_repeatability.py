@@ -91,7 +91,10 @@ def test_durations_follow_the_packages_own_basis_and_a_line_sequenced_after_anot
     res = eng.examine(m, ctx)
     assert res["working_days"] == 12 + 8 + 4
     codes = {f["code"] for f in res["findings"]}
-    assert {"document_duration", "resource_inconsistent"} <= codes                               # the narrative disagrees
+    # C4 (real-world qualification): the canonical revision is the programme - the narrative's stated duration is aligned
+    # to it and the alignment recorded; the narrative's resource statement still disagrees with the packages
+    assert "Duration: 12 working days" in m["documents"]["mobilisation"]
+    assert {"document_duration_aligned", "resource_inconsistent"} <= codes and "document_duration" not in codes
 
 
 def test_an_edited_package_is_reported_never_changed():

@@ -199,3 +199,19 @@ def test_templates_and_cv_exports():
         r = client.get(f"/companies/{cid}/people/{people[0].id}/cv.docx")
         assert r.status_code == 200 and r.content[:2] == b"PK"
         assert client.get(f"/companies/{cid}/people/{people[0].id}").status_code == 200
+
+
+def test_action_centre_groups_by_who_resolves_and_root_cause():
+    """Real-world qualification D2: the same actions grouped by the party who resolves them and by root cause; Studio's
+    own problems are never grouped under the contractor."""
+    from app import office
+    assert office.action_party(dict(kind="problem", url="/jobs/1/advanced")) == "studio"
+    assert office.action_party(dict(kind="approval", url="/jobs/1/qs", reason="Pricing run 6")) == "qs"
+    assert office.action_party(dict(kind="approval", url="/jobs/1/technical")) == "technical"
+    assert office.action_party(dict(kind="approval", url="/jobs/1/submission/3/execution", title="Sign the execution copy")) == "signatory"
+    assert office.action_party(dict(kind="document", url="/jobs/1/evidence")) == "contractor"
+    assert office.action_cause(dict(kind="document", title="Renew your tax compliance")) == "document_expired"
+    assert office.action_cause(dict(kind="mandatory", url="/jobs/1/forms?form=3")) == "form_details"
+    for g in ("party", "cause", ""):
+        r = client.get(f"/actions?group={g}")
+        assert r.status_code == 200 and "Group by root cause" in r.text

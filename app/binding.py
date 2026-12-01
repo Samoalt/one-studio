@@ -230,8 +230,8 @@ def fin_value(ps: list[dict], metric: str, n: int, years_required: int | None) -
         return None
     v = p["values"]
     cur = p["currency"] or "KES"
-    if metric == "currency":
-        return _r(cur, [], "Currency of the financial statements")
+    if metric == "currency":  # one spelling across the years: 'KSHS', 'Kshs', 'Kenya Shillings' are all KES
+        return _r("KES" if re.search(r"kes|ksh|kenya\s*shilling", cur, re.I) else cur, [], "Currency of the financial statements")
     if metric == "fx":
         return _r("1.00", [], "Kenya Shillings: no conversion") if re.search(r"kes|ksh", cur, re.I) else None
     if metric in ("turnover", "turnover_kes"):

@@ -69,6 +69,8 @@ def page(request, name, **ctx):
                 _j = _s.get(Job, int(jid))
                 if _j:
                     ctx["ws"] = office.ws_head(_s, _j)
+                    from . import activity
+                    ctx["ws"]["activity"] = activity.job_activity(_s, _j)
                     ctx["ws_tab"] = office.ws_tab_of(request.url.path)
     ctx.update(request=request, provider=settings.llm_provider, version=VERSION, build_name=BUILD_NAME,
                me={"name": getattr(st, "user_name", None), "email": getattr(st, "user_email", None),
@@ -624,7 +626,12 @@ def qs_page(request: Request, jid: int, status: str = "", msg: str = "", err: st
                                      unpriced=((latest.summary or {}).get("by_status") or {}).get("none", 0) if latest else 0)
         for r in control_rows:
             r["document"] = controls[r["kind"]]["document"]
-        return page(request, "qs.html", controls=controls, control_rows=control_rows, job=job, company=company, tender=tender, books=books, runs=runs, latest=latest,
+        tfacts = {f.key: f.value for f in s.query(TenderFact).filter_by(tender_id=job.tender_id)}
+        hint_texts = [tender.title or "", str(tfacts.get("tender_title") or ""), str(tfacts.get("procuring_entity") or ""),
+                      str(tfacts.get("procuring_entity_address") or "")]
+        book = next((b for b in books if latest and b.id == latest.rate_book_id), books[0] if books else None)
+        region_hint = qs.suggest_region(book.path, book.regions or [], hint_texts) if book else None
+        return page(request, "qs.html", region_hint=region_hint, controls=controls, control_rows=control_rows, job=job, company=company, tender=tender, books=books, runs=runs, latest=latest,
                     current=current, approved=approved, price=price, stale=stale, book_names=book_names, docs=docs,
                     lines=lines, status=status, engine_error=engine_error, engine_ok=qs.available(), busy=busy,
                     refresh=busy, groups=qs.STATUS_GROUP, review=qs.REVIEW_STATUSES, msg=msg, err=err, files=qs.FILES, order=order)
