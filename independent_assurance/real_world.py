@@ -67,6 +67,34 @@ def grouped_findings(manifest, findings):
     for g in result: g["count"] = len(g["finding_indices"])
     return result
 
+def adjustment_rows(rows):
+    """Compare explicit additions, not a balancing plug; preserve multiplicity."""
+    if not isinstance(rows, list):
+        raise ValueError("Invalid commercial additions")
+    result = []
+    for a in rows:
+        label = str(a.get("name") or a.get("text") or "").strip().casefold()
+        if not label:
+            raise ValueError("Unnamed commercial adjustment")
+        rate = dec(a["rate"]) if a.get("rate") is not None else None
+        result.append((label, rate, dec(a["amount"])))
+    return result
+
+def commercial_adjustments(g, flag):
+    rows = adjustment_rows(g.get("additions") or [])
+    subtotal = dec(g["subtotal"]) if g.get("subtotal") is not None else None
+    for label, rate, amount in rows:
+        if rate is not None and subtotal is not None:
+            if abs(amount - subtotal * rate / 100) > Decimal("0.005"):
+                flag("adjustment_rate_mismatch", "Reported percentage adjustment does not match subtotal", adjustment=label)
+    reserves = sum((a[2] for a in rows), Decimal(0))
+    tax = dec(g["tax"]) if g.get("tax") is not None else Decimal(0)
+    if g.get("tax_treatment") == "inclusive" and tax:
+        flag("inclusive_tax_added", "Inclusive tax cannot also be added to subtotal")
+    if g.get("tax_treatment") == "added" and g.get("tax") is None:
+        flag("missing_added_tax", "Declared added tax has no amount")
+    return rows, reserves, tax
+
 def commercial_structure(raw):
     from .bridge import load_package
     from .workbook_adapter import read_rows
@@ -125,15 +153,13 @@ def commercial_structure(raw):
     for k, amount in declared.items():
         if money(mapped[k])!=money(amount):
             flag("summary_bill_mismatch","Mapped line products differ from declared bill",bill=k,difference=money(amount-mapped[k]))
-    tax = g.get("tax")
-    tax_state = "not_run"
-    if tax is not None or g.get("tax_treatment")=="inclusive":
-        tax_state = "checked_export_arithmetic"
-        expected = subtotal+(dec(tax) if tax is not None else Decimal(0))
-        if money(expected)!=money(dec(g["total"])):
-            flag("summary_total_mismatch","Subtotal plus reported tax differs from reported total")
+    _, reserves, tax = commercial_adjustments(g, flag)
+    tax_state = "checked_export_arithmetic" if g.get("tax") is not None or g.get("tax_treatment")=="inclusive" else "not_run"
+    expected = subtotal + reserves + tax
+    if money(expected)!=money(dec(g["total"])):
+        flag("summary_total_mismatch","Subtotal plus explicit additions and reported tax differs from reported total")
     return dict(state="completed",findings=findings,line_total=money(total),declared_bill_sum=money(sum_bills),
-        stated_subtotal=money(subtotal),summary_difference=money(subtotal-sum_bills),
+        stated_subtotal=money(subtotal),reserves_total=money(reserves),tax_total=money(tax),recomputed_total=money(expected),summary_difference=money(subtotal-sum_bills),
         unmapped_priced_total=money(sum((dec(x["amount"]) for x in unmapped),Decimal(0))),
         unmapped_priced_lines=unmapped,missing_input_lines=missing,tax_state=tax_state,
         limitations=["Declared mapping is not proof of source scope or tax treatment.",
@@ -154,6 +180,8 @@ def phased_cost(raw, technical):
             snapshot=z.read("review/technical-cost-snapshot.json")
             s=json.loads(snapshot)
             rows=s["phased_cost"]
+            examiner = json.loads(z.read("review/examiner.json")) if "review/examiner.json" in z.namelist() else {}
+            technical_findings = (examiner.get("technical") or {}).get("findings") or []
             technical_digest=hashlib.sha256(snapshot).hexdigest()
             basis="draft_review_snapshot"
     if technical is not None:
@@ -163,6 +191,8 @@ def phased_cost(raw, technical):
                 raise ValueError("Invalid technical ZIP")
             s=json.loads(z.read("source-register.json"))
             rows=list(csv.DictReader(io.StringIO(z.read("phased-cost.csv").decode("utf-8-sig"))))
+            technical_findings=list(csv.DictReader(io.StringIO(z.read("findings.csv").decode("utf-8-sig")))) if "findings.csv" in z.namelist() else []
+            s["commercial_adjustments"]=(s.get("context") or {}).get("qs",{}).get("additions") or []
         technical_digest=hashlib.sha256(technical).hexdigest()
         basis="separate_technical_export"
     if not (s.get("context") or {}).get("qs",{}).get("run_id") or not (p.get("pricing") or {}).get("run"):
@@ -173,15 +203,34 @@ def phased_cost(raw, technical):
         raise ValueError("Technical export does not match draft job/pricing/technical revision")
     total=dec(c["grand_summary"]["total"])
     if money(dec(qs["total"]))!=money(total): raise ValueError("Technical source total differs from commercial export")
-    periods=[r["period"] for r in rows]
-    if not periods or any(not x for x in periods) or len(periods)!=len(set(periods)):
-        raise ValueError("Missing or duplicate phased-cost periods")
-    actual=sum((dec(r["amount"]) for r in rows),Decimal(0))
-    difference=total-actual
     findings=[]
+    def flag(code,detail,**kw): findings.append(dict(code=code,severity="blocking",detail=detail,**kw))
+    g=c["grand_summary"]
+    declared, reserves, tax= commercial_adjustments(g,flag)
+    if Counter(adjustment_rows(s.get("commercial_adjustments") or [])) != Counter(declared):
+        flag("technical_adjustment_mismatch","Technical reserves differ from commercial additions")
+    periods=[str(r["period"]).strip() for r in rows]
+    if any(not x for x in periods) or len(periods)!=len(set(periods)):
+        flag("invalid_phased_periods","Blank or duplicate phased-cost periods")
+    if not periods:
+        flag("empty_phased_cost","No phased-cost periods delivered")
+    actual=sum((dec(r["amount"]) for r in rows),Decimal(0))
+    unscheduled=sum((dec(r["amount"]) for r in rows if str(r["period"]).strip()=="unscheduled"),Decimal(0))
+    scheduled=actual-unscheduled
+    if "unscheduled" in periods or any(f.get("code")=="duration" and f.get("severity")=="blocking" for f in technical_findings):
+        flag("programme_incomplete","Work packages lack durations; financial reconciliation is not programme qualification")
+    rec=s.get("reconciliation") or {}
+    for key, value in (("phased_total",actual),("unscheduled",unscheduled),("reserves_total",reserves),("tax",tax),("qs_total",total)):
+        if rec.get(key) is not None and money(dec(rec[key]))!=money(value):
+            flag("technical_report_mismatch","Reported reconciliation value differs from independently recomputed value",field=key)
+    if g.get("subtotal") is not None and money(actual)!=money(dec(g["subtotal"])):
+        flag("phased_subtotal_mismatch","Scheduled plus unscheduled costs differ from commercial subtotal")
+    difference=total-(actual+reserves+tax)
     if money(difference)!="0.00":
-        findings.append(dict(code="phased_cost_mismatch",severity="blocking",detail="Phased costs do not reconcile to commercial total",difference=money(difference)))
-    return dict(state="completed",commercial_total=money(total),phased_total=money(actual),difference=money(difference),
+        flag("phased_cost_mismatch","Phased costs plus explicit reserves and tax do not reconcile to commercial total",difference=money(difference))
+    return dict(state="completed",commercial_total=money(total),phased_total=money(actual),
+                scheduled_total=money(scheduled),unscheduled_total=money(unscheduled),reserves_total=money(reserves),
+                tax_total=money(tax),difference=money(difference),
                 technical_sha256=technical_digest,basis=basis,findings=findings,certified=False)
 
 def utilisation_summary(report):
