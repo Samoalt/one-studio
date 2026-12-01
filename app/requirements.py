@@ -335,6 +335,49 @@ def deliverables(pages: list[str]) -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------ qualification requirements stated in sentences
+
+NUMWORD = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "a": 1, "an": 1, "single": 1}
+ROLE = r"[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,3}"
+
+
+def _sentences(pages):
+    for pg, page in enumerate(pages or [], 1):
+        for sent in re.split(r"(?<=[.;])\s+", re.sub(r"\s+", " ", page or "")):
+            if sent and not _is_toc(sent) and not re.search(r"\bdo\s+not\b|evaluator|for\s+official\s+use", sent, re.I):
+                yield pg, sent
+
+
+def stated_requirements(pages: list[str]) -> dict:
+    """Personnel roles, equipment items and the financial years a tender states in its own requirement sentences
+    ('submit ... PER-2 for Architect and Structural Engineer', 'Form EQU for one tower crane', 'FIN-3.1 ... for 2022, 2023
+    and 2024, with all audited statements'), each with its page and sentence. Deterministic: the source text, not a
+    model's summary of it, so the same tender always yields the same register."""
+    out = dict(personnel=[], equipment=[], financial=[])
+    for pg, sent in _sentences(pages):
+        if re.search(r"\bPER-?\s*[12]\b|curricul|\bCVs?\b|key\s+(?:personnel|staff)|personnel\s+schedule", sent, re.I):
+            m = re.search(r"\bfor\s+(?:the\s+)?(?:following\s+)?(?:roles?\s*:?\s*)?(" + ROLE + r"(?:\s*(?:,|and|&)\s*" + ROLE + r")*)", sent)
+            if m:
+                for role in re.split(r"\s*(?:,|\band\b|&)\s*", m.group(1)):
+                    role = role.strip()
+                    if 3 <= len(role) <= 60 and not re.match(r"(PER|EQU|FIN|Form)\b", role) and \
+                            role.lower() not in {x["role"].lower() for x in out["personnel"]}:
+                        out["personnel"].append(dict(role=role, page=pg, text=readable(sent)[:300]))
+        if re.search(r"\bEQU\b|equipment|plant", sent, re.I):
+            for m in re.finditer(r"\bfor\s+(\d+|one|two|three|four|five|six|an?|single)\s+(?:No\.?\s+)?([a-z][a-z \-]{2,40}?)(?=\s*(?:[.,;]|and\b|$))", sent, re.I):
+                n = m.group(1).lower()
+                item = m.group(2).strip()
+                if item.lower() not in {x["item"].lower() for x in out["equipment"]}:
+                    out["equipment"].append(dict(item=item, quantity=int(n) if n.isdigit() else NUMWORD.get(n), page=pg, text=readable(sent)[:300]))
+        if re.search(r"FIN-?\s*3|audited|financial\s+statements|turnover", sent, re.I) and not out["financial"]:
+            years = sorted(set(re.findall(r"\b(?:19|20)\d{2}\b", sent)))
+            m = re.search(r"(?:last|past|previous|preceding)\s+\(?(\d|one|two|three|four|five)\)?\s*(?:financial\s+)?years", sent, re.I)
+            n = len(years) if len(years) >= 2 else (int(m.group(1)) if m and m.group(1).isdigit() else NUMWORD.get(m.group(1).lower()) if m else None)
+            if n:
+                out["financial"].append(dict(years=n, listed=years, page=pg, text=readable(sent)[:300]))
+    return out
+
+
 def read(pages: list[str]) -> dict:
     """The whole register for one tender document."""
     return dict(mandatory=mandatory(pages), scorecard=scorecard(pages), personnel=personnel(pages), equipment=equipment(pages),

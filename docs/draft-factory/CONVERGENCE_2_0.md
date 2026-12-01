@@ -302,3 +302,54 @@ The engines were run in their dependency order on the synthetic tender. Nothing 
 - Suites: SQLite 173 passed, 1 skipped; PostgreSQL 173 passed, 1 skipped; QS 63 passed; independent assurance 93 OK.
 
 **Note for the independent-assurance owner:** the bill and rate book were authored inside `laboratory.py` (A10). They are inputs only; the oracle is unchanged. Bill names carry the fixture disclaimer as their running header. Roads still has a one-line bill.
+
+## 14. Fresh live benchmark (b295d9a): repeatability and technical coherence
+
+**Examiner (ChatGPT, 836fb85).** Cross-reviewed and integrated by fast-forward, with no overlap with Studio code. The manifest keys it relies on (`technical-gantt`, `boq-grand-summary`, `form-N`) are the ones the Composer emits.
+
+Re-observing the audited database with no AI and no production change gave **20/22**, as expected. Remaining: EQU and accounts.
+
+Note on that re-observation: the priced run's QS job lives in the user's QS container. In this workspace, the same tender and rate book were priced again by the deterministic engine and served under that job id, purely as a local stand-in.
+
+**Root causes and fixes:**
+- **Fresh extraction returned 8 facts and no criteria.** The AI read no personnel, equipment or financial requirement facts, and the criteria pass only looks at pages segmented as qualification or data sheet, but page 1 was segmented as front matter.
+  - **Fix:** `requirements.stated_requirements` reads roles, equipment items with quantities, and financial years from the tender's own requirement sentences. `merge_master_criteria` adds any of these that the facts lack, recorded as `source=tender_document` with a verbatim excerpt. It runs in every preparation and in the deterministic refresh.
+  - Effect: criteria, EQU, the audited accounts and the CVs no longer depend on one extraction call.
+- **PER-1 was blank.** Schedule lines labelled with the role itself ("Architect: ____") went to the AI path, and the examiner then rejected the name.
+  - **Fix:** a line labelled with the role takes the person named for that role, and the examiner accepts it.
+- **FIN-3.1 printed construction turnover as total revenue.** The AI company-document search returned the "Construction turnover" line for the Total Revenue field.
+  - **Fix:** a found line whose label names another measure is rejected. The regression guard also withdraws a kept answer whose cited statement page holds that figure under another measure.
+- **Two blocking assembly gaps (procurement and equipment deployment).**
+  - Procurement with no long-lead items is now `not_applicable`.
+  - Equipment deployment with no allocation, when the tender requires equipment, is now an external decision for the contractor, not a Studio gap.
+  - The duplicate unsourced "ownership evidence" output was removed: the sourced evidence component already plans it.
+
+**Technical coherence** (`technical.cohere`, `document_findings`; deterministic, no new engine):
+- A package cannot be shorter than its own lines in sequence (quantity ÷ daily output ÷ gangs, read from its stated basis) unless an overlap is actually modelled. "Overlap where possible" is not a model.
+- A line that the method places after another package ("backfilling after concrete works") becomes its own package, after that package, with the curing lag the methods state. When no curing period is stated, that is raised as a finding.
+- A person's edited package is reported, never changed.
+- The examination reports where the narrative disagrees with the canonical revision:
+  - durations per package and per line;
+  - a resource said to be unused in one place and used in another;
+  - a person listed twice in one line.
+- These reach the quality report as technical actions and exceptions.
+- `recohere` records the correction as a new revision (origin `consistency`). Fresh runs apply it before the sequencing and document passes, so the narrative is written from the corrected durations.
+- **Result on the live revision:**
+  - 18 → 30 working days (earthworks 12, concrete 14, backfill 4 after concrete).
+  - Findings: curing unstated; crane allocation inconsistent; four document durations that disagree.
+  - The already-generated narrative still contains the old figures. It changes only when the documents are regenerated, which is a paid step.
+
+**Re-observed (no AI, 29 calls / USD 0.149796 unchanged):**
+- Oracle 22/22.
+- Independent quality report: 0 blocking findings (previously 2).
+- Technical coherence: `review_required` (not qualified).
+- This is a score, not a certification.
+
+**Mocked fresh run:** production 4/10. The examiner's substantive-content check now correctly refuses the mock methodology text.
+
+**Suites:**
+- SQLite: 177 passed, 1 skipped.
+- PostgreSQL: 177 passed, 1 skipped.
+- QS: 63 passed.
+- Independent assurance: 98 OK.
+- R-01 remains open.

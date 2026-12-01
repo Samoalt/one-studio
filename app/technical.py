@@ -31,7 +31,8 @@ DOCUMENTS = {
 BLOCKING = {"empty", "no_boq", "unknown_boq", "boq_coverage", "duration", "cost_mismatch", "unknown_resource", "capacity_overclaim",
             "resource_conflict", "contract_period", "planning_target", "milestone", "unknown_requirement", "methodology",
             "unknown_document", "basis"}
-AUTHORISE = {"assumption", "commitment", "calendar", "fast_track"}
+AUTHORISE = {"assumption", "commitment", "calendar", "fast_track", "sequence_split", "duration_compression"}
+# curing_unstated, resource_inconsistent, duplicate_listing, document_duration: attention (Studio needs the contractor)
 
 
 def digest(x) -> str:
@@ -460,6 +461,10 @@ def examine(model: dict, ctx: dict) -> dict:
     for p in model.get("proposed_resources") or []:
         if not uses.get(str(p["id"])) and not uses.get(str(p.get("supplements"))):
             flag("commitment", f"{p.get('name')}: {p.get('basis', 'proposed')}", str(p["id"]))
+    for n in model.get("coherence") or []:  # what the coherence pass changed or could not settle
+        flag(n["code"], n["message"], n.get("ref"))
+    for code, msg, ref in document_findings(model, schedule, resources, lines):
+        flag(code, msg, ref)
     for w in ctx.get("source_warnings") or []:
         flag("source", w)
     level = "blocking" if any(f["severity"] == "blocking" for f in findings) else \
@@ -481,6 +486,186 @@ def examine(model: dict, ctx: dict) -> dict:
 HARD_LINK = re.compile(r"curing|commission|testing|\btest(s|ed)?\b|inspection|handover|hand-over|statutory|approval|certif|"
                        r"structural\s+frame|post[- ]?tension|backfill(ing)?\s+after|waterproofing\s+test", re.I)
 SERVICES = re.compile(r"plumb|electric|mechanical|lighting|power|fire|drain|sanitary|ventilat|cabl|conduit|pipe|hvac|data|cctv", re.I)
+
+
+# ------------------------------------------------------------------ 2.0: coherence of the Technical Agent's proposal
+
+UNITS = r"m2|m²|sm|sqm|m3|m³|cm|cu\.?m|lm|m|kg|t|tonnes?|nr|no\.?|items?"
+BASIS_LINE = re.compile(r"(?P<label>[A-Za-z][A-Za-z /&()-]{1,60}?)\s*:\s*(?P<qty>\d[\d,]*(?:\.\d+)?)\s*(?P<unit>" + UNITS + r")\b\s+at\s+"
+                        r"(?P<rate>\d[\d,]*(?:\.\d+)?)\s*(?:" + UNITS + r")?\s*/\s*day(?P<rest>[^;.]*)", re.I)
+OVERLAP_MODEL = re.compile(r"\b(\d+|two|three|four)\s+gangs?\b.{0,40}\b(parallel|concurrent|simultaneous)|\bSS\b|start[- ]to[- ]start", re.I)
+CURING = re.compile(r"cur(?:e|ing)[^.;]{0,60}?(\d{1,2})\s*(?:working\s+|calendar\s+)?days?|(\d{1,2})\s*(?:working\s+)?days?\s+(?:of\s+)?curing", re.I)
+_UNIT = {"m2": "m2", "m²": "m2", "sm": "m2", "sqm": "m2", "m3": "m3", "m³": "m3", "cm": "m3", "cu.m": "m3", "cum": "m3", "kg": "kg",
+         "t": "t", "tonne": "t", "tonnes": "t", "nr": "nr", "no": "nr", "no.": "nr", "m": "m", "lm": "m", "item": "item", "items": "item"}
+
+
+def _n(x):
+    return float(str(x).replace(",", ""))
+
+
+def line_plan(a: dict, lines: dict) -> list[dict]:
+    """The per-line outputs the package's own basis states ('Trenches: 100 m3 at 15 m3/day (1 gang)'), each bound to the
+    package's BoQ line with the same quantity and unit, with its calculated duration (quantity / daily output / gangs)."""
+    own = [lines[str(r)] for r in a.get("boq_ids") or [] if str(r) in lines]
+    out = []
+    for m in BASIS_LINE.finditer(str(a.get("basis") or "")):
+        qty, rate, unit = _n(m.group("qty")), _n(m.group("rate")), _UNIT.get(m.group("unit").lower().rstrip("."), m.group("unit").lower())
+        g = re.search(r"(\d+)\s+gangs?", m.group("rest") or "")
+        gangs = int(g.group(1)) if g else 1
+        line = next((b for b in own if b.get("qty") and abs(float(b["qty"]) - qty) < 1e-6 and (b.get("unit") or unit) == unit), None)
+        if rate > 0:
+            out.append(dict(label=m.group("label").strip(), qty=qty, unit=unit, rate=rate, gangs=gangs,
+                            days=max(1, math.ceil(qty / (rate * gangs))), boq_id=str(line["id"]) if line else None,
+                            description=(line or {}).get("description")))
+    return out
+
+
+def _stem(w: str) -> str:
+    return re.sub(r"(ing|ed|s)$", "", w.lower())[:6]
+
+
+def _descendants(model: dict, k: str) -> set:
+    kids = defaultdict(set)
+    for a in model.get("activities") or []:
+        for p in a.get("predecessors") or []:
+            kids[str(p["id"] if isinstance(p, dict) else p)].add(str(a["id"]))
+    seen, todo = set(), [k]
+    while todo:
+        for c in kids[todo.pop()]:
+            if c not in seen:
+                seen.add(c)
+                todo.append(c)
+    return seen
+
+
+def cohere(model: dict, ctx: dict) -> list[dict]:
+    """Make the Technical Agent's packages agree with their own stated basis and method (deterministic; edited packages
+    are never changed, only reported):
+      - a package cannot be shorter than its lines in sequence unless an overlap is modelled (gangs in parallel, SS links):
+        'activities overlap where possible' is not a model, so the duration becomes the sequential sum;
+      - a line the method sequences after another package ('backfilling after concrete works') is its own package after
+        that package, with the curing period the methods state as its lag (or, when none is stated, a finding);
+    Returns the notes, also kept on the model (model['coherence']) for the examination."""
+    lines = {str(b["id"]): b for b in ctx.get("boq") or []}
+    acts = model.get("activities") or []
+    by = {str(a["id"]): a for a in acts}
+    notes = []
+    methods = " ".join(str(a.get("methodology") or "") for a in acts)
+    cure = CURING.search(methods)
+    curing_days = int(next(g for g in cure.groups() if g)) if cure else None
+    for a in list(acts):
+        if a.get("spans") or a.get("edited") or a.get("source") != "ai":
+            continue
+        plan = line_plan(a, lines)
+        if not plan:
+            continue
+        text = f"{a.get('methodology') or ''} {a.get('basis') or ''}"
+        for sent in re.split(r"(?<=[.;])\s+|,\s*then\s+|\bthen\b", str(a.get("methodology") or "")):
+            m = re.search(r"([A-Za-z][A-Za-z ,-]{2,40}?)\s+after\s+(?:the\s+)?([A-Za-z][A-Za-z -]{2,40}?)(?:\s+(?:works?|is|are|has)\b|[.;,]|$)", sent)
+            if not m:
+                continue
+            words = {_stem(w) for w in re.findall(r"[A-Za-z]{4,}", m.group(1))}
+            item = next((x for x in plan if x["boq_id"] and words & {_stem(w) for w in re.findall(r"[A-Za-z]{4,}", x["label"])}), None)
+            tw = {_stem(w) for w in re.findall(r"[A-Za-z]{4,}", m.group(2))} - {_stem("works")}
+            target = next((o for o in acts if o is not a and not o.get("spans") and tw and
+                           tw <= {_stem(w) for w in re.findall(r"[A-Za-z]{4,}", f"{o.get('element') or ''} {o.get('title') or ''}")}), None)
+            if not item or not target or str(target["id"]) not in _descendants(model, str(a["id"])) or len(a.get("boq_ids") or []) < 2:
+                continue
+            nid = f"{a['id']}-{len([x for x in acts if str(x['id']).startswith(str(a['id']) + '-')]) + 1}"
+            a["boq_ids"] = [x for x in a["boq_ids"] if str(x) != item["boq_id"]]
+            new = dict(id=nid, title=f"{item['label']} — {str(item['description'] or '')[:70]}", bill=a.get("bill"), element=a.get("element"),
+                       boq_ids=[item["boq_id"]], unit=None, qty=None, duration_days=item["days"], productivity=None, utilisation=1,
+                       predecessors=[dict(id=str(target["id"]), type="FS", lag=curing_days or 0)], allocations=list(a.get("allocations") or []),
+                       methodology=f"{sent.strip()} (from {a['id']}'s method statement).", requirement_ids=list(a.get("requirement_ids") or []),
+                       basis=f"{item['label']}: {item['qty']:g} {item['unit']} at {item['rate']:g} {item['unit']}/day ({item['gangs']} gang)",
+                       source="ai", edited=False, spans=False, nature=a.get("nature", "works"), coherence=True)
+            acts.append(new)
+            by[nid] = new
+            plan = [x for x in plan if x is not item]
+            notes.append(dict(code="sequence_split", ref=nid, message=f"{item['label']} follows {target['id']} as its own method statement says "
+                              f"('{sent.strip()[:90]}'): scheduled after it" + (f" with {curing_days} days' curing" if curing_days else "")))
+            if not curing_days:
+                notes.append(dict(code="curing_unstated", ref=nid, message=f"{item['label']} follows concrete work, but no curing period is "
+                                  "stated in the methods: none is allowed in the programme - state it"))
+        seq = sum(x["days"] for x in plan if x["boq_id"])
+        stated = a.get("duration_days")
+        if seq and stated and stated < seq and not OVERLAP_MODEL.search(text):
+            notes.append(dict(code="duration_compression", ref=str(a["id"]),
+                              message=f"{a['id']}: {stated} days stated, but its lines take {seq} in sequence ("
+                                      + ", ".join(f"{x['label']} {x['days']}" for x in plan if x["boq_id"])
+                                      + ") and no overlap is modelled: the sequential duration is used"))
+            a["duration_days"] = seq
+    for a in acts:  # edited packages: reported, not changed
+        if a.get("edited") and not a.get("spans"):
+            plan = line_plan(a, lines)
+            seq = sum(x["days"] for x in plan if x["boq_id"])
+            if seq and a.get("duration_days") and a["duration_days"] < seq and not OVERLAP_MODEL.search(f"{a.get('methodology')} {a.get('basis')}"):
+                notes.append(dict(code="duration_compression", ref=str(a["id"]), message=f"{a['id']}: {a['duration_days']} days set, its lines "
+                                  f"take {seq} in sequence and no overlap is modelled"))
+    model["coherence"] = [n for n in (model.get("coherence") or []) if n.get("code") not in
+                          ("sequence_split", "curing_unstated", "duration_compression")] + notes if notes else model.get("coherence") or []
+    return notes
+
+
+NOT_USED = re.compile(r"(not\s+(?:required|assigned|needed|used|deployed)|no\s+(?:mechanical\s+)?(?:equipment|plant)\s+(?:is\s+)?(?:assigned|required))", re.I)
+
+
+def document_findings(model: dict, schedule: list[dict], resources: dict, lines: dict | None = None) -> list[tuple[str, str, str]]:
+    """What the narrative documents say against the canonical revision: a resource said to be unused in one place and used
+    in another; a person listed twice in one list; a package duration stated differently from the programme."""
+    out = []
+    docs = {k: str(v or "") for k, v in (model.get("documents") or {}).items()}
+    docs["work packages"] = " ".join(str(a.get("methodology") or "") for a in model.get("activities") or [])
+    for r in resources.values():
+        name = str(r.get("name") or "")
+        if len(name) < 4:
+            continue
+        rx = re.compile(re.escape(name), re.I)
+        unused = [k for k, t in docs.items() for sent in re.split(r"(?<=[.;])\s+|\n", t) if rx.search(sent) and NOT_USED.search(sent)]
+        used = [k for k, t in docs.items() for sent in re.split(r"(?<=[.;])\s+|\n", t) if rx.search(sent) and not NOT_USED.search(sent)
+                and re.search(r"\b(use[ds]?|lift|hoist|handl|deploy|allocat|operat|place)", sent, re.I)]
+        if unused and used:
+            out.append(("resource_inconsistent", f"{name}: '{unused[0]}' says it is not used; '{used[0]}' plans with it - one allocation "
+                        "must hold across the proposal", str(r.get("id"))))
+        for k, t in docs.items():
+            for line in t.splitlines():
+                if r.get("kind") == "person" and len(rx.findall(line)) > 1:
+                    out.append(("duplicate_listing", f"{name} is listed more than once in one line of {k}", str(r.get("id"))))
+                    break
+    dur = {x["id"]: x["duration"] for x in schedule if not x.get("spans")}
+    acts = [a for a in model.get("activities") or [] if str(a["id"]) in dur]
+    keyw = {str(a["id"]): [w.lower() for w in re.findall(r"[A-Za-z]{5,}", str(a.get("element") or a.get("title") or ""))[:3]] for a in acts}
+    seen = set()
+    for doc, t in docs.items():
+        if doc == "work packages":
+            continue
+        current = None
+        for line in t.splitlines():
+            low = line.lower()
+            hit = next((k for k in keyw if k.lower() in low or (keyw[k] and sum(w in low for w in keyw[k]) >= min(2, len(keyw[k])))), None)
+            if hit and not re.search(r"\d+\s*(?:working\s+)?days?", line):
+                current = hit
+                continue
+            m = re.search(r"(?:duration|total)\s*:?\s*(\d{1,3})\s*(?:working\s+)?days?", line, re.I)
+            k = hit or current
+            if m and k and int(m.group(1)) != dur[k] and (doc, k) not in seen:
+                seen.add((doc, k))
+                out.append(("document_duration", f"{DOCUMENTS.get(doc, doc)}: states {m.group(1)} working days for {k}; the programme has {dur[k]}", k))
+    for a in acts:  # a line's duration stated in a document against the package's own basis
+        for x in line_plan(a, lines or {}):
+            st = _stem(re.findall(r"[A-Za-z]{4,}", x["label"])[0]) if re.findall(r"[A-Za-z]{4,}", x["label"]) else None
+            if not st:
+                continue
+            for doc, t in docs.items():
+                if doc == "work packages":
+                    continue
+                for sent in re.split(r"(?<=[.;])\s+|\n|\(", t):
+                    m = re.search(r"\b([A-Za-z]{4,})\s+(?:excavation\s+|works?\s+)?(?:will\s+|would\s+)?(?:take|takes|requires?|lasts?)\s+(\d{1,3})\s*(?:working\s+)?days?", sent, re.I)
+                    if m and _stem(m.group(1)) == st and int(m.group(2)) != x["days"] and (doc, x["label"]) not in seen:
+                        seen.add((doc, x["label"]))
+                        out.append(("document_duration", f"{DOCUMENTS.get(doc, doc)}: {x['label'].lower()} takes {m.group(2)} working days; the "
+                                    f"package's basis gives {x['days']} ({x['qty']:g} {x['unit']} at {x['rate']:g}/day)", str(a["id"])))
+    return out
 
 
 def link_class(pred: dict, succ: dict, link: dict) -> str:

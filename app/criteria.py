@@ -180,6 +180,28 @@ def _same_role(a: str, b: str) -> bool:
     return bool(ta and tb and (ta <= tb or tb <= ta or len(ta & tb) >= 2))
 
 
+def _from_tender_text(s, tender_id: int) -> list[dict]:
+    """Criteria the tender states in its own requirement sentences (requirements.stated_requirements): read from the
+    pages, not from a model's extraction, so a fresh analysis that returns fewer facts still yields the same register."""
+    from . import requirements as treq
+    out = []
+    for d in s.query(Document).filter_by(owner_type="tender", owner_id=tender_id).order_by(Document.id).all():
+        st = treq.stated_requirements(d.pages or [])
+        for p in st["personnel"]:
+            out.append(dict(category="personnel", subject=p["role"], requirement=p["text"], rule={"min_years": None, "qualifications": []},
+                            document_id=d.id, page=p["page"], excerpt=p["text"]))
+        for e in st["equipment"]:
+            out.append(dict(category="equipment", subject=e["item"], requirement=f"{e['item']}: {e['quantity'] or ''}".strip(" :"),
+                            rule={"quantity": e["quantity"]}, document_id=d.id, page=e["page"], excerpt=e["text"]))
+        for f in st["financial"][:1]:
+            out.append(dict(category="financial", subject="audited financial statements",
+                            requirement=f"Audited financial statements for {f['years']} years", rule={"period_years": f["years"]},
+                            document_id=d.id, page=f["page"], excerpt=f["text"]))
+        if out:
+            break
+    return out
+
+
 def merge_master_criteria(tender_id: int) -> int:
     """Add Tender Master requirements the tender pages did not yield as criteria (2.5): every listed equipment item
     and every listed personnel role, even when the document pass found only some of them. Idempotent, no AI."""
@@ -207,6 +229,21 @@ def merge_master_criteria(tender_id: int) -> int:
             s.add(Criterion(tender_id=tender_id, category=c["category"], subject=c["subject"], requirement=c["requirement"],
                             rule=c["rule"], source="tender_master", page=f.page if f else None,
                             document_id=f.document_id if f else None, excerpt=f.excerpt if f else None, verified_quote=True))
+            added += 1
+        s.flush()
+        have = s.query(Criterion).filter_by(tender_id=tender_id).all()
+        for c in _from_tender_text(s, tender_id):  # 2.0: the tender's own sentences, whatever the extraction returned
+            same = [x for x in have if x.category == c["category"]]
+            if c["category"] == "financial" and same:
+                continue
+            if c["category"] == "personnel" and any(_same_role(x.subject, c["subject"]) for x in same):
+                continue
+            if c["category"] == "equipment" and any(set(re.findall(r"[a-z]{4,}", x.subject.lower())) & set(re.findall(r"[a-z]{4,}", c["subject"].lower()))
+                                                    for x in same):
+                continue
+            row = Criterion(tender_id=tender_id, source="tender_document", verified_quote=True, **c)
+            s.add(row)
+            have.append(row)
             added += 1
     return added
 

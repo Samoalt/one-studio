@@ -315,6 +315,12 @@ def examine(jid,org,*,include_bytes=False):
                     gaps=[f for f in st['result']['findings'] if f['code'] in ('requirement_gap','document_gap')]
                     if blocking: issue('technical','blocking','programme',f'Technical proposal: {len(blocking)} blocking finding(s), e.g. {blocking[0]["message"]}')
                     if gaps: issue('technical','exception','completeness',f'Technical proposal: {len(gaps)} tender technical requirement(s) not addressed')
+                    # 2.0: coherence - what the proposal's own documents, durations, sequence and resources disagree on
+                    for f_ in st['result']['findings']:
+                        if f_['code'] in ('document_duration','resource_inconsistent','duplicate_listing','curing_unstated'):
+                            issue('technical','exception',f"coherence-{f_['code']}-{f_.get('ref') or ''}",'Technical proposal: '+f_['message'][:300])
+                        elif f_['code'] in ('sequence_split','duration_compression'):
+                            issue('technical','action',f"coherence-{f_['code']}-{f_.get('ref') or ''}",'Technical proposal (corrected, to authorise): '+f_['message'][:300])
                     if st['approval']!='approved': issue('technical','action','approval','Approve the technical proposal (one approval authorises its assumptions and commitments)')
                     # one tender, one story: an equipment form must agree with the commitments the technical proposal makes
                     def slug(x): return re.sub(r'[^a-z0-9]+','',str(x).lower())

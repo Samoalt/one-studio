@@ -929,7 +929,8 @@ def _resolve_decision_fields(job: Job, form: Form, fields: list[Field], response
                     not re.search(r"employer|present|current|job title", f.label, re.I) and role:
                 result[f.id] = dict(status="populated", value=role, refs=[f"response:{r.id}"],
                                     derivation="Role the person is proposed for", reason=None)
-            elif re.search(r"\bname\b|candidate|nominee", f.label, re.I) or not role:
+            elif re.search(r"\bname\b|candidate|nominee", f.label, re.I) or not role or \
+                    same_role(re.sub(r"[:*_\s]+$", "", f.label or ""), role):  # a schedule line labelled with the role itself
                 result[f.id] = dict(status="populated", value=str(r.value), refs=[f"response:{r.id}"],
                                     derivation="Tender Response Master", reason=None)
             elif re.search(r"job title", f.label, re.I):
@@ -1217,7 +1218,10 @@ def _examine(fields: list[Field], updates: dict, names: set[str]) -> None:
             continue
         else:
             multi = bool(re.search(r",|;|\band\b", f.attribute_hint or "")) and f.source_class == "tender"
-            why = examine_value(f.label, str(u["value"] or ""), person_names=names, multi_tender_key=multi)
+            dk = f.decision_key or ""
+            role_line = dk.startswith("key_personnel:") and same_role(re.sub(r"[:*_\s]+$", "", f.label or ""), dk.split(":", 1)[1].replace("_", " "))
+            # a schedule line labelled with the role ('Architect: ____') asks for the person proposed for that role
+            why = None if role_line else examine_value(f.label, str(u["value"] or ""), person_names=names, multi_tender_key=multi)
             singles.append((f.id, f.label, str(u["value"] or "")))
         if why:
             u.update(status="failed_validation", reason=f"Examiner: {why} (proposed: {str(u['value'])[:80]})", value=None)
@@ -1691,8 +1695,13 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
                         if metric == "turnover_kes":
                             metric = "turnover"
                         nv = binding.num(u["value"])
+                        quote = (u.get("_evidence") or {}).get("excerpt") or ""
+                        named = binding.fin_metric(type("Q", (), {"attribute": metric, "excerpt": quote})()) if quote else metric
                         if nv is not None and 1990 <= abs(nv) <= 2100 and float(nv).is_integer():
                             u = None  # a year, not an amount
+                            found.pop(f.id, None)
+                        elif metric == "revenue" and named == "construction_turnover":
+                            u = None  # the line found is construction turnover: a part, never presented as total revenue
                             found.pop(f.id, None)
                         elif u.get("_evidence") and nv is not None:
                             recovered.append(("financial_period", str(yr), metric, u["value"], u["_evidence"]))
@@ -1924,13 +1933,21 @@ def _evidence_stands(refs: list[str], fact_ids: set, doc_ids: set | None) -> boo
     return all(doc_ids is None or (r.split(":")[1].isdigit() and int(r.split(":")[1]) in doc_ids) for r in doc)
 
 
-def _measure_changed(f: Field, refs: list, facts_by_id: dict) -> bool:
-    """A financial answer whose cited facts now read as another measure than the field asks for."""
+def _measure_changed(f: Field, refs: list, facts_by_id: dict, value=None) -> bool:
+    """A financial answer whose cited facts - or the statement line it was read from - now read as another measure
+    than the field asks for (construction turnover kept as total revenue)."""
     m = re.match(r"fin:(\w+)@\d+", f.attribute_hint or "")
     if not m or m.group(1) not in binding.FIN_ALIASES:
         return False
+    num = binding.num(value) if value is not None else None
     for r in refs:
+        cited = []
         if r.startswith("fact:") and r[5:].isdigit() and (fx := facts_by_id.get(int(r[5:]))) is not None:
+            cited = [fx]
+        elif (dm := re.match(r"doc:(\d+):p(\d+)$", r)) and num is not None:
+            cited = [x for x in facts_by_id.values() if x.document_id == int(dm.group(1)) and x.page == int(dm.group(2))
+                     and x.entity_type == "financial_period" and binding.num(x.value) == num]
+        for fx in cited:
             got = binding.fin_metric(fx)
             if got and got != m.group(1):
                 return True
@@ -1959,7 +1976,7 @@ def _regression_guard(a: Answer, u: dict, f: Field, fact_ids: set, response_ids:
     if u["status"] == "failed_validation" and "Examiner" in (u.get("reason") or ""):
         return None  # the Examiner proved the old answer wrong: withdraw it, with the reason recorded
     if f.source_class in ("company", "derived", "tender") and _evidence_stands(refs, fact_ids, doc_ids):
-        if facts_by_id and _measure_changed(f, refs, facts_by_id):
+        if facts_by_id and _measure_changed(f, refs, facts_by_id, a.value):
             return None  # the evidence names a different measure (e.g. construction turnover, not total revenue): withdraw
         return "Kept the previous answer: its evidence is still on file, but this run did not find it"
     if f.source_class in ("decision", "authorisation") and response_ids is not None:
@@ -2416,6 +2433,13 @@ def deterministic_refresh(job_id: int, progress=None) -> dict:
     if progress:
         progress("Binding every field again with the current rules (no AI)")
     report["recompile"] = recompile(job_id)
+    try:  # the technical proposal, checked with the current coherence rules (no AI; a person's edits are never changed)
+        from . import technical_studio as ts
+        with session_scope() as s:
+            org = s.get(Company, s.get(Job, job_id).company_id).org_id
+        report["technical_revision"] = ts.recohere(job_id, org)
+    except Exception as e:  # noqa: BLE001 - the QS engine's cached bill may be absent: the proposal is kept as it is
+        report["technical_revision"] = f"not checked: {type(e).__name__}: {e}"[:200]
     return report
 
 

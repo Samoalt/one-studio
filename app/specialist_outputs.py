@@ -23,10 +23,10 @@ from . import qs
 from . import technical as eng
 from . import technical_studio as ts
 from .db import session_scope
-from .models import Company, Job, Tender
+from .models import Company, Criterion, Job, Tender
 
 SCHEMA = "studio.specialist-outputs.v1"
-STATES = ("missing", "proposed", "blocked", "external", "unverified", "ready")
+STATES = ("missing", "proposed", "blocked", "external", "unverified", "ready", "not_applicable")
 
 
 def _hash(x) -> str:
@@ -201,9 +201,18 @@ def outputs(job_id: int, org_id: int, assessment: dict | None = None, fetch: boo
             base = ids.get(dep)
             if base is None:
                 continue
-            add("documents", k, TITLES[k], base["state"] if base["state"] != "blocked" else "proposed", dict(record=f"job{job_id}:{dep}"),
+            state_, why_ = base["state"] if base["state"] != "blocked" else "proposed", f"Word document from {dep}; GET /jobs/{job_id}/specialist/{k}.docx"
+            scope_ = base.get("data") if isinstance(base.get("data"), dict) else {}
+            if k == "procurement" and scope_ and not scope_.get("procurement"):
+                state_, why_ = "not_applicable", "No long-lead items in the bill: no procurement schedule is placed"
+            if k == "equipment-deployment" and scope_ and not scope_.get("deployment"):
+                need = [c.subject for c in s.query(Criterion).filter_by(tender_id=job.tender_id, category="equipment")]
+                state_, why_ = ("external", f"The tender requires {', '.join(need)}, but no work package allocates it: allocate it in the "
+                                "technical proposal or state why the works do not use it") if need else \
+                    ("not_applicable", "No equipment is allocated to the work packages and the tender requires none")
+            add("documents", k, TITLES[k], state_, dict(record=f"job{job_id}:{dep}"),
                 deps=[dep], artifact=f"specialist-{k}" if placement[k] == "volume" else None, data=None, requirements=base["requirement_keys"],
-                why=f"Word document from {dep}; GET /jobs/{job_id}/specialist/{k}.docx")
+                why=why_)
             out[-1]["placement"] = placement[k]
         return dict(schema=SCHEMA, job_id=job_id, outputs=out,
                     counts={k: sum(1 for o in out if o["state"] == k) for k in STATES})

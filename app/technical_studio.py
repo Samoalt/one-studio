@@ -235,6 +235,26 @@ def save(job_id: int, org_id: int, model: dict, actor: str, base_revision: int |
                 raise Conflict("Another revision was saved at the same moment: reload") from None
 
 
+def recohere(job_id: int, org_id: int) -> int | None:
+    """The latest revision checked for coherence with the current rules (no AI): when the check changes the Technical
+    Agent's packages, a new revision records it (origin 'consistency'); a person's edits are never changed."""
+    with session_scope() as s:
+        row = latest(s, job_id)
+        if row is None:
+            return None
+        ctx = context(s, job_id, org_id, fetch=False)
+        if not ctx["boq"]:
+            return None
+        model = json.loads(json.dumps(row.model))
+        base = row.revision
+    before = json.dumps(model.get("activities"), sort_keys=True, default=str)
+    eng.cohere(model, ctx)
+    if json.dumps(model.get("activities"), sort_keys=True, default=str) == before:
+        return None
+    return save(job_id, org_id, model, "Technical consistency check", base, origin="consistency", ctx=ctx,
+                note="Durations and sequence made consistent with the packages' own basis and method statements")
+
+
 def state(job_id: int, org_id: int) -> dict:
     with session_scope() as s:
         ctx = context(s, job_id, org_id)
@@ -542,6 +562,9 @@ def propose_task(task, progress=None) -> dict:
                                                    "Give both for every package listed, with the basis.").get("packages", []):
                 if q.get("id") in by and not by[q["id"]].get("edited"):
                     apply(q, by[q["id"]])
+    # 2.0: each package agrees with its own basis and method before anything is sequenced or written (deterministic)
+    eng.cohere(model, ctx)
+    by = {a["id"]: a for a in model["activities"]}
     # pass 3: the overall sequence (buildings, structure before services, services before finishes, testing last)
     if progress:
         progress("Technical Agent: overall sequence")

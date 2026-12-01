@@ -171,8 +171,9 @@ def plan(job_id: int, org_id: int) -> dict:
                     f = by_key["EQU"]  # the tender's own equipment schedule lists every item
                 outs.append(form_out("EQU", f, f"EQU — {item}"))
                 st = r["status"]
-                outs.append(out("original", f"Ownership or hire evidence — {item}", "ready" if st in ei.SATISFIED else "customer",
-                                r.get("note") or "logbook, invoice or hire agreement", f"/jobs/{job_id}/evidence"))
+                if not r.get("components"):  # with components, each is planned below with its exact source pages (no unbound twin)
+                    outs.append(out("original", f"Ownership or hire evidence — {item}", "ready" if st in ei.SATISFIED else "customer",
+                                    r.get("note") or "logbook, invoice or hire agreement", f"/jobs/{job_id}/evidence"))
             if not outs and not r.get("subject"):  # a scored parameter: the forms that answer it
                 from .requirements import category_of
                 pc = cat or category_of(text)
