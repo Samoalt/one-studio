@@ -353,3 +353,37 @@ Note on that re-observation: the priced run's QS job lives in the user's QS cont
 - QS: 63 passed.
 - Independent assurance: 98 OK.
 - R-01 remains open.
+
+## 15. Closing the synthetic construction milestone; preparing real-world qualification
+
+**Accepted (product owner):** synthetic construction production, 22/22 oracle checks at 08d2bb3. Technical approval and release readiness remain separate decisions.
+
+**Bounded closures:**
+1. **Regeneration conflict.** The product's revision control was correct: generation is refused unless the request names the revision on screen. The laboratory posted no revision after the consistency check had created revision 2. It now posts the latest revision, as the Technical page does. Mocked check: resume with `--initiate-technical` completed revision 2.
+2. **Narrative from the canonical revision.**
+   - The document pass now runs after the coherence check. It receives each package's duration, predecessors, per-line durations and allocated equipment, and is told not to compute, compress or overlap durations of its own.
+   - Each document records the programme digest it was written against (`documents_basis`).
+   - **Stale-document safeguard:** a document whose digest differs from the current programme is flagged `document_stale`. In the quality report this is one technical exception that lists the documents. It covers the consistency revision, a person's later edits, and edited documents that are kept.
+3. **Explicit review items.** `curing_unstated` stays a coherence finding until the methods state a curing period. `equipment_unallocated` (a crane the tender requires, allocated to no package) is raised by the engine itself, whatever the narrative says.
+4. **Procurement "production gap".** The rendered-audit (`pdf_audit`) still counted a planned output in the `not_applicable` state as a Studio gap. It is now reported as `not_applicable`, so procurement with no long-lead items no longer appears as a production gap.
+5. **PER-1 presentation** (blank printed labels followed by the populated values): recorded for UX qualification; not changed here.
+
+**Suites:**
+- SQLite: 179 passed, 1 skipped.
+- PostgreSQL: 179 passed, 1 skipped.
+- QS: 63 passed.
+- Independent assurance: 98 OK.
+- R-01 remains open.
+
+**Next: PAVICON / Kajiado real-world qualification.** This runs through the product itself (customer workspace), never the laboratory runner, which is synthetic-only by design.
+- **Inputs:** the real tender PDFs, PAVICON's company evidence, and the rate book (Costs Handbook) with the region.
+- **Measures, recorded per run:**
+  - requirement register against the tender's own numbered requirements;
+  - form fields, presence and semantic accuracy kept separate;
+  - attachments against the evidence each requirement names;
+  - FIN figures against the audited statements;
+  - priced BoQ coverage and reconciliation on the full bill;
+  - technical coherence findings;
+  - independent blocking findings;
+  - AI cost from the usage ledger.
+- Every result is reviewed against the PDF a person can read. A score is never a certification.

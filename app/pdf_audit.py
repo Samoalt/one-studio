@@ -113,6 +113,8 @@ def inspect(volumes, mapping, sections, production):
             why = "external"
         elif state in ("blocked", "conflicting"):
             why = "blocked"
+        elif state in ("not_applicable", "out_of_scope"):
+            why = "not_applicable"   # planned, then found not to apply (e.g. no long-lead items): never a production gap
         elif entry.get("artifact_key") and entry["artifact_key"] not in placed_keys and state in ("missing", "proposed", "ready"):
             why = "studio_gap" if state != "missing" or oid.startswith("job") and ":qs:" not in oid else "not_produced_yet"
         else:

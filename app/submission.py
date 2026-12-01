@@ -316,8 +316,10 @@ def examine(jid,org,*,include_bytes=False):
                     if blocking: issue('technical','blocking','programme',f'Technical proposal: {len(blocking)} blocking finding(s), e.g. {blocking[0]["message"]}')
                     if gaps: issue('technical','exception','completeness',f'Technical proposal: {len(gaps)} tender technical requirement(s) not addressed')
                     # 2.0: coherence - what the proposal's own documents, durations, sequence and resources disagree on
+                    stale=[f_.get('ref') for f_ in st['result']['findings'] if f_['code']=='document_stale']
+                    if stale: issue('technical','exception','coherence-document_stale',f"Technical proposal: {len(stale)} document(s) written for an earlier programme ({', '.join(map(str,stale[:8]))}) - regenerate or edit them so their durations and sequence match the programme")
                     for f_ in st['result']['findings']:
-                        if f_['code'] in ('document_duration','resource_inconsistent','duplicate_listing','curing_unstated'):
+                        if f_['code'] in ('document_duration','resource_inconsistent','duplicate_listing','curing_unstated','equipment_unallocated'):
                             issue('technical','exception',f"coherence-{f_['code']}-{f_.get('ref') or ''}",'Technical proposal: '+f_['message'][:300])
                         elif f_['code'] in ('sequence_split','duration_compression'):
                             issue('technical','action',f"coherence-{f_['code']}-{f_.get('ref') or ''}",'Technical proposal (corrected, to authorise): '+f_['message'][:300])

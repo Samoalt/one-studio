@@ -99,3 +99,28 @@ def test_an_edited_package_is_reported_never_changed():
     m["activities"][0].update(edited=True)
     eng.cohere(m, ctx)
     assert m["activities"][0]["duration_days"] == 10 and len(m["activities"][0]["boq_ids"]) == 3
+
+
+def test_narrative_written_for_another_programme_is_flagged_and_required_equipment_stays_a_review_item():
+    m, ctx = _model(), _ctx()
+    m["documents_basis"] = {k: eng.programme_digest(m) for k in m["documents"]}
+    ctx["equipment_rows"] = [dict(subject="tower crane", quantities={"required": 1})]
+    before = {f["code"] for f in eng.examine(m, ctx)["findings"]}
+    assert "document_stale" not in before and "equipment_unallocated" in before
+    eng.cohere(m, ctx)                                    # the programme changes: the narrative no longer matches it
+    after = [f for f in eng.examine(m, ctx)["findings"] if f["code"] == "document_stale"]
+    assert {f["ref"] for f in after} == set(m["documents"])
+    m["activities"][1]["allocations"] = [dict(resource_id="entity:7", quantity=1)]
+    assert "equipment_unallocated" not in {f["code"] for f in eng.examine(m, ctx)["findings"]}
+
+
+def test_a_planned_output_found_not_to_apply_is_never_a_production_gap():
+    from app import pdf_audit
+    production = {"outputs": {"job1:documents:procurement": dict(kind="generated", state="not_applicable", title="Procurement schedule",
+                                                                 artifact_key="specialist-procurement"),
+                              "job1:documents:other": dict(kind="generated", state="proposed", title="Other", artifact_key="specialist-other")},
+                  "artifacts": []}
+    out = pdf_audit.inspect([], [], {}, production)
+    why = {u["output_id"]: u["reason"] for u in out["unverified"]}
+    assert why["job1:documents:procurement"] == "not_applicable" and why["job1:documents:other"] == "studio_gap"
+    assert [c["key"] for c in out["completeness_findings"]] == ["job1:documents:other"]

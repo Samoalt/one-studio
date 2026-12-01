@@ -465,6 +465,22 @@ def examine(model: dict, ctx: dict) -> dict:
         flag(n["code"], n["message"], n.get("ref"))
     for code, msg, ref in document_findings(model, schedule, resources, lines):
         flag(code, msg, ref)
+    # stale-document safeguard: a narrative written against another programme than the canonical one says so
+    now = programme_digest(model)
+    written = model.get("documents_basis") or {}
+    for kind, text in (model.get("documents") or {}).items():
+        if str(text or "").strip() and written.get(kind) != now:
+            flag("document_stale", f"{DOCUMENTS.get(kind, kind)}: written for " + ("an earlier programme" if written.get(kind) else
+                 "a programme before the consistency check") + " - regenerate it (or edit it) so its durations and sequence match", kind)
+    # equipment the tender requires must be planned somewhere in the works, or the proposal must say why not
+    allocated = {str(x["resource_id"]) for a in acts for x in a.get("allocations") or []}
+    for row in ctx.get("equipment_rows") or []:
+        name = str(row.get("subject") or "")
+        res = [r for r in resources.values() if r.get("kind") == "equipment" and name and
+               set(re.findall(r"[a-z]{4,}", name.lower())) & set(re.findall(r"[a-z]{4,}", str(r.get("name") or "").lower()))]
+        if name and not any(str(r["id"]) in allocated for r in res):
+            flag("equipment_unallocated", f"{name}: required by the tender, but no work package allocates it - allocate it, or state in "
+                 "the methodology why the works do not use it", name)
     for w in ctx.get("source_warnings") or []:
         flag("source", w)
     level = "blocking" if any(f["severity"] == "blocking" for f in findings) else \
@@ -605,6 +621,14 @@ def cohere(model: dict, ctx: dict) -> list[dict]:
     model["coherence"] = [n for n in (model.get("coherence") or []) if n.get("code") not in
                           ("sequence_split", "curing_unstated", "duration_compression")] + notes if notes else model.get("coherence") or []
     return notes
+
+
+def programme_digest(model: dict) -> str:
+    """What a narrative document is written against: every work package's lines, duration and logic."""
+    return digest(sorted((str(a["id"]), a.get("duration_days"), sorted(map(str, a.get("boq_ids") or [])),
+                          sorted((str(p["id"]) if isinstance(p, dict) else str(p), (p.get("type") if isinstance(p, dict) else "FS"),
+                                  (p.get("lag") if isinstance(p, dict) else 0)) for p in a.get("predecessors") or []))
+                         for a in model.get("activities") or [] if not a.get("spans")))
 
 
 NOT_USED = re.compile(r"(not\s+(?:required|assigned|needed|used|deployed)|no\s+(?:mechanical\s+)?(?:equipment|plant)\s+(?:is\s+)?(?:assigned|required))", re.I)

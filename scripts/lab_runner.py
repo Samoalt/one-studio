@@ -187,7 +187,8 @@ def initiate_workflows(c, jid):
         out["pricing"] = dict(initiated=False, reason="No rate book supplied with this case" if not book_id else "No bill of quantities document")
     with session_scope() as s:
         t0 = _usage(s)
-    r = c.post(f"/jobs/{jid}/technical/generate", data={"revision": ""}, follow_redirects=False)
+        seen = ts.latest(s, jid)  # the revision the contractor's page shows: the product's revision control is honoured, not bypassed
+    r = c.post(f"/jobs/{jid}/technical/generate", data={"revision": str(seen.revision) if seen else ""}, follow_redirects=False)
     err = re.search(r"err=([^&]+)", r.headers.get("location", ""))
     run_pending()
     with session_scope() as s:

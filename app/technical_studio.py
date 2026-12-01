@@ -645,8 +645,17 @@ def propose_task(task, progress=None) -> dict:
     edited_docs = set(model.get("documents_edited") or [])
     kinds = [k for k in dict.fromkeys(CORE_DOCUMENTS + [d for d in ctx["required_documents"] if d in eng.DOCUMENTS])
              if k not in ("programme", "resources") and k not in edited_docs]
-    summary = [dict(id=a["id"], title=a["title"][:90], duration=a.get("duration_days"), method=(a.get("methodology") or "")[:200])
+    # 2.0: the documents are written from the canonical revision - durations, logic and each line's own duration as the
+    # engine holds them - and each records what it was written against (stale-document safeguard)
+    eng.cohere(model, ctx)
+    lines_ = {str(b["id"]): b for b in ctx["boq"]}
+    summary = [dict(id=a["id"], title=a["title"][:90], duration_working_days=a.get("duration_days"),
+                    after=[x["id"] if isinstance(x, dict) else x for x in a.get("predecessors") or []],
+                    line_durations=[dict(item=x["label"], working_days=x["days"], basis=f"{x['qty']:g} {x['unit']} at {x['rate']:g}/day")
+                                    for x in eng.line_plan(a, lines_)],
+                    equipment=[x["resource_id"] for x in a.get("allocations") or []], method=(a.get("methodology") or "")[:200])
                for a in model["activities"]]
+    canonical = eng.programme_digest(model)
     for j, kind in enumerate(kinds):
         if progress:
             progress(f"Technical Agent: {eng.DOCUMENTS[kind]} ({j + 1} of {len(kinds)})")
@@ -660,10 +669,14 @@ def propose_task(task, progress=None) -> dict:
                                        "work packages and the contractor's named people and equipment; headings and short paragraphs; "
                                        "no promises the resources do not support. Cover every specialist trade listed (its inspection, "
                                        "testing and commissioning) where this section concerns it, and the long-lead items in procurement "
-                                       "and risk. Never state a lead time, a supplier or a standard the inputs do not give.",
+                                       "and risk. Never state a lead time, a supplier or a standard the inputs do not give. Durations and "
+                                       "sequence are fixed by the programme: state only the durations given in work_packages "
+                                       "(duration_working_days, line_durations) and the order given by 'after'; never compute, compress "
+                                       "or overlap your own. Equipment is used only where a package lists it.",
                        user=json.dumps(inp, default=str), schema=_schema_document(), level=3, mock=_mock_document, job_id=jid,
                        task_id=task.id)
         model["documents"][kind] = out["text"].strip()
+        model.setdefault("documents_basis", {})[kind] = canonical
         model.setdefault("document_requirements", {})[kind] = [x for x in out.get("requirement_ids", []) if x in reqids]
     # resources the tender requires beyond what the contractor's evidence shows: propose hire, to authorise (no invented
     # ownership — the Evidence Manager's required / evidenced numbers decide the shortfall)
