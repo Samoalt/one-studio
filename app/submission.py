@@ -1368,9 +1368,14 @@ def compile_package(jid,org,opt,progress=None):
     cost=(tech.get('result') or {}).get('phased_cost')
     ctx=tech.get('context') or {}
     if tech.get('revision') and isinstance(cost,dict) and (ctx.get('qs') or {}).get('run_id'):
+        rec=(tech.get('result') or {}).get('cost_reconciliation') or {}
         snapshot={'context':{'job_id':ctx.get('job_id'),'qs':ctx.get('qs')},
                   'revision':tech['revision'],'approval':tech.get('approval'),
-                  'phased_cost':[{'period':k,'amount':v} for k,v in cost.items()]}
+                  'phased_cost':[{'period':k,'amount':v} for k,v in cost.items()],
+                  'commercial_adjustments':rec.get('commercial_adjustments') or [],
+                  'reconciliation':{k:rec.get(k) for k in ('phased_total','unscheduled','reserves_total','tax','qs_subtotal','qs_total','reconciles','difference','statement')}}
+        if not cost:  # never an unexplained empty cash flow
+            snapshot['phased_cost_note']='No cash flow: '+('; '.join(f['message'] for f in (tech.get('result') or {}).get('findings') or [] if f.get('severity')=='blocking')[:600] or 'the programme could not be calculated')
         files['review/technical-cost-snapshot.json']=json.dumps(snapshot,indent=2,default=str).encode()
     slim=dict(data,technical={k:tech.get(k) for k in ('revision','approval')}|{'working_days':(tech.get('result') or {}).get('working_days'),
                                                                               'findings':(tech.get('result') or {}).get('findings')} if tech else None)

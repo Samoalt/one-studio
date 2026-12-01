@@ -65,6 +65,32 @@ def _form_state(f: Form | None, answers: dict) -> tuple[str, str]:
     return "customer", f"{done} of {len(flds)} fields completed; {open_} need information or a decision"
 
 
+def experience_outputs(r: dict, by_key: dict, out, form_out, job_id) -> list:
+    """Outputs for an experience criterion. Three different things, never confused: the company's age (years in
+    business - the certificate of incorporation, with EXP-4.1), general experience (EXP-4.1) and specific completed
+    projects (EXP-4.2(a), each project's completion certificate or recommendation letter). A completion certificate is
+    never marked ready on the strength of an incorporation date (real-world finding, Kajiado)."""
+    res = []
+    comps = r.get("components") or []
+    # three different things, never confused: the company's age (years in business: the certificate of
+    # incorporation, EXP-4.1), general experience (EXP-4.1) and specific completed projects (EXP-4.2(a) with
+    # each project's completion certificate or recommendation letter)
+    age_only = bool(comps) and all(set(c.get("types") or []) <= {"certificate_of_incorporation"} for c in comps)
+    if age_only:
+        if by_key.get("EXP-4.1") is not None:
+            res.append(form_out("EXP-4.1", by_key.get("EXP-4.1"), "EXP-4.1 — general construction experience (years in business)"))
+    else:
+        res.append(form_out("EXP-4.2(a)", by_key.get("EXP-4.2(a)"), "EXP-4.2(a) — one per selected similar project"))
+        if by_key.get("EXP-4.1") is not None:
+            res.append(form_out("EXP-4.1", by_key.get("EXP-4.1")))
+        proj = any(re.search(r"completion|recommend|award|reference", str(t), re.I) for c in comps for t in c.get("types") or [])
+        if not proj:  # project certificates planned below with their own pages when the components name them
+            res.append(out("original", "Completion certificates or recommendation letters for the selected projects",
+                            "ready" if r["status"] in ei.SATISFIED and not comps else "customer",
+                            (r.get("note") or "")[:200], f"/jobs/{job_id}/evidence"))
+    return res
+
+
 def plan(job_id: int, org_id: int) -> dict:
     from . import preparation as prep, qs, technical_studio as ts
     a = ei.assess(job_id, org_id)
@@ -194,11 +220,7 @@ def plan(job_id: int, org_id: int) -> dict:
                 elif pc == "experience" and re.search(r"on-?\s*going", text, re.I):
                     outs.append(form_out("FIN-3.4", by_key.get("FIN-3.4"), "FIN-3.4 — current contract commitments / on-going projects"))
                 elif pc == "experience":
-                    outs.append(form_out("EXP-4.2(a)", by_key.get("EXP-4.2(a)"), "EXP-4.2(a) — one per selected similar project"))
-                    if by_key.get("EXP-4.1") is not None:
-                        outs.append(form_out("EXP-4.1", by_key.get("EXP-4.1")))
-                    outs.append(out("original", "Completion certificates or recommendation letters for the selected projects",
-                                    "ready" if r["status"] in ei.SATISFIED else "customer", (r.get("note") or "")[:200], f"/jobs/{job_id}/evidence"))
+                    outs += experience_outputs(r, by_key, out, form_out, job_id)
                 elif pc == "financial":
                     for k in ("FIN-3.1", "FIN-3.2", "FIN-3.3"):
                         if by_key.get(k) is not None:

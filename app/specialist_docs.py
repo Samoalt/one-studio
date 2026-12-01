@@ -70,7 +70,7 @@ def data(job_id: int, org_id: int) -> dict:
     out = {}
     ts_c, words = commits.get("tender_sum") or {}, commits.get("amount_in_words") or {}
     vat = (commits.get("vat") or {}).get("value") or {}
-    out["grand-summary"] = dict(head, available=gs is not None, bills=(gs or {}).get("bills") or [], subtotal=(gs or {}).get("subtotal"),
+    out["grand-summary"] = dict(head, available=gs is not None, bills=(gs or {}).get("bills") or [], subtotal=(gs or {}).get("subtotal"), additions=(gs or {}).get("additions") or [],
                                 tax=(gs or {}).get("tax"), tax_rate=(gs or {}).get("tax_rate"), tax_treatment=(gs or {}).get("tax_treatment"),
                                 total=(gs or {}).get("total"), words=(words.get("value") or {}).get("text"),
                                 status=ts_c.get("status"), approved=ts_c.get("status") == "approved",
@@ -202,6 +202,9 @@ def docx(key: str, c: dict, mode: str = "clean") -> bytes:
         else:
             rows = [(b["bill"], b["text"].split(" ", 1)[-1] if b["text"][:1].isdigit() else b["text"], money(b["amount"])) for b in c["bills"]]
             rows.append(("", ("Subtotal", "bold"), (money(c["subtotal"]), "bold")))
+            for a in c.get("additions") or []:   # the grand summary's printed additions (contingency ...), each on its own line
+                rows.append(("", f"Add {a.get('name') or 'addition'} at {a['rate']:g}% of the subtotal".capitalize() if a.get("rate") is not None
+                             else (a.get("text") or "Addition"), money(a["amount"])))
             if c["tax_treatment"] == "added" and c["tax_rate"]:
                 rows.append(("", f"Add VAT at {c['tax_rate']:g}%", money(c["tax"])))
             label = "TOTAL CARRIED TO FORM OF TENDER" + (" (VAT inclusive)" if c["tax_treatment"] == "inclusive" else "")

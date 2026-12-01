@@ -398,6 +398,12 @@ def examine(model: dict, ctx: dict) -> dict:
     if not model.get("start_date"):
         flag("start_date", "Commencement date not set: the programme is shown in working days from commencement")
     schedule, finish, phased = [], None, {}
+    # a package without a duration yet (e.g. new bill lines a re-pricing added) is reported (blocking 'duration') but never
+    # takes the whole programme and cash flow with it: it is drawn at zero length, marked unscheduled, and its cost is
+    # held in the cash flow as 'unscheduled' until it has a duration
+    unscheduled = [k for k in work if k not in durations]
+    for k in unscheduled:
+        durations[k] = 0
     if work and len(durations) == len(work):
         def weight(p, k, t, lag):
             return {"FS": durations[p], "SS": 0, "FF": durations[p] - durations[k], "SF": -durations[k]}[t] + lag
@@ -452,7 +458,11 @@ def examine(model: dict, ctx: dict) -> dict:
                              "implied_output": round(q / durations[k], 2) if q and durations[k] and not a.get("spans") else None,
                              "duration_basis": dbasis, "start": cal[es[k]] if cal and es[k] < len(cal) else None,
                              "finish": cal[end - 1] if cal and end > 0 else None})
-            if k in costs and durations[k] == 0:
+            if k in unscheduled:
+                schedule[-1].update(unscheduled=True, duration_basis="no duration yet: not on the programme until one is set")
+                if k in costs:
+                    phased["unscheduled"] = phased.get("unscheduled", Decimal(0)) + costs[k]
+            elif k in costs and durations[k] == 0:
                 period = cal[0][:7] if cal else "month 01"
                 phased[period] = phased.get(period, Decimal(0)) + costs[k]
             elif k in costs:
@@ -465,9 +475,9 @@ def examine(model: dict, ctx: dict) -> dict:
                     phased[period] = phased.get(period, Decimal(0)) + v
         # 2.0: commercial-only lines (percentage adjustments: contingency, VAT where billed as a line) are not activities, but
         # their value stays in the cost schedule - phased with the works they apply to, in proportion
-        works_total = sum(phased.values(), Decimal(0))
+        works_total = sum((v for p_, v in phased.items() if p_ != "unscheduled"), Decimal(0))
         if commercial_only and works_total > 0:
-            spread, allocated = sorted(phased.items()), Decimal(0)
+            spread, allocated = sorted((p_, v) for p_, v in phased.items() if p_ != "unscheduled"), Decimal(0)
             for i, (period, v) in enumerate(spread):
                 share = commercial_only - allocated if i == len(spread) - 1 else (commercial_only * v / works_total).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
                 allocated += share
@@ -524,6 +534,9 @@ def examine(model: dict, ctx: dict) -> dict:
                  "the methodology why the works do not use it", name)
     for w in ctx.get("source_warnings") or []:
         flag("source", w)
+    _adj = _adjustments(ctx, sum(phased.values(), Decimal(0))) if phased else {}
+    if _adj.get("reconciles") is False:
+        flag("cost_reconciliation", "The cash flow does not reconcile with the QS tender total: " + _adj["statement"])
     level = "blocking" if any(f["severity"] == "blocking" for f in findings) else \
         "attention" if any(f["severity"] == "attention" for f in findings) else "ready"
     return {"schedule": schedule, "working_days": finish, "findings": findings, "state": level,
@@ -532,14 +545,38 @@ def examine(model: dict, ctx: dict) -> dict:
             "overloads": overloads,
             "contract": {"workdays": contract, "basis": how, "period": ctx.get("completion_period")},
             "mapped_cost": str(sum(costs.values(), Decimal(0))), "phased_cost": {k: str(v) for k, v in sorted(phased.items())},
-            "cost_reconciliation": {
+            "cost_reconciliation": dict(_adjustments(ctx, sum(phased.values(), Decimal(0))), **{
                 "boq_priced_total": str(sum((money(x["amount"]) for x in lines.values() if x.get("amount") is not None), Decimal(0)) + commercial_only),
                 "in_packages": str(sum(costs.values(), Decimal(0))),
                 "commercial_only": str(commercial_only), "commercial_only_lines": len(commercial_lines),
                 "phased_total": str(sum(phased.values(), Decimal(0))),
                 "priced_not_in_a_package": str(sum((money(lines[r]["amount"]) for r in lines if mapped.get(r) != 1 and lines[r].get("amount") is not None), Decimal(0))),
-                "lines_unpriced": sum(1 for x in lines.values() if x.get("amount") is None)},
+                "unscheduled": str(phased.get("unscheduled", Decimal(0))),
+                "lines_unpriced": sum(1 for x in lines.values() if x.get("amount") is None)}),
             "source_fingerprint": digest(basis(ctx))}
+
+
+def _adjustments(ctx: dict, phased_total) -> dict:
+    """Finding 4 (Kajiado): the grand summary's own commercial adjustments - a printed contingency of 7.5% of the sub-total,
+    tax added on top - are not physical work. They are held as explicit reserves beside the phased cash flow, never spread
+    into activities, and the reconciliation shows: phased works + reserves (+ tax) = the QS tender total."""
+    q = ctx.get("qs") or {}
+    cents = Decimal("0.01")
+    money = lambda x: globals()["money"](x).quantize(cents)  # noqa: E731
+    adds = [dict(name=a.get("name") or a.get("text") or "Adjustment", text=a.get("text"), rate=a.get("rate"), amount=str(money(a["amount"])),
+                 treatment="reserve: held separately, not phased into activities") for a in q.get("additions") or [] if a.get("amount") is not None]
+    reserves = sum((money(a["amount"]) for a in adds), Decimal("0.00"))
+    tax = money(q["tax"]) if q.get("tax") not in (None, "") else Decimal("0.00")
+    total = money(q["total"]) if q.get("total") not in (None, "") else None
+    out = {"commercial_adjustments": adds, "reserves_total": str(reserves), "tax": str(tax),
+           "qs_subtotal": str(money(q["subtotal"])) if q.get("subtotal") not in (None, "") else None,
+           "qs_total": str(total) if total is not None else None}
+    if total is not None:
+        diff = total - (phased_total + reserves + tax)
+        out.update(reconciles=abs(diff) <= Decimal("1.00"), difference=str(diff),
+                   statement=f"phased works {phased_total:,.2f} + reserves {reserves:,.2f}" + (f" + tax {tax:,.2f}" if tax else "")
+                             + f" = {phased_total + reserves + tax:,.2f} against the QS total {total:,.2f}")
+    return out
 
 
 HARD_LINK = re.compile(r"curing|commission|testing|\btest(s|ed)?\b|inspection|handover|hand-over|statutory|approval|certif|"

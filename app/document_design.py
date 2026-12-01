@@ -464,7 +464,11 @@ def boq_summary_pdf(data, fm, br, by_bill, discount=None):
     subtotal=money(summary["subtotal"]) if summary.get("subtotal") is not None else line_sum
     total=money(pricing["total"]) if pricing.get("total") not in (None,"","None") else None
     tax=money(summary["tax"]) if summary.get("tax") is not None else None
-    agrees=abs(line_sum-subtotal)<=Decimal(".01") and total is not None and abs(subtotal+(tax or 0)-total)<=Decimal(".01")
+    # the grand summary's own percentage additions (a printed contingency ...): their line, between sub-total and total
+    additions=[(a.get("text") or a.get("name") or "Addition",a.get("rate"),money(a["amount"])) for a in summary.get("additions") or []
+               if a.get("amount") is not None]
+    added=sum((a for _,_,a in additions),Decimal(0))
+    agrees=abs(line_sum-subtotal)<=Decimal(".01") and total is not None and abs(subtotal+added+(tax or 0)-total)<=Decimal(".01")
     approved=bool(rec.get("complete") and pricing.get("approved") and agrees)
     with fitz.open() as pdf:
         x,wd=56,W-112
@@ -497,6 +501,11 @@ def boq_summary_pdf(data, fm, br, by_bill, discount=None):
             v=f"{value:,.2f}" if value is not None else "Unresolved"
             put(p,x+wd-tl(v,10,True),y,v,10,INK,True)
         amount_row("Sub-total",subtotal)
+        for text,rate,amount in additions:
+            label=re.sub(r"\s+"," ",text).strip().rstrip("(").strip()
+            if rate is not None and f"{rate:g}%" not in label: label+=f" ({rate:g}%)"
+            elif "(" in label and ")" not in label: label+=")"
+            amount_row(label[:70],amount)
         if tax is not None: amount_row(f"VAT ({summary.get('tax_rate') or ''}%)",tax)
         elif summary.get("tax_treatment")=="inclusive":
             y+=18; put(p,x,y,"VAT inclusive",9,MUTED)

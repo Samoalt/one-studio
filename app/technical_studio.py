@@ -53,8 +53,11 @@ def _boq(s, job_id: int, fetch: bool = True) -> tuple[list[dict], dict]:
     methods, work breakdown, programme and resources come from the scope; costs are reconciled once priced."""
     run = qs.latest_run(s, job_id, completed=True)
     approved = qs.approved_run(s, job_id)
+    summ = (run.summary or {}) if run else {}
     info = dict(run_id=run.id if run else None, approved=bool(run and approved and approved.id == run.id),
-                total=run.total if run else None, source="priced" if run and run.service_id else None)
+                total=run.total if run else None, source="priced" if run and run.service_id else None,
+                # the grand summary's own commercial adjustments (a printed contingency ...) and tax: reconciled, never spread
+                subtotal=summ.get("subtotal"), additions=summ.get("additions") or [], tax=summ.get("tax"))
     if not run or not run.service_id:
         try:
             st = qs.structural_boq(s, s.get(Job, job_id), fetch=fetch)
@@ -928,6 +931,15 @@ def workbook(st: dict) -> bytes:
                        ("Priced but not in a work package", "priced_not_in_a_package"), ("Phased total", "phased_total")]:
         if key in rec:
             cf.append([label, float(rec[key])])
+    if float(rec.get("unscheduled") or 0):
+        cf.append(["Unscheduled (packages without a duration yet)", float(rec["unscheduled"])])
+    for a in rec.get("commercial_adjustments") or []:   # reserves the grand summary adds: held beside the cash flow, never phased
+        cf.append([f"{a['name']}{f" ({a['rate']:g}%)" if a.get('rate') is not None else ''} - reserve, not phased", float(a["amount"])])
+    if float(rec.get("tax") or 0):
+        cf.append(["Tax added by the grand summary", float(rec["tax"])])
+    if rec.get("qs_total") is not None:
+        cf.append(["QS tender total", float(rec["qs_total"])])
+        cf.append(["Reconciles (phased + reserves + tax = QS total)", "yes" if rec.get("reconciles") else f"no - difference {rec.get('difference')}"])
     if "lines_unpriced" in rec:
         cf.append(["BoQ lines not priced yet (not in any total)", rec["lines_unpriced"]])
     for row in cf.iter_rows(min_row=2):

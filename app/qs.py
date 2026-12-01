@@ -404,7 +404,8 @@ def grand_summary(run: QsRun | None, approved: QsRun | None = None) -> dict | No
     blockers = approval_blockers(run)
     unpriced = (summ.get("by_status") or {}).get("none", 0)
     return dict(schema="studio.grand-summary.v1", run_id=run.id, approved=bool(approved and approved.id == run.id),
-                bills=rec.get("summary_bills") or [], subtotal=summ.get("subtotal", run.total), tax=summ.get("tax"),
+                bills=rec.get("summary_bills") or [], subtotal=summ.get("subtotal", run.total), additions=summ.get("additions") or [],
+                tax=summ.get("tax"),
                 tax_rate=summ.get("tax_rate"), tax_treatment=summ.get("tax_treatment") or "not_stated", total=run.total,
                 line_sum=summ.get("line_sum"), reconciled=bool(rec) and not blockers and not unpriced,
                 blockers=blockers + ([f"{unpriced} line(s) have no rate"] if unpriced else []),
