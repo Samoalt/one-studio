@@ -130,6 +130,9 @@ def lines_of(page, hdr, bnd):
                     cols[k].append(w)
                     break
         txt = {k: " ".join(w[4] for w in v) for k, v in cols.items()}
+        # a header printed QTY | UNIT over data laid out unit | quantity (or the reverse): the cells say which is which
+        if unit_of(txt.get("qty", "").strip()) and NUM.match(txt.get("unit", "").strip() or "x") and not unit_of(txt.get("unit", "").strip()):
+            txt["qty"], txt["unit"] = txt["unit"], txt["qty"]
         if txt.get("unit") and not txt.get("qty", "").strip() and NUM.match(txt.get("rate", "").strip() or "x") \
                 and not txt.get("amount", "").strip():
             txt["qty"], txt["rate"] = txt["rate"], ""

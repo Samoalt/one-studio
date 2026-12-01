@@ -171,7 +171,7 @@ def _rows(page):
         rows.setdefault(round((w[1] + w[3]) / 8), []).append(w)
     out = [[(sum(x[1] + x[3] for x in rows[k]) / (2 * len(rows[k]))), " ".join(x[4] for x in sorted(rows[k], key=lambda w: w[0]))]
            for k in sorted(rows)]
-    lone = [r for r in out if re.fullmatch(r"\(?(?:[0-9]{1,2}|[IVX]{1,5})[).]?", r[1].strip())]
+    lone = [r for r in out if re.fullmatch(r"\(?(?:[0-9]{1,2}(?:\.0{1,2})?|[IVX]{1,5})[).]?", r[1].strip())]
     used = set()
     for r in lone:
         cands = [o for o in out if o is not r and id(o) not in used and abs(o[0] - r[0]) < 16 and not re.match(r"^\(?[0-9IVX]{1,5}\b", o[1].strip())
@@ -184,7 +184,7 @@ def _rows(page):
     return [t for _, t in out if t.strip()]
 
 
-NUMBERED = re.compile(r"^\(?([0-9]{1,2}|[IVX]{1,5}|[A-H])[).:]?\s+([A-Z][A-Z0-9 ,&'’()/\-]{3,90})$")
+NUMBERED = re.compile(r"^\(?([0-9]{1,2}|[IVX]{1,5}|[A-H])(?:\.0{1,2})?[).:]?\s+([A-Z][A-Z0-9 ,&'’()/\-]{3,90})$")  # '4.00 BUILDERS WORK' too
 TAX_INCL = re.compile(r"(?:vat|v\.a\.t\.?|value\s+added\s+tax)\s*\)?\s*inclusive|inclusive\s+of\s+(?:vat|v\.a\.t|value\s+added\s+tax)|"
                       r"\((?:vat|v\.a\.t\.?)\s+incl", re.I)
 
@@ -200,7 +200,12 @@ def summary_pages(doc, boq):
     out = []
     for p in range(max(1, lo), min(len(doc), hi + 3) + 1):
         text = doc[p - 1].get_text()
-        if p in item_pages or not re.search(r"\b(summary|collection)\b", text, re.I):
+        flat_ = re.sub(r"\s+", " ", text)
+        # a grand summary is often titled on a page of its own ('GRAND SUMMARY', then the table on the next page), and its
+        # table need not repeat the word: the total carried to the Form of Tender marks it
+        titled = p > 1 and len(doc[p - 2].get_text().strip()) < 80 and re.search(r"grand\s+summary|main\s+summary", doc[p - 2].get_text(), re.I)
+        to_tender_ = re.search(r"carried\s+to\s+(?:the\s+)?form\s+of\s+tender|grand\s+total", flat_, re.I)
+        if p in item_pages or not (re.search(r"\b(summary|collection)\b", text, re.I) or titled or to_tender_):
             continue
         lines, seen = [], set()
         for ln in _rows(doc[p - 1]):
@@ -216,7 +221,7 @@ def summary_pages(doc, boq):
             if key not in seen:
                 seen.add(key)
                 lines.append(dict(bill=key, text=ln[:120]))
-        grand = bool(re.search(r"grand\s+summary|main\s+summary|general\s+summary|summary\s+of\s+bills", text, re.I))
+        grand = bool(re.search(r"grand\s+summary|main\s+summary|general\s+summary|summary\s+of\s+bills", text, re.I) or titled)
         vat = VAT.search(text)
         flat = re.sub(r"\s+", " ", text)
         if vat:
@@ -228,13 +233,21 @@ def summary_pages(doc, boq):
         else:
             tax = None
         to_tender = bool(re.search(r"carried\s+to\s+(?:the\s+)?form\s+of\s+tender", flat, re.I))
-        out.append(dict(page=p, kind="grand_summary" if grand or to_tender else "summary", bills=lines, tax=tax, to_form_of_tender=to_tender))
+        # percentage additions printed on the summary itself ('ADD CONTINGENCY (7.5%)'): part of the tender sum, applied to
+        # the subtotal of the bills above them (VAT is read separately)
+        adds = [dict(text=m.group(0).strip()[:80], name=m.group(1).strip(), rate=float(m.group(2)))
+                for m in re.finditer(r"add\s+((?!v\.?a\.?t|value)[a-z][a-z &'’/\-]{2,40}?)\s*\(?\s*@?\s*(\d{1,2}(?:\.\d+)?)\s*%", flat, re.I)]
+        out.append(dict(page=p, kind="grand_summary" if grand or to_tender else "summary", bills=lines, tax=tax, to_form_of_tender=to_tender,
+                        additions=adds))
     return out
 
 
 # ------------------------------------------------------------------ parent bills: sections -> grand summary lines
 CLOSES = re.compile(r"carried\s+(?:forward\s+)?to\s+(?:the\s+)?(?:main\s+)?grand\s+summary|to\s+(?:the\s+)?grand\s+summary|"
                     r"carried\s+to\s+grand|grand\s+summary\s+page\s+of\s+the\s+main", re.I)
+# 'Total for General Preliminaries Carried to Summary of Bill No. 1': a bill's own summary - top level in some tenders (Kajiado's
+# grand summary lists each preliminaries bill), an element closing in others (Nyamache): used only when it fits the summary
+BILL_SUMMARY_CLOSE = re.compile(r"carried\s+to\s+(?:the\s+)?summary\s+of\s+bill", re.I)
 STOP = {"TOTAL", "BILL", "BILLS", "CARRIED", "GRAND", "SUMMARY", "WORKS", "WORK", "INSTALLATION", "INSTALLATIONS", "PAGE", "MAIN",
         "CONTRACT", "DOCUMENT", "COST", "AMOUNT", "FORWARD", "THE", "AND", "FROM", "KSHS", "SCHEDULE", "COLLECTION", "PROPOSED"}
 # trade vocabulary: a section's words point to the summary line of its trade (generic building/civil practice)
@@ -258,9 +271,63 @@ def _tokens(text):
     return {w for w in re.findall(r"[A-Z]{4,}", (text or "").upper()) if w not in STOP}
 
 
-def _score(seg_text, line_text):
+def _stems(text):
+    return {re.sub(r"(IES|ES|S)$", "", w) for w in _tokens(text)}
+
+
+def _score(seg_text, line_text, close_text=""):
+    """How well a section matches a grand-summary line: shared trades and words, and above all the words of the line that
+    closes the section ('TOTAL FOR GARBAGE RECEPTACLES CARRIED TO GRAND SUMMARY' names its bill)."""
     tl, ts = _trades(line_text), _trades(seg_text)
-    return 3 * len(tl & ts) + len(_tokens(line_text) & _tokens(seg_text))
+    return 3 * len(tl & ts) + len(_tokens(line_text) & _tokens(seg_text)) + 4 * len(_stems(line_text) & _stems(close_text))
+
+
+def _assign(segs, lines):
+    """One-to-one by name: each section to the line its own words (above all its closing line) match best, greedily by
+    score. None unless every section gets a different line with a positive score and no tie."""
+    cand = sorted(((_score(sg["text"], ln["text"], _close_words(sg["close_text"])), i, j) for i, sg in enumerate(segs)
+                   for j, ln in enumerate(lines)), reverse=True)
+    used_s, used_l, pairs = set(), set(), {}
+    for sc, i, j in cand:
+        if sc <= 0 or i in used_s or j in used_l:
+            continue
+        rivals = [x for x, ii, jj in cand if ii == i and jj not in used_l and jj != j]
+        if rivals and rivals[0] == sc:
+            return None  # ambiguous: keep the tender's order and report
+        used_s.add(i)
+        used_l.add(j)
+        pairs[i] = j
+    if len(pairs) != len(segs):
+        return None
+    return [(segs[i], lines[pairs[i]]) for i in range(len(segs))]
+
+
+def _close_words(text):
+    """The bill's own name in its closing line: the words just before 'carried to ... summary'."""
+    t = text or ""
+    ms = list(re.finditer(r"total\s+(?:amount\s+)?(?:for|of)?\s*([A-Za-z0-9 .&'’()/\-]{3,80}?)\s+(?:carried|to\s+(?:the\s+)?grand)", t, re.I))
+    if ms:
+        return ms[-1].group(1)
+    cut = [m.start() for m in re.finditer(r"carried\s+(?:forward\s+)?to|to\s+(?:the\s+)?grand", t, re.I)]
+    return t[max(0, cut[-1] - 60):cut[-1]] if cut else t[-80:]
+
+
+def _named_trade(text):
+    """The specialist trade a section names itself by (mechanical / electrical installations), if any."""
+    t = (text or "").upper()
+    hits = [k for k in ("MECHANICAL", "ELECTRICAL") if re.search(k[:8], t)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _summary_of_summaries(flat):
+    """A trade's own summary page: it lists the summaries of several buildings ('SUMMARY FOR MECHANICAL SERVICES FOR
+    MARKET ...', '... FOR COLDROOMS ...') or is titled as the trade's grand summary page. Returns the trade."""
+    many = len(re.findall(r"\bsummary\s+for\b", flat, re.I)) >= 2
+    titled = re.search(r"grand\s+summary\s+page\s+(?:for\s+)?(?:the\s+)?(electrical|mechanical)", flat, re.I)
+    if not (many or titled):
+        return None
+    t = _named_trade(titled.group(1) if titled else flat)
+    return t
 
 
 def parents(doc, boq, final_page, lines):
@@ -275,25 +342,53 @@ def parents(doc, boq, final_page, lines):
                          detail="No grand summary carried to the Form of Tender was found: the bills reconcile to their own total")]
     lo = min(it["page"] for it in items)
     hi = final_page or max(it["page"] for it in items)
-    closes = []
+    base = _segments(doc, items, lo, hi, False)
+    if len(base) != len(lines) or _assign(base, lines) is None:
+        alt = _segments(doc, items, lo, hi, True)
+        if len(alt) == len(lines) and _assign(alt, lines) is not None:
+            base = alt
+    return _pair(items, base, lines)
+
+
+def _segments(doc, items, lo, hi, bill_summaries):
+    closes, trade_pages = [], {}
     for p in range(lo, hi):
         flat = re.sub(r"\s+", " ", doc[p - 1].get_text())
-        m = CLOSES.search(flat)
-        if m:
-            closes.append((p, flat[max(0, m.start() - 120):m.end()]))
+        m = CLOSES.search(flat) or (BILL_SUMMARY_CLOSE.search(flat) if bill_summaries else None)
+        trade = _summary_of_summaries(flat)
+        if m or trade:
+            closes.append((p, flat[max(0, m.start() - 120):m.end()] if m else f"TOTAL FOR {trade} INSTALLATIONS CARRIED TO GRAND SUMMARY"))
+            if trade:
+                trade_pages[p] = trade
     item_pages = {it["page"] for it in items}
     segs, start = [], lo
     for p, text in closes + [(hi, "")]:
         pages = list(range(start, p + 1))
-        if any(x in item_pages for x in pages):
+        merged = p in trade_pages and segs and _named_trade(segs[-1]["text"]) == trade_pages[p]
+        if any(x in item_pages for x in pages) or merged:
             titles = [re.sub(r"\s+", " ", doc[x - 1].get_text()).strip()[:80] for x in pages
                       if x not in item_pages and len(doc[x - 1].get_text().strip()) < 160]
             heads = [h for it in items if it["page"] in pages for h in (it.get("headings") or [])[:2]] + \
                     [it.get("building") or "" for it in items if it["page"] in pages]
-            segs.append(dict(pages=[pages[0], pages[-1]], close_text=text, text=" ".join([text] + titles + heads[:40])))
+            seg = dict(pages=[pages[0], pages[-1]], close_text=text, text=" ".join([text] + titles + heads[:40]))
+            if p in trade_pages:
+                # a trade's own summary page (mechanical services for each building, then their total): the sections it
+                # summarises - those before it of the same trade - are one bill of the grand summary, not several
+                trade = trade_pages[p]
+                while segs and _named_trade(segs[-1]["text"]) == trade:
+                    prev = segs.pop()
+                    seg = dict(pages=[prev["pages"][0], seg["pages"][1]], close_text=text, text=prev["text"] + " " + seg["text"])
+            segs.append(seg)
         start = p + 1
+    return segs
+
+
+def _pair(items, segs, lines):
     findings, out = [], []
-    if len(segs) == len(lines):
+    by_name = _assign(segs, lines) if len(segs) == len(lines) else None
+    if by_name is not None:
+        pairs = by_name  # every section names exactly one line: the tender's page order need not follow the summary's
+    elif len(segs) == len(lines):
         pairs = list(zip(segs, lines))
         for sg, ln in pairs:
             best = max(lines, key=lambda l: _score(sg["text"], l["text"]))
@@ -365,7 +460,7 @@ def structure(boq, doc=None):
             "employer_sums": round(sum(b["employer_sums"] for b in bills.values()), 2),
             "summary_pages": summ, "grand_summary_page": (final or {}).get("page"), "grand_summary_order": (final or {}).get("bills") or [],
             "summary_bills": hierarchy, "hierarchy_findings": h_findings,
-            "tax": tax, "total_lines": len(totals)}
+            "tax": tax, "additions": (final or {}).get("additions") or [], "total_lines": len(totals)}
 
 
 # ------------------------------------------------------------------ reconciliation of a priced bill
@@ -375,6 +470,7 @@ def authority(summary, rec):
     summary = dict(summary)
     summary["line_sum"] = summary.get("total")
     summary.update(total=rec["total"], subtotal=rec["subtotal"], tax=rec["tax"], tax_rate=rec["tax_rate"], tax_treatment=rec["tax_treatment"],
+                   additions=rec.get("additions") or [],
                    reconciliation=dict(complete=rec["complete"], pricing=rec.get("pricing"),
                                        findings=[{k: f[k] for k in ("code", "severity", "detail")} for f in rec["findings"]],
                                        summary_bills=[{k: b[k] for k in ("bill", "text", "amount")} for b in rec.get("summary_bills") or []]))
@@ -464,12 +560,15 @@ def reconcile(items, struct=None, tax_rate=None, rates_include_vat=None, resolut
              "adjust the rates or the policy before the total is carried to the Form of Tender")
     if treatment == "added" and rates_include_vat:
         find("vat_twice", "blocking", "The grand summary adds VAT but the pricing policy's rates already include it: VAT would be counted twice")
-    tax = round(grand * rate / 100, 2) if rate else None
+    # the grand summary's own percentage additions (contingency...), on the subtotal of the bills, before tax
+    additions = [dict(a, amount=round(grand * a["rate"] / 100, 2)) for a in struct.get("additions") or []]
+    taxable = round(grand + sum(a["amount"] for a in additions), 2)
+    tax = round(taxable * rate / 100, 2) if rate else None
     order = [x["bill"] for x in struct.get("grand_summary_order") or []]
     unp = unpriced_rows(items)
     return {"schema": "studio.boq-reconciliation.v1", "pricing": {k: v for k, v in unp.items() if k != "rows"}, "unpriced": unp["rows"],
-            "summary_bills": parents_out, "bills": bills, "subtotal": grand, "tax_treatment": treatment, "tax_rate": rate, "tax": tax,
-            "total": round(grand + (tax or 0), 2), "grand_summary_order": order,
+            "summary_bills": parents_out, "bills": bills, "subtotal": grand, "additions": additions, "tax_treatment": treatment,
+            "tax_rate": rate, "tax": tax, "total": round(taxable + (tax or 0), 2), "grand_summary_order": order,
             "complete": not any(f["severity"] in ("critical", "blocking") for f in findings), "findings": findings}
 
 
@@ -627,15 +726,33 @@ def total_writes(doc, items, totals, struct, rec):
     gp = (struct or {}).get("grand_summary_page")
     if doc is not None and gp and parents:
         page = doc[gp - 1]
-        col = page.search_for("TENDERER")
-        x0 = min(r.x0 for r in col) if col else page.rect.width - 170
-        x1 = x0 + 110
+        # the amount column: its header ('FOR TENDERER USE', 'AMOUNT'), the highest such word on the page - never the
+        # signature block's "TENDERER'S NAME" further down
+        col = page.search_for("TENDERER USE") or page.search_for("AMOUNT") or page.search_for("TENDERER")
+        col = sorted(col, key=lambda r: r.y0)[:1]
+        x0 = col[0].x0 if col else page.rect.width - 170
+        # the column's right edge: the nearest vertical rule to the right of its header (never across the next column)
+        rules = sorted(x for x in ([it[1].x for dr in page.get_drawings() for it in dr["items"]
+                                     if it[0] == "l" and abs(it[1].x - it[2].x) < 1 and abs(it[1].y - it[2].y) > 40] +
+                                    [it[1].x1 for dr in page.get_drawings() for it in dr["items"] if it[0] == "re" and it[1].width < 2 and it[1].height > 40])
+                       if x > x0 + 40)
+        x1 = (rules[0] - 4) if rules else x0 + 110
         for b in parents.values():
             words = [w for w in re.findall(r"[A-Za-z']{4,}", b["text"])][:2]
             hits = page.search_for(" ".join(words)) if words else []
             if hits:
                 r = hits[0]
                 writes.append(dict(page=gp, box=[x0, r.y0 - 2, x1, r.y1 + 2], line=b["text"], amount=b["amount"], basis=f"grand-summary bill {b['bill']}"))
+        sub = page.search_for("SUB-TOTAL") or page.search_for("SUB TOTAL") or page.search_for("SUBTOTAL")
+        if sub and rec.get("additions"):
+            r = sub[0]
+            writes.append(dict(page=gp, box=[x0, r.y0 - 2, x1, r.y1 + 2], line="Sub-total", amount=rec["subtotal"], basis="sum of the grand-summary bills"))
+        for a in rec.get("additions") or []:
+            hit = page.search_for(a["text"][:24])
+            if hit:
+                r = hit[0]
+                writes.append(dict(page=gp, box=[x0, r.y0 - 2, x1, r.y1 + 2], line=a["text"], amount=a["amount"],
+                                   basis=f"{a['rate']:g}% of the sub-total, as the grand summary states"))
         tot = page.search_for("CARRIED TO FORM OF TENDER") or page.search_for("FORM OF TENDER")
         if tot:
             r = tot[0]

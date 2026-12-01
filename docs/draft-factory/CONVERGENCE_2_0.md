@@ -460,3 +460,52 @@ Note on that re-observation: the priced run's QS job lives in the user's QS cont
 - Independent assurance: 105 OK.
 - Synthetic construction: 22/22.
 - R-01 open.
+
+## 18. B1 – Kajiado grand-summary reconciliation (real tender, deterministic QS engine)
+
+The Kajiado tender PDF (528 pages) and the Costs Handbook (Central) were run through the QS engine: no AI, and no tender pages in Git.
+
+**Before:** total KES 345,847,895.67, but the grand-summary bills came to KES 268,521,893.39. The engine had taken page 408 (the market block's mechanical summary, 2 lines) as "the grand summary". 403 rows reached no grand-summary line.
+
+**Root causes (all universal):**
+1. **The real grand summary (pages 487–488) was never read.** Its table is titled on the previous page ("GRAND SUMMARY", alone on page 487), and the table itself never says "summary". Its lines are numbered "1.00 PARTICULAR PRELIMINARIES".
+   - Now: a page titled by the page before it, or carrying the total "carried to Form of Tender" or "grand total", is read as a summary.
+   - Numbering such as "1.00" is read.
+2. **Civil works (pages 339–346, 30 payable rows, KES 3,071,950) were not read at all.** The header prints QTY | UNIT, but the rows are laid out unit | quantity.
+   - Now: the cells decide which is which.
+   - The same fix recovers 37 Nyamache drainage rows (pages 300–302) that run 7 had dropped.
+3. **A trade's own summary of summaries** ("SUMMARY FOR MECHANICAL SERVICES FOR MARKET / COLDROOMS / SERVICE BUILDING / GARBAGE", "GRAND SUMMARY PAGE ELECTRICAL") now closes one grand-summary bill. It absorbs the sub-sections of the same trade before it.
+   - "Total … carried to Summary of Bill No. 1" closes a top-level bill only where that fits the grand summary: Kajiado lists each preliminaries bill separately, whereas Nyamache's element closings stay element closings (its regression test passes).
+4. **Sections whose page order differs from the grand summary** (Kajiado prints Service Building before Power House) are matched by name. The bill's own closing words carry the most weight ("TOTAL FOR POWER HOUSE TO GRAND SUMMARY"). Assignment is one-to-one, and the tender's order is kept with a finding when the names are ambiguous.
+5. **Percentage additions printed on the grand summary** ("ADD CONTINGENCY (7.5%)") are now part of the total carried to the Form of Tender.
+   - Applied to the sub-total, before VAT.
+   - Written on the priced page beside "SUB-TOTAL", the contingency line and the grand total, in the amount column.
+   - The amount column's position is found from its header, never from the signature block.
+
+**After:**
+- All 685 payable rows reach exactly one of the 11 grand-summary bills.
+- Sum of the bills = line sum = KES 349,293,975.75.
+- Contingency 7.5% = KES 26,197,048.18.
+- Total carried to the Form of Tender (VAT inclusive, as printed) = KES 375,491,023.93.
+- No orphan, section, name or hierarchy findings remain.
+- Still blocking, correctly: 194 unpriced payable rows, and "External electrics" totalling zero.
+- The change in total from run 6 is attributable, not hidden:
+  - civil works now read (KES 3,071,950);
+  - three further rows read (KES 374,130.08);
+  - the contingency the tender prints (KES 26,197,048.18);
+  - the region is Central in both runs.
+
+**Nyamache (Central):** the hierarchy is unchanged (5 bills reconcile). Total KES 88,766,025.53 against run 7's 88,187,334.04; the difference is the 37 drainage rows now read (pages 300–302) plus 2 on page 318.
+
+**Regression:** `services/qs-boq/tests/test_hierarchy_patterns.py` reproduces the patterns synthetically:
+- the swapped QTY/UNIT header;
+- the grand summary titled on its own page with 1.00-style numbering;
+- out-of-order sections matched by name;
+- contingency and VAT-inclusive treatment;
+- writes on the priced page.
+
+**Suites:**
+- QS: 65 passed.
+- SQLite: 184 passed, 1 skipped.
+- Independent assurance: 105 OK.
+- Synthetic construction: 22/22.
