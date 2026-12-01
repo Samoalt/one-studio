@@ -143,16 +143,30 @@ def phased_cost(raw, technical):
     """Separate technical export required; match job, pricing run, revision and amount."""
     from .bridge import load_package, MAX_PACKAGE_BYTES
     m,_ = load_package(raw)
-    if technical is None:
-        return dict(state="not_run",reason="Matching technical export with phased-cost.csv required")
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        if not {"review/provenance.json","review/commercial-reconciliation.json"}.issubset(z.namelist()):
+            return dict(state="not_run",reason="Commercial revision and provenance required")
         p=json.loads(z.read("review/provenance.json"))
         c=json.loads(z.read("review/commercial-reconciliation.json"))
-    with zipfile.ZipFile(io.BytesIO(technical)) as z:
-        if sum(x.file_size for x in z.infolist())>MAX_PACKAGE_BYTES or len(z.namelist())!=len(set(z.namelist())):
-            raise ValueError("Invalid technical ZIP")
-        s=json.loads(z.read("source-register.json"))
-        rows=list(csv.DictReader(io.StringIO(z.read("phased-cost.csv").decode("utf-8-sig"))))
+        if technical is None:
+            if "review/technical-cost-snapshot.json" not in z.namelist():
+                return dict(state="not_run",reason="Matching technical export or revision-bound phased-cost snapshot required")
+            snapshot=z.read("review/technical-cost-snapshot.json")
+            s=json.loads(snapshot)
+            rows=s["phased_cost"]
+            technical_digest=hashlib.sha256(snapshot).hexdigest()
+            basis="draft_review_snapshot"
+    if technical is not None:
+        if len(technical)>MAX_PACKAGE_BYTES: raise ValueError("Technical ZIP exceeds budget")
+        with zipfile.ZipFile(io.BytesIO(technical)) as z:
+            if sum(x.file_size for x in z.infolist())>MAX_PACKAGE_BYTES or len(z.namelist())!=len(set(z.namelist())):
+                raise ValueError("Invalid technical ZIP")
+            s=json.loads(z.read("source-register.json"))
+            rows=list(csv.DictReader(io.StringIO(z.read("phased-cost.csv").decode("utf-8-sig"))))
+        technical_digest=hashlib.sha256(technical).hexdigest()
+        basis="separate_technical_export"
+    if not (s.get("context") or {}).get("qs",{}).get("run_id") or not (p.get("pricing") or {}).get("run"):
+        return dict(state="not_run",reason="Technical cost snapshot has no priced BoQ run")
     ctx=s["context"]; qs=ctx["qs"]
     if (ctx["job_id"]!=m["production_manifest"]["job_id"] or qs["run_id"]!=p["pricing"]["run"]
         or s["revision"]!=p["technical"]["revision"] or c["run_id"]!=qs["run_id"]):
@@ -168,7 +182,7 @@ def phased_cost(raw, technical):
     if money(difference)!="0.00":
         findings.append(dict(code="phased_cost_mismatch",severity="blocking",detail="Phased costs do not reconcile to commercial total",difference=money(difference)))
     return dict(state="completed",commercial_total=money(total),phased_total=money(actual),difference=money(difference),
-                technical_sha256=hashlib.sha256(technical).hexdigest(),findings=findings,certified=False)
+                technical_sha256=technical_digest,basis=basis,findings=findings,certified=False)
 
 def utilisation_summary(report):
     stage=report.get("stages",{}).get("utilisation",{})
@@ -202,12 +216,19 @@ def enrich(report, raw, technical=None):
             stages[name]=dict(state="error",error=str(exc))
             findings.append(dict(stage=name,code="stage_error",severity="blocking",detail=str(exc)))
     report["findings"]=findings
-    groups=grouped_findings(m,findings)
+    refresh_presentation(report,m)
+    return report
+
+def refresh_presentation(report, manifest):
+    """Rebuild indices after any caller adds or reorders findings."""
+    findings=report.get("findings",[])
+    stages=report.get("stages",{})
+    groups=grouped_findings(manifest,findings)
     report["presentation"]={"schema":"studio.assurance-presentation.v1","groups":groups,
         "raw_count":len(findings),"grouped_count":len(groups),"utilisation":utilisation_summary(report),
         "unexamined":[dict(stage=k,state=v["state"],reason=v.get("reason") or v.get("error")) for k,v in stages.items() if v["state"]!="completed"],
         "submission_certified":False}
-    report["summary"].update(stages_completed=sum(v["state"]=="completed" for v in stages.values()),
+    report.setdefault("summary",{}).update(stages_completed=sum(v["state"]=="completed" for v in stages.values()),
         stages_not_run=[k for k,v in stages.items() if v["state"]=="not_run"],
         stages_failed=[k for k,v in stages.items() if v["state"]=="error"],
         blocking_findings=sum(f.get("severity")=="blocking" for f in findings),

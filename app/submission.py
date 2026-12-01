@@ -1265,6 +1265,9 @@ def critical_findings(rep):
             out.append({'code':'approved_total_mismatch','detail':f"Approved BoQ total {com.get('reported_total')} differs from the independently recomputed {com.get('recalculated_partial_total')}"})
         bad=[f for f in com.get('findings') or [] if f.get('code')=='cached_amount_mismatch']
         if bad: out.append({'code':'line_amount_mismatch','detail':f'{len(bad)} priced line amount(s) differ from quantity x rate'})
+        structural=((rep.get('stages') or {}).get('commercial_structure') or {}).get('result') or {}
+        for finding in structural.get('findings') or []:
+            if finding.get('severity')=='blocking': out.append({'code':finding['code'],'detail':finding['detail']})
     return out
 
 
@@ -1343,6 +1346,15 @@ def compile_package(jid,org,opt,progress=None):
     files['review/rendered-audit.json']=json.dumps(audit,indent=2,ensure_ascii=False,default=str).encode()
     # the examiner's record, not a copy of the technical proposal (that is in the pack as documents)
     tech=data.get('technical') or {}
+    # Internal review snapshot from the exact technical revision used for this draft.
+    # Retain cost rows, not company evidence or the full technical model.
+    cost=(tech.get('result') or {}).get('phased_cost')
+    ctx=tech.get('context') or {}
+    if tech.get('revision') and isinstance(cost,dict) and (ctx.get('qs') or {}).get('run_id'):
+        snapshot={'context':{'job_id':ctx.get('job_id'),'qs':ctx.get('qs')},
+                  'revision':tech['revision'],'approval':tech.get('approval'),
+                  'phased_cost':[{'period':k,'amount':v} for k,v in cost.items()]}
+        files['review/technical-cost-snapshot.json']=json.dumps(snapshot,indent=2,default=str).encode()
     slim=dict(data,technical={k:tech.get(k) for k in ('revision','approval')}|{'working_days':(tech.get('result') or {}).get('working_days'),
                                                                               'findings':(tech.get('result') or {}).get('findings')} if tech else None)
     files['review/examiner.json']=json.dumps(slim,indent=2,ensure_ascii=False,default=str).encode()
@@ -1374,6 +1386,9 @@ def compile_package(jid,org,opt,progress=None):
             manifest['execution_volumes']=[]; manifest['execution_pages']=[]
             execution=[]
     if ia is not None:
+        if 'presentation' in ia:
+            from independent_assurance.real_world import refresh_presentation
+            refresh_presentation(ia,manifest)
         files['review/independent-quality-report.json']=json.dumps(ia,indent=2,ensure_ascii=False,default=str).encode()
         manifest['independent_assurance']=ia.get('summary')
     # 2.0 WS7: the quality report of this revision - six measures, and the open items as actions by responsible party
