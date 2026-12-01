@@ -1243,6 +1243,8 @@ def independent_report(package,sources,discovery_input=None,extra=None):
     for name in ('financial','document_standards','operations'):
         rep['stages'].setdefault(name,{'state':'not_run','reason':'Required inputs absent'})
     summarise(rep)
+    from independent_assurance.real_world import enrich
+    enrich(rep,package)
     rep['critical']=critical_findings(rep)
     return rep
 
