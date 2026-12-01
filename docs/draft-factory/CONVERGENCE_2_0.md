@@ -605,3 +605,85 @@ programme is now aligned (C4), not only reported.
 | RB-10 | Technical proposals: re-run the consistency check on the deployed build, then approve | Technical lead | open |
 | RB-11 | Draft packs regenerated with this candidate, and independent assurance re-run on them | Customer / ChatGPT | after deployment |
 | RB-12 | Technical approval and release readiness | Customer | separate decisions; nothing here certifies a submission |
+
+## 21. Qualification confirmations, UX03 and UX04 (after 699f5a7)
+
+### B1 – Kajiado grand-summary discrepancy (the independent audit's critical finding)
+
+Before (QS run 6, Central): the priced lines totalled KES 345,847,895.67, but the bills reached by the grand summary totalled
+KES 268,521,893.39. That left a gap of KES 77,326,002.28, from 403 rows that reached no grand-summary bill.
+
+Now: the original tender PDF was re-priced by the deterministic QS engine of this candidate, locally and without AI.
+
+- At S. Rift rates, 684 payable rows are read (the 685th, a summary-page row, is now dropped – see below). 499 rows carry an amount.
+- **0 rows reach no grand-summary bill**, and every bill's total equals the sum of its rows.
+- The 11 bill totals add up to a subtotal of KES 367,703,348.08, which equals the sum of every amount. The printed 7.5% contingency adds KES 27,577,751.11, for a total of **KES 395,281,099.19 (VAT inclusive)**.
+- At Central rates (the deployed run's region), the subtotal is KES 349,293,975.75 and the total KES 375,491,023.93.
+
+**Status: closed in the engine (a5c8f82), verified on the original document by the local engine. It is not yet verified on
+the deployed engine:** the deployed run 6 predates the fix and must be re-priced. The pricing blockers that remain are not
+structural: 192 rows have no rate, and one bill (External Electrics, 6 rows, all rate-book gaps) totals zero.
+
+Nyamache (Western) on the same basis: 596 payable rows, 0 rows reaching no grand-summary bill, five bills that add up to the
+total of KES 92,589,656.93. Three bills total zero because every one of their rows is unpriced.
+
+### The six misread bill lines: corrected, not just diagnosed
+
+In `extract._fill_blank_descriptions`, an item row read with no description takes the run of plain description-column
+lines around its own row. A bold heading or a paragraph gap ends the run. A lead-in ending ':-' stays the next items'
+lead-in, and a titled cell whose quantity sits below its paragraph takes that paragraph with its title. A row inside a
+summary page is dropped.
+
+| Row | Before | After |
+|---|---|---|
+| Kajiado I0421 (p336) | blank | "32mm thick coloured cement sand screed mix 1:3 …" → rate-book gap |
+| Kajiado I0581 (p398) | blank | a summary-page line → dropped (never priced) |
+| Nyamache I0475 (p288) | blank | "Robe hook in vitreous china …" → supplied product (Market Agent) |
+| Nyamache I0646 (p312) | blank | "Medical oxygen flow meter … probes & humidifier" → rate-book gap |
+| Nyamache I0647 (p312) | blank | "Allow for training of three personnel …" → QS decision |
+| Nyamache I0653 (p313) | blank | "Allow for testing and commissioning …" → QS decision |
+
+Extraction failures are now 0 in both tenders. None of these rows was priced automatically.
+
+### Unpriced root causes do not overlap
+
+Each unpriced row is given exactly one cause, tested in this order: decision, market, extraction, matching, unit,
+rate-book gap. The counts add up to the unpriced total:
+
+| Tender | Unpriced rows | Rate-book gap | Matching | Unit | Market | Decision | Extraction |
+|---|---|---|---|---|---|---|---|
+| Kajiado (S. Rift) | 192 | 155 | 19 | 3 | 11 | 4 | 0 |
+| Nyamache (Western) | 253 | 199 | 10 | 3 | 27 | 14 | 0 |
+
+### UX04 – automatic regional pricing
+
+AutoCompile priced with the rate book's first region column, which is Central; that is how both runs came to use Central.
+
+- `qs.resolve_region` reads the handbook's own Regions sheet. The project location decides first (site or project location, then the tender's title); the procuring entity's name and address are the fallback.
+- When the place is ambiguous (two regions named by the same source) or unknown, AutoCompile stops with "Which region?" and the QS page asks. It never falls back silently to the first region.
+- On the QS page the resolved region is preselected with its source, and the customer can override it.
+- With the current Costs Handbook: Kajiado resolves to **S. Rift** (from the tender's title, not the ministry's Nairobi address), and Nyamache to **Western** (from the procuring entity, Kisii).
+
+### UX03 – progressive company intelligence
+
+- **Baseline:** a working draft needs only the company's name and a tender Studio has read. AutoCompile now opens the workspace for a company with no records, instead of stopping at "I have no records".
+- **Four measures** on the workspace hub (`app/readiness.py`), kept separate: company information coverage, this tender's information coverage, working draft compilable, and final submission ready.
+- **What each source unlocked:** for every document and for details entered by hand, the fields it filled and the requirements it evidences.
+- **Most valuable next information:** what would close the most open items.
+- **One Company Master:** documents uploaded one at a time, details typed in and a consolidated profile all feed it. Ingestion reads only new documents, and refresh keeps customer and verified answers.
+- **Journey test** (`tests/test_zrealworld_progressive.py`): no profile, then a detail typed in, then one document. It checks that each step fills more, the customer's answer is kept, and only the new document is read by the model.
+
+### Regression
+
+| Suite | Result |
+|---|---|
+| SQLite | 200 passed, 1 skipped |
+| PostgreSQL | 200 passed, 1 skipped |
+| QS engine | 67 passed |
+| Independent assurance | 105 OK |
+| Synthetic construction lab | 22/22 (offline resume) |
+
+R-01 remains open.
+
+Construction turnover stays withheld without evidence. Missing contractor evidence and equipment commitments remain
+customer dependencies (RB-07 to RB-09). RB-05 is settled by the handbook's classification: S. Rift for Kajiado, Western for Nyamache.

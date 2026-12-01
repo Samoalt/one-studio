@@ -626,11 +626,8 @@ def qs_page(request: Request, jid: int, status: str = "", msg: str = "", err: st
                                      unpriced=((latest.summary or {}).get("by_status") or {}).get("none", 0) if latest else 0)
         for r in control_rows:
             r["document"] = controls[r["kind"]]["document"]
-        tfacts = {f.key: f.value for f in s.query(TenderFact).filter_by(tender_id=job.tender_id)}
-        hint_texts = [tender.title or "", str(tfacts.get("tender_title") or ""), str(tfacts.get("procuring_entity") or ""),
-                      str(tfacts.get("procuring_entity_address") or "")]
         book = next((b for b in books if latest and b.id == latest.rate_book_id), books[0] if books else None)
-        region_hint = qs.suggest_region(book.path, book.regions or [], hint_texts) if book else None
+        region_hint = qs.region_for_job(s, job, book)
         return page(request, "qs.html", region_hint=region_hint, controls=controls, control_rows=control_rows, job=job, company=company, tender=tender, books=books, runs=runs, latest=latest,
                     current=current, approved=approved, price=price, stale=stale, book_names=book_names, docs=docs,
                     lines=lines, status=status, engine_error=engine_error, engine_ok=qs.available(), busy=busy,

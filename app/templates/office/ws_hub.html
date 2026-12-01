@@ -18,6 +18,22 @@
 {% endif %}
 {% if failed %}<div class="notice bad">{{ ic('alert') }}<div><b>Studio processing problem</b> — not missing information from you: {% for t in failed[:2] %}{{ t.kind.replace('_',' ') }} ({{ (t.error or '')[:120] }}){{ '; ' if not loop.last }}{% endfor %}. <a href="/jobs/{{ b.id }}/advanced?tab=usage">Retry in diagnostics</a>.</div></div>{% endif %}
 
+{% if rd %}
+<div class="section-title">Where this tender stands</div>
+<div class="grid" style="grid-template-columns:repeat(4,1fr);gap:10px">
+  <div class="card kpi"><div class="lab">Company information</div><div class="big">{{ rd.company.pct }}%</div><div class="small muted">{{ rd.company.records }} record(s) in your Company Master{% if rd.company.sources %} · {% for k, n in rd.company.sources.items() %}{{ n }} {{ k }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}</div></div>
+  <div class="card kpi"><div class="lab">This tender's information</div><div class="big">{{ rd.tender.fields.pct }}%</div><div class="small muted">{{ rd.tender.fields.filled }} of {{ rd.tender.fields.applicable }} form fields{% if rd.tender.requirements.total %} · {{ rd.tender.requirements.ready_pct }}% of planned outputs ready{% endif %}</div></div>
+  <div class="card kpi"><div class="lab">Working draft</div><div class="big" style="font-size:20px">{{ 'Can be compiled' if rd.compile.ready else 'Not yet' }}</div><div class="small muted">{{ rd.compile.note }}</div></div>
+  <div class="card kpi"><div class="lab">Final submission</div><div class="big" style="font-size:20px">{{ 'No open items' if rd.submission.ready else 'Not ready' }}</div><div class="small muted">{{ rd.submission.note }}</div></div>
+</div>
+<div class="cols" style="margin-top:12px">
+  <div class="panel"><div class="panel-head"><h3>Most valuable next</h3><span class="sub">What would close the most open items</span></div><div class="panel-body small">
+    {% for n in rd.next %}<div style="margin-bottom:6px"><b>{{ n.what[:1]|upper }}{{ n.what[1:] }}</b> <span class="muted">— {{ n.why }}</span></div>{% else %}<span class="muted">Nothing outstanding that a document or record would close.</span>{% endfor %}
+    <p class="muted" style="margin-bottom:0">Upload documents one at a time, enter details by hand, or upload a company profile: all go to the same Company Master, and only what is new is read again. Your verified answers are kept.</p></div></div>
+  <div class="panel"><div class="panel-head"><h3>What your information unlocked</h3></div><div class="panel-body small">
+    {% for u in rd.unlocked[:8] %}<div style="margin-bottom:6px"><b>{{ u.source }}</b> <span class="muted">— {{ u.fields }} field{{ '' if u.fields == 1 else 's' }} filled{% if u.requirements %} · evidences {{ u.requirements|join(', ') }}{% endif %}</span></div>{% else %}<span class="muted">Nothing supplied yet: Studio is working from the tender alone.</span>{% endfor %}</div></div>
+</div>
+{% endif %}
 <div class="section-title">Work on your response</div>
 <div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(250px,1fr))">
   <a class="tile" href="/jobs/{{ b.id }}/evidence"><span class="ti">{{ ic('check') }}</span><b>Requirements &amp; evidence</b>

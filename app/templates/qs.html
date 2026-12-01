@@ -44,16 +44,17 @@
 {% if not books %}<p>No rate book yet. <a href="/rate-books">Upload the Costs Handbook</a> first.</p>
 {% elif not docs %}<p>This tender has no PDF document. Upload the tender PDF on the <a href="/tenders/{{tender.id}}">tender page</a>.</p>
 {% else %}
-{% if region_hint %}{% if latest and latest.region and latest.region != region_hint.region %}<div class="warn"><b>Check the pricing region:</b> run {{ latest.id }} used <b>{{ latest.region }}</b> rates, but {{ region_hint.basis }} (the tender names {{ region_hint.place }}). Confirm the region, or price again with {{ region_hint.region }}.</div>{% elif not latest %}<p class="small muted">Region suggested: {{ region_hint.region }} — {{ region_hint.basis }}.</p>{% endif %}{% endif %}
+{% if region_hint %}{% if region_hint.confident %}{% if latest and latest.region and latest.region != region_hint.region %}<div class="warn"><b>Check the pricing region:</b> run {{ latest.id }} used <b>{{ latest.region }}</b> rates, but {{ region_hint.basis }}. <b>{{ region_hint.region }}</b> is preselected below; choose another region to override.</div>{% else %}<p class="small muted">Region <b>{{ region_hint.region }}</b> preselected: {{ region_hint.basis }}. Choose another region below to override.</p>{% endif %}{% else %}<div class="warn"><b>Confirm the pricing region:</b> {{ region_hint.basis }}.</div>{% endif %}{% endif %}
 <form method="post" action="/jobs/{{job.id}}/qs/price" class="grid">
   <label>Rate book<select name="rate_book_id" id="rb">{% for b in books %}<option value="{{b.id}}" data-regions="{{ b.regions|join('|') }}" {% if latest and latest.rate_book_id==b.id %}selected{% endif %}>{{b.name}}</option>{% endfor %}</select></label>
   <label>Region<select name="region" id="region"></select></label>
   <label>Tender document (with the BoQ)<select name="document_id">{% for d in docs %}<option value="{{d.id}}" {% if latest and latest.document_id==d.id %}selected{% endif %}>{{d.filename}}{% if d.page_count %} · {{d.page_count}} pages{% endif %}</option>{% endfor %}</select></label>
   <div style="align-self:end"><button {% if busy or not engine_ok %}disabled{% endif %}>Price BoQ</button></div>
 </form>
-<script>(function(){var rb=document.getElementById('rb'),rg=document.getElementById('region'),want={{ (latest.region if latest else (region_hint.region if region_hint else ''))|tojson }};
+<script>(function(){var rb=document.getElementById('rb'),rg=document.getElementById('region'),want={{ (region_hint.region if region_hint and region_hint.confident else (latest.region if latest else ''))|tojson }};
 function fill(){var r=(rb.selectedOptions[0].dataset.regions||'').split('|').filter(Boolean);rg.innerHTML='';
  if(!r.length){rg.innerHTML='<option value="">(single rate)</option>';return}
+ if(!want){var o=document.createElement('option');o.value='';o.textContent='Choose the region';o.disabled=true;o.selected=true;rg.appendChild(o)}
  r.forEach(function(x){var o=document.createElement('option');o.value=o.textContent=x;if(x===want)o.selected=true;rg.appendChild(o)})}
 rb.addEventListener('change',fill);fill()})();</script>
 <p class="small muted">Pricing a new tender document or rate book starts a fresh run. Your QS decisions are remembered by the engine and reused for the same wording.</p>

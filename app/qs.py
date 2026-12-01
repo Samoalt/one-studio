@@ -82,32 +82,70 @@ def regions_of(path: str) -> list[str]:
     return [n for n in names[start:] if n and not skip.match(n)]
 
 
-def suggest_region(path: str, regions: list[str], texts: list[str]) -> dict | None:
-    """B3: the rate book's own region for the tender's site, from the handbook's 'Regions' sheet (region -> towns /
-    counties) and the tender's title, procuring entity and address. {region, place, basis} or None when the book has
-    no such sheet or no place is named. A suggestion for the QS to confirm; nothing is priced from it."""
+def _regions_table(path: str, regions: list[str]) -> list[tuple[str, str]]:
+    """[(region column label, town)] from a Costs Handbook's 'Regions' sheet; [] when the book has none."""
     if not path or not path.lower().endswith(".xlsx") or not regions:
-        return None
+        return []
     import openpyxl
     try:
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
         if "Regions" not in wb.sheetnames:
-            return None
+            return []
         table = [r for r in wb["Regions"].iter_rows(values_only=True) if r and len(r) >= 3 and r[1] and r[2]]
     except Exception:  # noqa: BLE001
-        return None
-    text = " ".join(t or "" for t in texts)
-    hits = []
+        return []
+    out = []
     for _, name, towns in table:
         label = next((c for c in regions if c.lower() == str(name).lower() or f"({c.lower()})" in str(name).lower()), None)
-        for town in [t.strip() for t in str(towns).split(",") if t.strip()]:
-            m = re.search(rf"\b{re.escape(town)}\b", text, re.I)
-            if label and m:
-                hits.append((m.start(), label, town))
-    if not hits:
+        if label:
+            out += [(label, t.strip()) for t in str(towns).split(",") if t.strip()]
+    return out
+
+
+def resolve_region(path: str, regions: list[str], sources: list[tuple[str, str]]) -> dict | None:
+    """UX04: the rate-book region for a tender from the handbook's own Regions sheet. sources are (authority, text) in
+    order of authority - the project or delivery location first (site, project location, the tender's title), the
+    procuring entity's name and address as the fallback. The first authority that names a listed place decides; two
+    different regions named by the same authority, or no listed place at all, is not resolved confidently and the
+    customer is asked. {region, place, source, basis, confident} or None when the book has no Regions sheet."""
+    table = _regions_table(path, regions)
+    if not table:
         return None
-    _, label, town = min(hits)  # the place named first (the title names the site before any address)
-    return dict(region=label, place=town, basis=f"the rate book's Regions sheet lists {town} under {label}")
+    for authority, text in sources:
+        hits = {}
+        for label, town in table:
+            m = re.search(rf"\b{re.escape(town)}\b", text or "", re.I)
+            if m:
+                hits.setdefault(label, (m.start(), town))
+        if len(hits) == 1:
+            label, (_, town) = next(iter(hits.items()))
+            return dict(region=label, place=town, source=authority, confident=True,
+                        basis=f"{authority} names {town}; the rate book's Regions sheet lists {town} under {label}")
+        if len(hits) > 1:
+            return dict(region=None, place=None, source=authority, confident=False, candidates=sorted(hits),
+                        basis=f"{authority} names places in more than one rate-book region ({', '.join(f'{t} ({r})' for r, (_, t) in sorted(hits.items()))}): confirm the region")
+    return dict(region=None, place=None, source=None, confident=False,
+                basis="Neither the project location nor the procuring entity names a place in the rate book's Regions sheet: confirm the region")
+
+
+def suggest_region(path: str, regions: list[str], texts: list[str]) -> dict | None:
+    """Compatibility: texts in order of authority (the first is the project / tender title)."""
+    r = resolve_region(path, regions, [(f"source {i + 1}", t) for i, t in enumerate(texts)])
+    return r if r and r.get("confident") else None
+
+
+def region_sources(s, job) -> list[tuple[str, str]]:
+    """The tender's location statements in order of authority: project / delivery location, then the procuring entity."""
+    from .models import Tender, TenderFact
+    t = s.get(Tender, job.tender_id)
+    f = {x.key: str(x.value or "") for x in s.query(TenderFact).filter_by(tender_id=job.tender_id)}
+    project = " ".join(f.get(k, "") for k in ("site_location", "project_location", "location", "delivery_location"))
+    return [("The project location", project), ("The tender's title", " ".join([t.title if t else "", f.get("tender_title", "")])),
+            ("The procuring entity", " ".join([f.get("procuring_entity", ""), f.get("procuring_entity_address", "")]))]
+
+
+def region_for_job(s, job, book) -> dict | None:
+    return resolve_region(book.path, book.regions or [], region_sources(s, job)) if book else None
 
 
 def refresh_regions(books) -> None:

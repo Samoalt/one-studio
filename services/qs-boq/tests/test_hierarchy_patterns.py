@@ -73,3 +73,34 @@ def test_every_section_flows_to_its_own_grand_summary_line_once_and_the_continge
     assert s["tax_treatment"] == "inclusive"
     w = {x["line"]: x["amount"] for x in rep["total_writes"] if x["page"] == 4}
     assert w["Sub-total"] == lines and w["Total carried to Form of Tender"] == s["total"]
+
+
+def test_a_description_cell_centred_on_its_row_is_read_as_the_items_own_text():
+    """B1/B2 qualification (synthetic): six bill rows were read with no description because the description cell is
+    centred on the ref / unit / quantity line - lines above and below it, a bold heading before the next item, or a
+    titled cell whose quantity sits well below its paragraph. The cell's own plain lines become the description; a lead-in
+    ending ':-' stays the next items' lead-in."""
+    doc = fitz.open()
+    p = doc.new_page(width=595, height=842)
+    for name, x in COLS:
+        p.insert_text((x, 60), name, fontsize=9)
+    p.insert_text((80, 100), "Medical gas accessories", fontsize=9, fontname="hebo")
+    p.insert_text((80, 125), "Medical oxygen flow meter (0-15 lpm)", fontsize=9)
+    p.insert_text((42, 133), "F", fontsize=9)
+    p.insert_text((392, 133), "No", fontsize=9)
+    p.insert_text((356, 133), "3.00", fontsize=9)
+    p.insert_text((80, 140), "with probes and humidifier", fontsize=9)
+    p.insert_text((80, 160), "Training of maintenance staff", fontsize=9, fontname="hebo")
+    p.insert_text((80, 180), "Plaster 15mm two coat to walls", fontsize=9)
+    p.insert_text((42, 180), "G", fontsize=9)
+    p.insert_text((392, 180), "SM", fontsize=9)
+    p.insert_text((356, 180), "40.00", fontsize=9)
+    for x in (38, 76, 348, 388, 436, 496, 557):
+        p.draw_line((x, 48), (x, 200), width=.5)
+    from app.boq.extract import _fill_blank_descriptions
+    pdf = fitz.open(stream=doc.tobytes(), filetype="pdf")
+    items = [dict(page=1, y=130.0, text="", leadin=""), dict(page=1, y=177.0, text="Plaster 15mm two coat to walls", leadin="")]
+    _fill_blank_descriptions(pdf, items, {0: {"desc": [76, 348]}})
+    f = items[0]
+    assert "flow meter" in f["text"] and "humidifier" in f["text"] and "Training" not in f["text"] and "Medical gas" not in f["text"]
+    assert f["text_from_cell"]

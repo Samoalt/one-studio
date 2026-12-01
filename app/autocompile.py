@@ -141,11 +141,15 @@ def _advance(pid: int, later: list) -> dict:
             prep.enqueue(s, "ingest_company", None, {"company_id": c.id})
             mark("company", "running", f"Reading {cdocs} company document(s).")
         elif not cdocs and not nfacts:
-            mark("company", "needs_you", f"I have no records for {c.name} yet.", ["Add the company's documents or a company profile"])
+            # UX03: a company profile is never a prerequisite - the working draft starts from the tender and the company's
+            # name; every document or detail added later fills more of it
+            mark("company", "needs_you", f"I have only {c.name}'s name so far: I am preparing the working draft from the tender, and "
+                 "every document or detail you add (one at a time, typed in, or a profile) fills more of it.",
+                 ["Add any company document or detail"])
         else:
             mark("company", "done", f"{c.name}: {nfacts} facts from {cdocs} document(s), reused across every tender.")
         # 3 — the workspace, once the tender is read
-        if t.status == "analysed" and steps.get("company", {}).get("status") == "done":
+        if t.status == "analysed" and steps.get("company", {}).get("status") in ("done", "needs_you") and (c.name or "").strip():
             if not p.job_id:
                 def open_workspace(pid=p.id, cid=c.id, tid=t.id, mandate=SCOPES[p.scope]):
                     jid = prep.create_job(cid, tid)
@@ -264,9 +268,18 @@ def _later_steps(s, p, j, t, c, mark, later):
         else:
             from . import pricelib
             policy = pricelib.engine_policy(s, p.org_id)
-            later.append(lambda jid=j.id, rid=rb.id, reg=(rb.regions or [None])[0], did=boq[0]["document_id"], pol=policy:
-                         qsmod.start_pricing(jid, rid, reg, did, "AutoCompile", pol))
-            mark("pricing", "running", f"Pricing with {rb.name}.")
+            # UX04: the rate-book region from the project location (the procuring entity as fallback), never the first column
+            chosen = (p.intake or {}).get("region")
+            hint = qsmod.region_for_job(s, j, rb) if rb.regions else None
+            reg = chosen if chosen in (rb.regions or []) else (hint or {}).get("region") if (hint or {}).get("confident") else None
+            if rb.regions and not reg:
+                mark("pricing", "needs_you", f"Which {rb.name} region should I price with? {(hint or {}).get('basis') or 'The rate book has no Regions sheet to place the site'}.",
+                     ["Confirm the pricing region"])
+            else:
+                later.append(lambda jid=j.id, rid=rb.id, reg=reg, did=boq[0]["document_id"], pol=policy:
+                             qsmod.start_pricing(jid, rid, reg, did, "AutoCompile", pol))
+                why = "your choice" if chosen == reg and chosen else (hint or {}).get("basis")
+                mark("pricing", "running", f"Pricing with {rb.name}" + (f", {reg} rates ({why}); change the region in the pricing workspace to override" if reg else "") + ".")
     # technical
     wants_tech = p.scope in ("complete", "technical")
     tech_needed = any(x.get("section_type") in ("technical", "programme", "methodology") for x in (t.sections or [])) or bool(boq)

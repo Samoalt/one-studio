@@ -92,7 +92,14 @@ def hub(request: Request, jid: int, tab: str = "", status: str = ""):
                             approved=b["qs_approved"]),
             technical=dict(rev=tech, days=(tech.result or {}).get("working_days") if tech else None),
             security=security)
-        return render(request, "office/ws_hub.html", b=b, latest=latest, sev=sev, by_domain=by_domain, comp=comp, tasks=tasks, running=running,
+        rd = None
+        try:  # UX03: the four measures, what was unlocked, and the most valuable next information
+            from . import draft_plan, readiness
+            org = request.state.org_id
+            rd = readiness.state(s, j, draft_plan.plan(jid, org))
+        except Exception:  # noqa: BLE001  (a convenience panel: never a reason the page fails)
+            rd = None
+        return render(request, "office/ws_hub.html", rd=rd, b=b, latest=latest, sev=sev, by_domain=by_domain, comp=comp, tasks=tasks, running=running,
                       failed=failed, proj=proj, open_q=open_q, refresh=bool(running) or bool(b["building"]))
 
 

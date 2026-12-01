@@ -340,6 +340,7 @@ def extract(doc, pages=None):
             leadin_items += 1
             if dropped:
                 ctx["sub"] = " ".join(l["cols"].get("desc", "") for l in dropped).strip()
+    _fill_blank_descriptions(doc, items, page_cols)
     # summary / collection pages list bills, not work: drop anything extracted from them
     summ_pages = {it["page"] for it in items
                   if re.search(r"\bsummary\b", it["text"] + " " + " ".join(it["headings"][-2:]), re.I)}
@@ -442,6 +443,75 @@ def _box(page, bnd, line, col):
         return None
     a, b = bnd[col]
     return [round(a, 1), round(line["y0"] - 1, 1), round(min(b - 1, page.rect.width - 20), 1), round(line["y"] + 1, 1)]
+
+
+def _fill_blank_descriptions(doc, items, page_cols):
+    """An item row read with no description of its own (the description cell is centred on the row, wrapping above
+    and below the ref / unit / quantity line): its description is the run of plain (not bold) description-column lines
+    around its own row - a bold line is a heading and ends the run, as does a paragraph gap - less any line a neighbour
+    already reads as its own. A row on a summary page is marked as such and dropped; a row whose cell holds no text
+    is left blank (reported as an extraction failure downstream)."""
+    by_page = {}
+    for it in items:
+        by_page.setdefault(it["page"], []).append(it)
+    for pno, its in by_page.items():
+        blank = [it for it in its if not it["text"]]
+        bnd = page_cols.get(pno - 1) or {}
+        if not blank or "desc" not in bnd:
+            continue
+        x0, x1 = bnd["desc"]
+        line = []
+        for blk in doc[pno - 1].get_text("dict")["blocks"]:
+            for ln in blk.get("lines", []):
+                sp = [x for x in ln["spans"] if x["text"].strip() and x0 - 1 <= (x["bbox"][0] + x["bbox"][2]) / 2 <= x1]
+                if sp:
+                    line.append(((ln["bbox"][1] + ln["bbox"][3]) / 2, " ".join(x["text"].strip() for x in sp),
+                                 all(x["flags"] & 16 or "bold" in x["font"].lower() for x in sp)))
+        line.sort()
+        gaps = sorted(b2[0] - a2[0] for a2, b2 in zip(line, line[1:]) if 0 < b2[0] - a2[0] < 30)
+        pitch = gaps[len(gaps) // 2] if gaps else 12
+        ys = sorted(it["y"] for it in its)
+        for it in blank:
+            k = ys.index(it["y"])
+            lo = ys[k - 1] if k else it["y"] - 60
+            hi = ys[k + 1] if k + 1 < len(ys) else it["y"] + 60
+            others = " ".join(o["text"] for o in its if o is not it).lower()
+            cell = [(y, t, bold) for y, t, bold in line if lo < y < hi]
+            if re.search(r"\bsummary\b|carried\s+to|brought\s+forward", " ".join(t for _, t, _ in cell), re.I):
+                it["text"] = "Summary line: " + " ".join(t for _, t, _ in cell)[:120]  # a summary page row: dropped below, never priced
+                continue
+            run = [(it["y"], "", False)] + [c for c in cell if not c[2]]
+            run.sort()
+            n = next(i for i, c in enumerate(run) if c[1] == "" and c[0] == it["y"])
+            a2 = b2 = n
+            heads = sorted(y for y, _, bold in cell if bold)
+            while a2 > 0 and run[a2][0] - run[a2 - 1][0] <= pitch * 1.35 and not any(run[a2 - 1][0] < h < run[a2][0] for h in heads):
+                a2 -= 1
+            while b2 + 1 < len(run) and run[b2 + 1][0] - run[b2][0] <= pitch * 1.35 and not any(run[b2][0] < h < run[b2 + 1][0] for h in heads):
+                b2 += 1
+            down = [c for c in run[n + 1:b2 + 1]]
+            below = [c for c in cell if c[0] > it["y"]]
+            if down and any(re.search(r":\s*-?\s*$", c[1]) for c in below):
+                # the lines below end in ':' / ':-': a lead-in for the next items, not this item's text - keep only the lines
+                # before the widest gap below the item's row
+                g = max(range(len(down)), key=lambda i: down[i][0] - (down[i - 1][0] if i else it["y"]))
+                b2 = n + g
+            mine = [t for _, t, _ in run[a2:b2 + 1] if t and t.lower() not in others]
+            if not mine:
+                # the quantity row sits well below its description (a titled cell: bold name, then the paragraph):
+                # the nearest paragraph above the row, with the bold title directly above it
+                above = [c for c in cell if c[0] < it["y"]]
+                para = []
+                for c in reversed(above):
+                    if c[2] or (para and para[0][0] - c[0] > pitch * 1.35):
+                        if c[2] and para and para[0][0] - c[0] <= pitch * 1.35:
+                            para.insert(0, c)
+                        break
+                    para.insert(0, c)
+                mine = [t for _, t, _ in para if t.lower() not in others]
+            if mine:
+                it["text"] = re.sub(r"\s+", " ", " ".join(mine)).strip()
+                it["text_from_cell"] = True
 
 
 def _item(ctx, leadin, ref, text, unit, qty, kind, i, blk, page, bnd, given, anchor=None):
