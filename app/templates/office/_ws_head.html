@@ -11,5 +11,5 @@
 </div>
 {% if ws.stale_company %}<div class="notice warn" style="margin-top:10px">{{ ic('refresh') }}<div class="grow">The company's records changed since this tender was prepared (new documents, declarations or corrections). Refresh to use them — affected forms and outputs are marked for regeneration; your approved answers and manual edits are kept.</div>
   <form method="post" action="/jobs/{{ b.id }}/refresh_company"><button class="btn sm">Refresh company records</button></form></div>{% endif %}
-{% from "_agent.html" import job_panel %}{% if ws.activity %}<div id="agent-panel">{{ job_panel(ws.activity) }}</div>{% endif %}
+{% from "_agent.html" import job_panel %}{% if ws.activity %}<div id="agent-panel">{{ job_panel(ws.activity) }}</div><script>window.__agentPrefs(document.getElementById('agent-panel'))</script>{% endif %}
 <div class="tabbar" style="margin-top:14px">{% for key, label, suffix in ws.tabs %}<a href="/jobs/{{ b.id }}{{ suffix }}" class="{{ 'on' if ws_tab == key }}">{{ label }}</a>{% endfor %}</div>

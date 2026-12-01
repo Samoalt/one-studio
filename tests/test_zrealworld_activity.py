@@ -108,3 +108,22 @@ def test_the_worker_reclaims_a_task_without_a_heartbeat_but_never_a_live_long_on
         assert s.get(Task, l_).status == "running"                  # 90 minutes, but alive: never reclaimed
         s.get(Task, d).status = "failed"
         s.get(Task, l_).status = "failed"
+
+
+def test_ux05_finished_work_folds_to_a_strip_and_problems_stay_open():
+    """UX05: nothing running -> a closed one-line strip with the review action; finished operations folded to one line
+    each, older ones in the activity history; a stalled or failed operation keeps the panel open."""
+    _, idle = _job("Folded Builders Ltd")
+    now = datetime.now(timezone.utc)
+    with session_scope() as s:
+        for k, m in (("submission_compile", 4), ("recompile", 12), ("prepare_followup", 20), ("ingest_tender", 35)):
+            s.add(Task(job_id=idle, kind=k, status="completed", payload={"revision_id": 1}, started_at=now - timedelta(minutes=m + 2),
+                       finished_at=now - timedelta(minutes=m)))
+    panel = client.get(f"/api/activity?job={idle}").json()["panel"]
+    head = panel.split(">", 1)[0]
+    assert 'data-default="closed"' in head and " open " not in head + " "
+    assert "Nothing running" in panel and panel.count("agent-done-row") == 4 and "Activity history" in panel and "2 earlier operations" in panel
+    with session_scope() as s:
+        s.add(Task(job_id=idle, kind="technical_propose", status="failed", attempts=2, error="boom", finished_at=now))
+    panel = client.get(f"/api/activity?job={idle}").json()["panel"]
+    assert 'data-default="open"' in panel.split(">", 1)[0] and "needs attention" in panel and "Try again" in panel

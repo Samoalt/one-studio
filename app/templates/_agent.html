@@ -26,27 +26,60 @@
 </div>
 {%- endmacro %}
 
+{% macro compact(o) -%}
+{# a completed operation folded to one line: what finished, when, and the review action #}
+<div class="agent-done-row row small" data-op="{{ o.id }}" data-state="{{ o.state }}" style="gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line);flex-wrap:nowrap">
+  <span style="color:var(--pass-fg,#067647)" aria-hidden="true">✓</span>
+  <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>{{ o.title }}</b>{% if o.where %} <span class="muted">· {{ o.where }}</span>{% endif %} <span class="muted">· finished {% if o.finished_at %}<span data-ago="{{ o.finished_at }}">…</span> ago{% endif %}</span></span>
+  <a class="btn sm" href="{{ o.link }}" style="flex:none">{{ o.review }} →</a>
+</div>
+{%- endmacro %}
+
+{% macro body(active, problems, completed, awaiting=[], key="") -%}
+{# stalled and failed operations first and always in full; running ones in full; finished ones folded; older finished ones in the history #}
+{% for o in problems %}{{ op_card(o, True) }}{% endfor %}
+{% if active and key == "agent-main" %}<div class="small muted" style="margin:4px 0 8px"><b>Now running</b> — the results already on screen stay until each finishes.</div>{% endif %}
+{% for o in active %}{{ op_card(o, True) }}{% endfor %}
+{% for o in completed[:2] %}{{ compact(o) }}{% endfor %}
+{% if completed|length > 2 or awaiting %}
+<details class="agent-history small" data-pref="{{ key }}-history" style="margin-top:6px"><summary style="cursor:pointer" class="muted">Activity history{% if completed|length > 2 %} · {{ completed|length - 2 }} earlier operation{{ '' if completed|length == 3 else 's' }}{% endif %}{% if awaiting %} · {{ awaiting|length }} output{{ '' if awaiting|length == 1 else 's' }} awaiting review{% endif %}</summary>
+  {% for o in completed[2:] %}{{ compact(o) }}{% endfor %}
+  {% for a in awaiting %}<div class="row small" style="gap:8px;padding:6px 0;border-top:1px solid var(--line)"><span style="flex:1"><b>{{ a.title }}</b> <span class="muted">— {{ a.detail }}</span></span><a class="btn ghost sm" href="{{ a.link }}">Review →</a></div>{% endfor %}
+</details>{% endif %}
+{%- endmacro %}
+
+{% macro headline(active, problems, completed) -%}
+{% if problems %}<span style="color:var(--fail-fg,#b42318)">{{ problems|length }} need{{ 's' if problems|length == 1 }} attention</span>{% if active %} · {% endif %}{% endif %}
+{% if active %}{{ active|length }} in progress{% elif not problems %}{% if completed %}Nothing running · {{ completed|length }} finished recently — latest: {{ completed[0].title }}{% else %}Nothing running{% endif %}{% endif %}
+{%- endmacro %}
+
 {% macro job_panel(act) -%}
-{% set active = act.ops|selectattr('state','in',['running','stalled','retrying','queued'])|list %}
-{% set done = act.ops|selectattr('state','in',['completed','failed'])|list %}
-<section class="agent-panel" aria-live="polite" style="margin-top:12px;border:2px solid var(--studio-teal,#0f766e);border-radius:14px;padding:14px 16px;background:var(--autobonds-bg,#f3faf8)">
-  <div class="row" style="justify-content:space-between;align-items:baseline"><h3 style="margin:0">{% if active %}Studio is working on this tender{% elif done %}Studio's latest work on this tender{% else %}Studio is ready{% endif %}</h3>
-    <span class="small muted">{% if active %}{{ active|length }} operation{{ '' if active|length == 1 else 's' }} in progress · updates here without reloading{% else %}nothing running{% endif %}</span></div>
-  {% if active %}<div class="small muted" style="margin:6px 0 8px"><b>Now running</b> — the results already on screen stay until each finishes.</div>{% for o in active %}{{ op_card(o, True) }}{% endfor %}{% endif %}
-  {% for o in done %}{{ op_card(o, not active) }}{% endfor %}
-  {% if act.awaiting %}<div class="small" style="margin-top:6px"><b>Finished earlier, waiting for your review:</b>{% for a in act.awaiting %}<div style="margin-top:4px"><a href="{{ a.link }}">{{ a.title }}</a> <span class="muted">— {{ a.detail }}</span></div>{% endfor %}</div>{% endif %}
-</section>
+{% set active = act.ops|selectattr('state','in',['running','retrying','queued'])|list %}
+{% set problems = act.ops|selectattr('state','in',['stalled','failed'])|list %}
+{% set completed = act.ops|selectattr('state','equalto','completed')|list %}
+{% set open_default = active or problems %}
+<details class="agent-panel" id="agent-main" data-pref="agent-main" data-ids="{{ (active + problems)|map(attribute='id')|join(',') }}" data-default="{{ 'open' if open_default else 'closed' }}" {{ 'open' if open_default }} aria-live="polite"
+  style="margin-top:12px;border:{{ '2px solid var(--studio-teal,#0f766e)' if open_default else '1px solid var(--line)' }};border-radius:12px;padding:{{ '12px 16px' if open_default else '8px 14px' }};background:{{ 'var(--autobonds-bg,#f3faf8)' if open_default else 'var(--surface,#fff)' }}">
+  <summary class="row" style="cursor:pointer;justify-content:space-between;align-items:center;gap:10px;list-style:none">
+    <span><b>{% if active %}Studio is working on this tender{% elif problems %}Studio needs attention on this tender{% else %}Studio{% endif %}</b> <span class="small muted">· {{ headline(active, problems, completed) }}</span></span>
+    <span class="small muted">{% if completed and not open_default %}<a class="btn ghost sm" href="{{ completed[0].link }}" onclick="event.stopPropagation()">{{ completed[0].review }} →</a>{% endif %} ▾</span>
+  </summary>
+  <div style="margin-top:8px">{{ body(active, problems, completed, act.awaiting, "agent-main") }}</div>
+</details>
 {%- endmacro %}
 
 {% macro dock(all_ops, here=None) -%}
 {# on a workspace page its own operations are in the panel above: the dock carries the office's other work #}
 {% set ops = all_ops|rejectattr('job_id','equalto', here|int if here else -1)|list %}
-{% set active = ops|selectattr('state','in',['running','stalled','retrying','queued'])|list %}
-{% set attn = ops|selectattr('state','in',['failed','completed'])|list %}
-{% if active or attn %}
-<details class="agent-dock" {{ 'open' if active and not here }} style="position:fixed;right:16px;bottom:16px;z-index:60;width:380px;max-height:70vh;overflow:auto;background:var(--surface,#fff);border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 30px rgba(0,0,0,.12);padding:10px 12px">
-  <summary style="cursor:pointer;font-weight:600">{% if here %}Other tenders · {% endif %}{% if active %}Studio is working · {{ active|length }} in progress{% else %}Studio · {{ attn|length }} finished recently{% endif %}{% if ops|selectattr('state','equalto','stalled')|list %} · <span style="color:var(--fail-fg,#b42318)">stalled</span>{% endif %}{% if ops|selectattr('state','equalto','failed')|list %} · <span style="color:var(--fail-fg,#b42318)">failed</span>{% endif %}</summary>
-  <div style="margin-top:8px">{% for o in (active + attn)[:8] %}{{ op_card(o) }}{% endfor %}</div>
+{% set active = ops|selectattr('state','in',['running','retrying','queued'])|list %}
+{% set problems = ops|selectattr('state','in',['stalled','failed'])|list %}
+{% set completed = ops|selectattr('state','equalto','completed')|list %}
+{% if active or problems or completed %}
+{% set open_default = (active or problems) and not here %}
+<details class="agent-dock" id="agent-dock-panel" data-pref="agent-dock" data-ids="{{ (active + problems)|map(attribute='id')|join(',') }}" data-default="{{ 'open' if open_default else 'closed' }}" {{ 'open' if open_default }}
+  style="position:fixed;right:16px;bottom:16px;z-index:60;width:380px;max-height:70vh;overflow:auto;background:var(--surface,#fff);border:1px solid {{ 'var(--fail-fg,#b42318)' if problems else 'var(--line)' }};border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.12);padding:8px 12px">
+  <summary style="cursor:pointer;font-weight:600;list-style:none">{% if here %}Other tenders · {% endif %}{% if active %}Studio is working{% else %}Studio{% endif %} <span class="small muted" style="font-weight:400">· {{ headline(active, problems, completed) }}</span> ▾</summary>
+  <div style="margin-top:8px">{{ body(active, problems, completed, [], "agent-dock") }}</div>
 </details>
 {% endif %}
 {%- endmacro %}

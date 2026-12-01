@@ -24,6 +24,20 @@
     document.querySelectorAll('[data-ago]').forEach(e => { if (e.dataset.ago) e.textContent = fmt((now - Date.parse(e.dataset.ago)) / 1000); });
     document.querySelectorAll('[data-span]').forEach(e => { const [a, b] = e.dataset.span.split('|'); e.textContent = fmt((Date.parse(b) - Date.parse(a)) / 1000); });
   }
+  // UX05: the customer's open / collapsed choice is remembered across pages. A collapsed panel opens again by itself
+  // only when something new starts or a new problem appears (stalled / failed are never hidden behind an old choice).
+  const applyPrefs = window.__agentPrefs || function () {};
+  // swap new content in place without moving what the customer is reading: keep open/closed states, and when the panel
+  // above the reader changes height, scroll by the difference
+  function swap(el, html) {
+    const top = el.getBoundingClientRect().top, before = el.offsetHeight;
+    const states = {}; el.querySelectorAll('details[data-pref]').forEach(d => { states[d.dataset.pref] = d.open; });
+    el.innerHTML = html;
+    applyPrefs(el);
+    const after = el.offsetHeight;
+    if (top < 0 && after !== before && el.id !== 'agent-dock') window.scrollBy(0, after - before);
+  }
+
   function done(op) {
     let bar = document.getElementById('agent-done');
     if (!bar) {
@@ -43,8 +57,8 @@
       const d = await r.json();
       skew = Date.parse(d.server_now) - Date.now();
       const panel = document.getElementById('agent-panel'), dock = document.getElementById('agent-dock');
-      if (panel && d.panel !== undefined) panel.innerHTML = d.panel;   // swapped in place: the old content stays until the new is ready
-      if (dock && d.dock !== undefined) dock.innerHTML = d.dock;
+      if (panel && d.panel !== undefined && panel.innerHTML !== d.panel) swap(panel, d.panel);   // in place: old content stays until the new is ready
+      if (dock && d.dock !== undefined && dock.innerHTML !== d.dock) swap(dock, d.dock);
       (d.ops || []).forEach(op => {
         const was = known[op.id];
         if (was && was !== 'completed' && op.state === 'completed' && (!job || String(op.job_id) === job)) done(op);
@@ -76,6 +90,6 @@
       setTimeout(() => { b.disabled = true; b.dataset.label = b.textContent; b.textContent = 'Starting…'; }, 0);
     }
   }, true);
-  bindRetry(); tick(); setInterval(tick, 1000);
+  applyPrefs(document); bindRetry(); tick(); setInterval(tick, 1000);
   schedule(root.dataset.active === '1' ? 3000 : 20000);
 })();

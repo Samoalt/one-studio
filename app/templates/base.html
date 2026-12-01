@@ -10,7 +10,16 @@
 <link rel="stylesheet" href="/static/office.css?v={{ version }}">
 <link rel="stylesheet" href="/static/office/ui.css?v={{ version }}">
 <link rel="stylesheet" href="/static/viewer/viewer.css?v={{ version }}">
-<script>if(window.top!==window.self)document.documentElement.classList.add('embedded');</script>
+<script>if(window.top!==window.self)document.documentElement.classList.add('embedded');
+/* UX05: the agent panels' open / collapsed choice, applied before first paint (no layout shift). A collapsed panel opens
+   again by itself only for something new: a new operation, or a new stalled / failed one. */
+window.__agentPrefs=function(scope){var K='studio.agent.prefs',p={};try{p=JSON.parse(localStorage.getItem(K)||'{}')}catch(e){}
+(scope||document).querySelectorAll('details[data-pref]').forEach(function(d){var pr=p[d.dataset.pref],open=d.dataset.default==='open';
+if(pr){var now=(d.dataset.ids||'').split(',').filter(Boolean),seen=(pr.ids||'').split(',').filter(Boolean);
+var fresh=now.some(function(x){return seen.indexOf(x)<0});open=pr.state==='open'?true:(fresh?open:false)}
+d.open=open;
+var sm=d.querySelector(':scope > summary');if(sm&&!sm._bound){sm._bound=true;sm.addEventListener('click',function(){var st=d.open?'closed':'open';
+try{var q=JSON.parse(localStorage.getItem(K)||'{}');q[d.dataset.pref]={state:st,ids:d.dataset.ids||''};localStorage.setItem(K,JSON.stringify(q))}catch(e){}})}})};</script>
 <script src="/static/app.js?v={{ version }}"></script>
 <script src="/static/viewer/viewer.js?v={{ version }}" defer></script>
 </head><body>
@@ -60,7 +69,7 @@
   </div>
 </div></div>
 {% if agent is defined and agent %}{% from "_agent.html" import dock %}
-<div id="agent-root" data-job="{{ agent.job }}" data-active="{{ '1' if (agent.summary.active or (ws and ws.activity and ws.activity.busy) or refresh) else '0' }}"><div id="agent-dock">{{ dock(agent.ops, agent.job) }}</div></div>
+<div id="agent-root" data-job="{{ agent.job }}" data-active="{{ '1' if (agent.summary.active or (ws and ws.activity and ws.activity.busy) or refresh) else '0' }}"><div id="agent-dock">{{ dock(agent.ops, agent.job) }}</div></div><script>window.__agentPrefs(document.getElementById('agent-dock'))</script>
 <script src="/static/studio/agent.js?v={{ version }}" defer></script>{% endif %}
 {% else %}
 <main class="bare">{% block bare %}{% endblock %}</main>

@@ -750,3 +750,22 @@ Rendered with a headless browser for review. Tests: `tests/test_zrealworld_activ
 | Synthetic construction lab | 22/22 (offline resume) |
 
 R-01 remains open.
+
+## 23. UX05 – adaptive agent activity panel (presentation only; task infrastructure unchanged)
+
+These rules apply to both the workspace panel and the office-wide floating panel.
+
+- **Collapsible:** each panel is a collapsible strip.
+  - It is open by default while something runs or needs attention.
+  - With nothing running it is a one-line strip: "Studio · Nothing running · N finished recently — latest: …", with the latest review action.
+- **Finished operations fold:** each becomes one line (what finished, when, and its review button). The two latest are shown; older ones, and outputs finished earlier that await review, move into a collapsible "Activity history".
+- **Problems stay prominent:** stalled and failed operations are listed first and in full, the headline says "n need attention", and the floating panel's border turns red.
+- **Preference remembered:** the customer's open or collapsed choice for each panel and its history is kept across pages (browser storage). The choice is saved only when the customer clicks, never when Studio updates the panel. A collapsed panel reopens by itself only when a new operation starts or a new problem appears.
+- **No layout shift:**
+  - The choice is applied before first paint by an inline script.
+  - Background updates are swapped in place only when the content changed, keeping open/closed states.
+  - When the panel above the reader changes height, the page scrolls by the difference.
+
+Rendered with a headless browser (active, idle strip, collapsed-and-navigated). Test: `test_ux05_finished_work_folds_to_a_strip_and_problems_stay_open`.
+
+Regression: SQLite 203 passed, 1 skipped. No server, task or QS change in this step.
