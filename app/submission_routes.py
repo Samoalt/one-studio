@@ -139,5 +139,5 @@ def download(request:Request,jid:int,rid:int,name:str,preview:bool=False):
     org,_=identity(request)
     try: raw=sub.download(jid,org,rid,name)
     except (LookupError,ValueError) as e: raise failure(e)
-    mime='application/pdf' if name.endswith('.pdf') else 'application/zip'
+    mime='application/pdf' if name.endswith('.pdf') else 'application/json' if name.endswith('.json') else 'application/zip'
     return Response(raw,media_type=mime,headers={'Content-Disposition':f'{"inline" if preview and mime=="application/pdf" else "attachment"}; filename="{name}"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})

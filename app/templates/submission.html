@@ -45,6 +45,16 @@
 <div class="panel-body"><table class="small"><tr><th>Who</th><th>Action</th><th style="text-align:right">Items</th><th>For example</th></tr>
 {% for a in q.actions %}<tr><td>{{ a.party_label.split(' (')[0] }}{% if a.party == 'studio' %} <span class="chip chip-neutral">Studio defect</span>{% endif %}</td><td>{% if a.link %}<a href="{{ a.link }}">{{ a.title }}</a>{% else %}{{ a.title }}{% endif %}</td><td style="text-align:right">{{ a.count }}</td><td class="muted">{{ a.examples[:2]|join('; ')|truncate(140) }}</td></tr>{% endfor %}
 </table><p class="small muted">Studio defects are Studio's to fix and are never your task. The measures describe this revision only.</p></div></div>
+{% set ip = manifest.independent_presentation %}{% if ip %}
+<div class="panel"><div class="panel-head"><h3>Independent assurance</h3><span class="sub">{{ ip.grouped_count }} item(s) from {{ ip.raw_count }} raw finding(s) · read-only, separate engine · not a certification</span></div>
+<div class="panel-body">
+{% if ip.groups %}<table class="small"><tr><th>Severity</th><th>What</th><th>Document</th><th>Pages</th><th style="text-align:right">Findings</th></tr>
+{% for g in ip.groups[:60] %}<tr><td><span class="chip {{ 'chip-bad' if g.severity == 'blocking' else 'chip-neutral' }}">{{ g.severity }}</span></td><td>{{ g.action or g.code|replace('_',' ') }}</td><td class="muted">{{ g.title or g.stage }}</td><td class="muted">{{ g.pages|join(', ') }}</td><td style="text-align:right">{{ g.count }}</td></tr>{% endfor %}
+</table>{% if ip.groups|length > 60 %}<p class="small muted">{{ ip.groups|length - 60 }} further item(s) in Advanced diagnostics.</p>{% endif %}{% else %}<p class="small muted">No independent findings.</p>{% endif %}
+{% if ip.unexamined %}<p class="small"><b>Not examined</b> (absence of a finding here is not a pass):</p><ul class="small">{% for u in ip.unexamined %}<li>{{ u.stage|replace('_',' ') }} — {{ u.state|replace('_',' ') }}{% if u.reason %}: {{ u.reason }}{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if ip.utilisation and ip.utilisation.counts %}<p class="small"><b>Information utilisation</b> (fields): {% for k, n in ip.utilisation.counts.items() %}{{ k|replace('_',' ') }} {{ n }}{{ ' · ' if not loop.last }}{% endfor %}</p>{% for l in ip.utilisation.limitations or [] %}<p class="small muted">{{ l }}</p>{% endfor %}{% endif %}
+<details class="small"><summary>Advanced diagnostics</summary><p class="muted">Every raw finding, with its stage, code and page, in the independent report{% if revision %}: <a href="/jobs/{{ job.id }}/submission/{{ revision.id }}/download/diagnostics.json">diagnostics.json</a>{% endif %} (also in the draft pack under review/).</p></details>
+</div></div>{% endif %}
 {% else %}<p class="muted">Regenerate the draft to see its quality report.</p>{% endif %}
 {% elif panel == 'document' %}
 {% if compiled %}

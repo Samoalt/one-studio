@@ -620,7 +620,8 @@ def qs_page(request: Request, jid: int, status: str = "", msg: str = "", err: st
         for c in controls.values():  # page numbers within the right document
             fname, pno, _ = pages[c["page"] - 1]
             c["page"], c["document"] = pno, fname
-        control_rows = budget.assess(latest.total if latest else None, controls)
+        control_rows = budget.assess(latest.total if latest else None, controls,
+                                     unpriced=((latest.summary or {}).get("by_status") or {}).get("none", 0) if latest else 0)
         for r in control_rows:
             r["document"] = controls[r["kind"]]["document"]
         return page(request, "qs.html", controls=controls, control_rows=control_rows, job=job, company=company, tender=tender, books=books, runs=runs, latest=latest,

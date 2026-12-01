@@ -414,3 +414,49 @@ Note on that re-observation: the priced run's QS job lives in the user's QS cont
   - Independent assurance: 98 OK.
 - R-01 remains open.
 - Per the product owner, no further paid synthetic run was made to demonstrate this.
+
+## 17. Real-world qualification build – first tranche (baseline 354af4b)
+
+**Workstream E (ChatGPT, 1efda79 and 872a131).** Integrated by fast-forward. Cross-review of `app/submission.py`:
+- `enrich` runs inside `independent_report`, and `refresh_presentation` runs after the final production findings.
+- The technical cost snapshot is written before the independent report reads it (verified in compile order).
+- The structural-commercial blockers join `critical_findings`.
+- No overlap with Studio code.
+- On the synthetic package: phased cost reconciles (921,200.00 = 921,200.00). The commercial structure check is `not_run` (no declared summary bills), and is reported under "Not examined".
+
+**Consumed in Quality & Actions:**
+- The manifest carries `independent_presentation`: grouped findings, blocking first; unexamined stages with reasons; utilisation counts with their limitations; `certified: false`.
+- The Quality & Actions tab shows them.
+- **Advanced diagnostics** serves every raw finding (`/jobs/{id}/submission/{rid}/download/diagnostics.json`, from the stored draft pack).
+
+**Production corrections in this tranche** (universal; tested without customer data):
+- **C1.** Each line of a works bill is classified on its own words:
+  - builder's work in connection / attendance → continuous, alongside the trades (its own package per bill);
+  - provisional and prime-cost sums, contingencies, dayworks → commercial;
+  - testing, commissioning and handover → its own discrete package.
+  
+  These no longer extend the critical path (Nyamache WP012, ELEMENT NO. 8, is two lump-sum "allow for builder's work" lines in the `nyamache_builders_work` fixture).
+- **C3.** Commercial-only value (percentage lines, and an amount found on a non-work row) is kept in the cost schedule, phased with the works in proportion. `cost_reconciliation` records `commercial_only`, `commercial_only_lines` and `phased_total` = priced total. Whether this is all of Kajiado's KES 1,846,500 needs the Kajiado run (below).
+- **B3.**
+  - Descriptive and instruction rows show "not payable", with no rate box and no "unpriced".
+  - Budget controls are `provisional` while payable lines are unpriced. Being over a control stays "above".
+- **D3.** A printed blank ("Architect: ______") that the form also carries as a field is shown once, filled. Synthetic PER-1: "Architect: A. Example Structural Engineer: B. Example".
+
+**Needs the real packages (not reproducible without them):**
+- A1 (inventory gaps)
+- A2 (utilisation register on real fields)
+- A3 (FIN against the real statements)
+- A4 (Kajiado source page 39; document 2 pages 34 and 509)
+- B1 (Kajiado grand-summary hierarchy, KES 77,326,002.28)
+- B2 (specialist pricing gaps)
+- C2 (resource bindings)
+- C4 (Kajiado mobilisation 10 vs 5 days: the stale-document and duration checks of §14–16 should flag it once re-run)
+- D1 (universal agent activity) and D2 (root-cause action centre): customer-experience work, scheduled after the production corrections.
+
+**Suites:**
+- SQLite: 184 passed, 1 skipped.
+- PostgreSQL: 184 passed, 1 skipped.
+- QS: 63 passed.
+- Independent assurance: 105 OK.
+- Synthetic construction: 22/22.
+- R-01 open.

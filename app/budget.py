@@ -57,11 +57,23 @@ def find_controls(pages: list[str]) -> dict:
     return out
 
 
-def assess(total: float | None, controls: dict) -> list[dict]:
-    """How the BoQ total stands against each control. level: ok | review | over."""
+def assess(total: float | None, controls: dict, unpriced: int = 0) -> list[dict]:
+    """How the BoQ total stands against each control. level: ok | review | over | provisional. While payable lines are
+    still unpriced the total is incomplete: being under a control is then provisional, never verified compliance (being
+    over it already is over)."""
     rows = []
     if total is None:
         return rows
+    rows_ = _assess(total, controls)
+    for r in rows_:
+        if unpriced and r["level"] != "over":
+            r.update(level="provisional", note=f"Provisional: {unpriced} payable line(s) still unpriced - the total is incomplete, "
+                                               "so this is not verified budget compliance")
+    return rows_
+
+
+def _assess(total: float, controls: dict) -> list[dict]:
+    rows = []
     for kind, label in (("estimate", "Procuring Entity's estimate"), ("budget", "Approved budget")):
         c = controls.get(kind)
         if not c:

@@ -208,9 +208,14 @@ class Renderer:
         since = next((answers.get(f.id) for k, f in fields_by_key.items() if k.endswith("/since_year")), None)
         since_v = since.value if since is not None and since.status in OK_STATUSES and isinstance(since.value, str) else None
         fill = (lambda t: t.replace("[insert year]", since_v)) if since_v else (lambda t: t)  # noqa: E731
+        norm = lambda x: re.sub(r"[^a-z0-9]+", "", (x or "").lower())  # noqa: E731
+        answered = {norm(b.get("label")) for b in blocks if b["type"] == "field" and b.get("label")}
         for b in blocks:
             if b["type"] == "text":
                 t = re.sub(r"=+\s*DOCUMENT \d+ PAGE \d+\s*=+", "", b.get("text", "")).strip()
+                # 2.0: a printed blank ('Architect: ______') that the form also carries as a field is shown once, filled
+                t = "\n".join(ln for ln in t.split("\n")
+                              if not ((m := re.match(r"^\s*(.+?)\s*:?\s*_{3,}\s*$", ln)) and norm(m.group(1)) in answered)).strip()
                 tl, title = t.lower().strip(" .:"), form.title.lower().strip(" .:")
                 if re.match(r"^section\s+[ivxl\d]+\b", tl) and len(tl) < 60:
                     continue  # running section header of the tender document

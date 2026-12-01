@@ -1255,6 +1255,22 @@ def commercial_not_run(rep):
     return st.get('state')=='not_run' or (st.get('result') or {}).get('state')=='not_run'
 
 
+def presentation_view(pres):
+    """What the customer-facing Quality & Actions view shows of the independent report: grouped findings (blocking first,
+    then by size), what was not examined and why, and information-utilisation counts. The raw findings stay in the
+    report (Advanced diagnostics)."""
+    if not pres: return None
+    order={'blocking':0,'review':1}
+    groups=sorted(pres.get('groups') or [],key=lambda g:(order.get(g.get('severity'),2),-(g.get('count') or 1)))
+    return dict(raw_count=pres.get('raw_count'),grouped_count=pres.get('grouped_count'),
+                groups=[dict(severity=g.get('severity'),stage=g.get('stage'),code=g.get('code'),title=g.get('title'),
+                             artifact_kind=g.get('artifact_kind'),action=str(g.get('action') or '')[:300],count=g.get('count') or 1,
+                             pages=(g.get('pages') or [])[:8]) for g in groups[:300]],
+                unexamined=pres.get('unexamined') or [],
+                utilisation={k:v for k,v in (pres.get('utilisation') or {}).items() if k in ('state','counts','reason','limitations')},
+                certified=False)
+
+
 def critical_findings(rep):
     """Verified critical defects in the independent report that must stop final execution (never the draft): an approved
     priced workbook whose independently recomputed total or line amounts disagree with what Studio reports."""
@@ -1391,6 +1407,7 @@ def compile_package(jid,org,opt,progress=None):
             refresh_presentation(ia,manifest)
         files['review/independent-quality-report.json']=json.dumps(ia,indent=2,ensure_ascii=False,default=str).encode()
         manifest['independent_assurance']=ia.get('summary')
+        manifest['independent_presentation']=presentation_view(ia.get('presentation'))
     # 2.0 WS7: the quality report of this revision - six measures, and the open items as actions by responsible party
     from . import quality_report
     with session_scope() as s_:
@@ -1636,6 +1653,10 @@ def download(jid,org,rid,name):
             current_for(r)
             if not approval(s,r): raise ValueError('Execution copy has not been approved')
             return read_blob(r,r.artifacts[name])
+        if name=='diagnostics.json':  # Advanced diagnostics: the independent report with every raw finding (review only)
+            import zipfile as _z
+            z=_z.ZipFile(io.BytesIO(read_blob(r,r.artifacts['draft.zip'])))
+            return z.read('review/independent-quality-report.json')
         if name=='signing-guide.pdf':
             from . import execution as xe
             current_for(r)

@@ -186,6 +186,13 @@ def test_kajiado_draft_package(engine_url, capsys):
     assert "This draft is outdated" in client.get(f"/jobs/{jid}/submission?rid={rid}").text
     page = client.get(f"/jobs/{jid}/submission?rid={rid2}&panel=actions").text
     assert "What remains, by who resolves it" in page and "Submission readiness" in page
+    # the independent report, grouped for people; every raw finding behind Advanced diagnostics
+    assert "Independent assurance" in page and "Advanced diagnostics" in page and "Not examined" in page
+    with session_scope() as s:
+        ip = s.get(SubmissionRevision, rid2).snapshot["manifest"]["independent_presentation"]
+    raw = client.get(f"/jobs/{jid}/submission/{rid2}/download/diagnostics.json")
+    assert raw.status_code == 200 and raw.headers["content-type"].startswith("application/json")
+    assert len(raw.json()["findings"]) == ip["raw_count"] >= ip["grouped_count"] and ip["certified"] is False
     with session_scope() as s:
         q = s.get(SubmissionRevision, rid2).snapshot["manifest"]["quality"]
         assert set(q["measures"]) == {"requirement_discovery", "production_planning", "document_production", "information_utilisation",

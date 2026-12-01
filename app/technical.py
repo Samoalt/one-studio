@@ -106,14 +106,33 @@ NATURES = [
     ("mobilisation", r"setting\s+out|site\s+levels|samples|labour\s+camps|site\s+preparation|mobili[sz]ation"),
     ("continuous", r"."),
 ]
-NATURE_TITLE = {"commercial": "Contract and commercial provisions (cost, not a programme activity)",
+NATURE_TITLE = {"testing": "Testing, commissioning and handover",
+                "commercial": "Contract and commercial provisions (cost, not a programme activity)",
                 "milestone": "Contract milestones (performance security, possession, commencement)",
                 "mobilisation": "Mobilisation and setting out",
                 "continuous": "Preliminaries: continuous obligations (throughout the contract)"}
 
 
+# 2.0: a works bill mixes lines of other natures (a 'General' element of builder's work in connection with services, provisional
+# sums, testing and commissioning). Each line is classified on its own words, so a continuous obligation or a commercial
+# provision never becomes a long activity on the critical path.
+LINE_COMMERCIAL = re.compile(r"provisional\s+sum|prime\s+cost\s+sum|\bp\.?\s?c\.?\s+sum|contingenc|dayworks?\b", re.I)
+LINE_CONTINUOUS = re.compile(r"builder'?s\s+work\s+in\s+connection|allow\s+for\s+all\s+builder|attendance\s+(?:up)?on|"
+                             r"throughout\s+the\s+(?:contract|works|construction)(?:\s+period)?|for\s+the\s+(?:whole\s+)?(?:duration|period)\s+of\s+the\s+"
+                             r"(?:contract|works)|maintain\w*\b[^.]{0,60}\buntil\s+(?:completion|handover)", re.I)
+LINE_TESTING = re.compile(r"test(?:ing)?\s+and\s+commission|commissioning|as[- ]built\s+drawings|operation\s+and\s+maintenance\s+manuals?|"
+                          r"\bhand(?:ing)?[- ]?over\b", re.I)
+
+
 def nature_of(b: dict) -> str:
     if not is_prelim(b):
+        text = str(b.get("description") or "")
+        if LINE_COMMERCIAL.search(text):
+            return "commercial"
+        if LINE_CONTINUOUS.search(text) and str(b.get("unit") or "").lower() in ("sum", "item", "month", "lot", ""):
+            return "continuous"
+        if LINE_TESTING.search(text):
+            return "testing"
         return "works"
     text = f"{b.get('element') or ''} {b.get('description') or ''}"
     return next(n for n, rx in NATURES if re.search(rx, text, re.I))
@@ -157,12 +176,16 @@ def packages(boq: list[dict]) -> list[dict]:
         if b.get("kind") == "percent":
             continue  # a percentage line (contingency, VAT) is not work
         nat = nature_of(b)
-        key = (f"__{nat}__", "") if nat != "works" else (b.get("bill") or "General", b.get("element") or "")
+        attendance = nat == "continuous" and not is_prelim(b)  # a works bill's own attendance / builder's work in connection
+        key = ("__attendance__", b.get("bill") or "") if attendance else (f"__{nat}__", "") if nat != "works" else \
+            (b.get("bill") or "General", b.get("element") or "")
         if key not in by:
-            title = NATURE_TITLE[nat] if nat != "works" else (" — ".join(x for x in (b.get("element") or "", b.get("bill") or "") if x) or "General works")
-            by[key] = dict(id=f"WP{len(out) + 1:03d}", title=title[:200], bill="Preliminaries" if nat != "works" else key[0],
+            title = (f"Attendance and builder's work in connection (alongside the trades) — {b.get('bill') or 'General'}" if attendance else
+                     NATURE_TITLE[nat] if nat != "works" else (" — ".join(x for x in (b.get("element") or "", b.get("bill") or "") if x) or "General works"))
+            by[key] = dict(id=f"WP{len(out) + 1:03d}", title=title[:200], bill="Preliminaries" if nat not in ("works", "testing") and not attendance
+                           else (b.get("bill") or "General"),
                            element=key[1], boq_ids=[], units=set(), qty=0.0, nature=nat,
-                           spans=nat in ("continuous", "commercial", "milestone"))
+                           spans=nat in ("continuous", "commercial", "milestone"), attendance=attendance)
             out.append(by[key])
         p = by[key]
         p["boq_ids"].append(str(b["id"]))
@@ -189,7 +212,11 @@ def _activity(p: dict) -> dict:
                            "costs of the contract, not construction activities, and carry no duration.", "commercial: cost only"),
             "milestone": ("Contract milestones before work starts on site: the performance security, the contract agreement, "
                           "possession of the site and commencement.", "milestone at commencement")}
-    if a["nature"] in text:
+    if p.get("attendance"):
+        a.update(methodology="Builder's work in connection with the services and attendance on the specialist trades: carried out "
+                             "alongside the installations it serves (chasing, holes, making good, attendance), not as a separate "
+                             "step in the programme.", basis="time-related: alongside the services installations", source="calculated")
+    elif a["nature"] in text:
         a.update(methodology=text[a["nature"]][0], basis=text[a["nature"]][1], source="calculated")
     return a
 
@@ -240,6 +267,8 @@ def examine(model: dict, ctx: dict) -> dict:
         findings.append({"code": code, "message": msg, "severity": sev, "ref": ref})
 
     lines = {str(b["id"]): b for b in ctx.get("boq") or [] if b.get("kind") != "percent"}
+    commercial_lines = [b for b in ctx.get("boq") or [] if b.get("kind") == "percent" and b.get("amount") is not None]
+    commercial_only = sum((money(b["amount"]) for b in commercial_lines), Decimal(0))
     requirements = {str(r["id"]): r for r in ctx.get("requirements") or []}
     resources = {str(r["id"]): r for r in ctx.get("resources") or []}
     for p in model.get("proposed_resources") or []:
@@ -433,6 +462,17 @@ def examine(model: dict, ctx: dict) -> dict:
                     allocated += v
                     period = cal[d][:7] if cal else f"month {d // (len(wd) * 52 // 12) + 1:02d}"
                     phased[period] = phased.get(period, Decimal(0)) + v
+        # 2.0: commercial-only lines (percentage adjustments: contingency, VAT where billed as a line) are not activities, but
+        # their value stays in the cost schedule - phased with the works they apply to, in proportion
+        works_total = sum(phased.values(), Decimal(0))
+        if commercial_only and works_total > 0:
+            spread, allocated = sorted(phased.items()), Decimal(0)
+            for i, (period, v) in enumerate(spread):
+                share = commercial_only - allocated if i == len(spread) - 1 else (commercial_only * v / works_total).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+                allocated += share
+                phased[period] = v + share
+        elif commercial_only:
+            phased["commercial"] = phased.get("commercial", Decimal(0)) + commercial_only
         for rid, entries in uses.items():
             res = resources[rid]
             cap = res.get("capacity")
@@ -492,8 +532,10 @@ def examine(model: dict, ctx: dict) -> dict:
             "contract": {"workdays": contract, "basis": how, "period": ctx.get("completion_period")},
             "mapped_cost": str(sum(costs.values(), Decimal(0))), "phased_cost": {k: str(v) for k, v in sorted(phased.items())},
             "cost_reconciliation": {
-                "boq_priced_total": str(sum((money(x["amount"]) for x in lines.values() if x.get("amount") is not None), Decimal(0))),
+                "boq_priced_total": str(sum((money(x["amount"]) for x in lines.values() if x.get("amount") is not None), Decimal(0)) + commercial_only),
                 "in_packages": str(sum(costs.values(), Decimal(0))),
+                "commercial_only": str(commercial_only), "commercial_only_lines": len(commercial_lines),
+                "phased_total": str(sum(phased.values(), Decimal(0))),
                 "priced_not_in_a_package": str(sum((money(lines[r]["amount"]) for r in lines if mapped.get(r) != 1 and lines[r].get("amount") is not None), Decimal(0))),
                 "lines_unpriced": sum(1 for x in lines.values() if x.get("amount") is None)},
             "source_fingerprint": digest(basis(ctx))}

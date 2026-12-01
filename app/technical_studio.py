@@ -71,8 +71,10 @@ def _boq(s, job_id: int, fetch: bool = True) -> tuple[list[dict], dict]:
             raise RuntimeError("The QS engine is not reachable: the saved proposal is kept; try again shortly") from e
     out = []
     for b in items:
-        if b.get("row_class") in qs.NEVER_WORK:
+        if b.get("row_class") in qs.NEVER_WORK and b.get("amount") in (None, 0, 0.0):
             continue  # the parties, definitions and instructions of the preliminaries are not work
+        if b.get("row_class") in qs.NEVER_WORK:
+            b = dict(b, kind="percent")  # a priced amount on a non-work row: no activity, but its value stays in the cost schedule
         heads = [h for h in (b.get("headings") or []) if h and not re.match(r"bill\s*no", h, re.I) and h != b.get("building")]
         element = next((h for h in reversed(heads) if re.match(r"element|section|series|part\b", h, re.I)), heads[-1] if heads else "")
         if not element and b.get("leadin"):
@@ -922,7 +924,8 @@ def workbook(st: dict) -> bytes:
     rec = r.get("cost_reconciliation") or {}
     cf.append([])
     for label, key in [("Priced BoQ lines (total)", "boq_priced_total"), ("In work packages (phased above)", "in_packages"),
-                       ("Priced but not in a work package", "priced_not_in_a_package")]:
+                       ("Commercial-only lines (no activity; phased with the works)", "commercial_only"),
+                       ("Priced but not in a work package", "priced_not_in_a_package"), ("Phased total", "phased_total")]:
         if key in rec:
             cf.append([label, float(rec[key])])
     if "lines_unpriced" in rec:
