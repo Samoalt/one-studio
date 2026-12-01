@@ -163,6 +163,12 @@ def plan(job_id: int, org_id: int) -> dict:
                 outs.append(cv_out)
                 outs.append(out("original", f"Academic and professional certificates — {role}", "ready" if st in ei.SATISFIED else "customer",
                                 r.get("note") or "certificates of the person proposed", f"/jobs/{job_id}/evidence"))
+            elif cat == "equipment" and re.match(r"^\s*(?:the\s+)?(?:contractor'?s?\s+|key\s+|major\s+)?(?:equipment|plant|machinery)\b(?:\s+(?:and|&)\s+\w+)?\s*$",
+                                                 r.get("subject") or "", re.I) and any(k.startswith("equipment:") for k in instances):
+                # a generic equipment criterion names no item: it is answered by the EQU of every item the tender lists
+                for k, x in instances.items():
+                    if k.startswith("equipment:"):
+                        outs.append(form_out("EQU", x, f"EQU — {x.instance_label or k.split(':', 1)[1]}"))
             elif cat == "equipment":
                 item = r.get("subject") or label.split("·")[-1].strip()
                 f = next((x for k, x in instances.items() if k == f"equipment:{re.sub(r'[^a-z0-9]+', '_', item.lower()).strip('_')[:50]}"), None)
@@ -174,9 +180,15 @@ def plan(job_id: int, org_id: int) -> dict:
                 if not r.get("components"):  # with components, each is planned below with its exact source pages (no unbound twin)
                     outs.append(out("original", f"Ownership or hire evidence — {item}", "ready" if st in ei.SATISFIED else "customer",
                                     r.get("note") or "logbook, invoice or hire agreement", f"/jobs/{job_id}/evidence"))
-            if not outs and not r.get("subject"):  # a scored parameter: the forms that answer it
+            jv_only = (r.get("clause") or {}).get("condition") == "joint_venture"
+            if not outs and jv_only and getattr(responses.get("bidder_structure"), "value", None) == "sole":
+                outs.append(out("rule", "Asked of joint ventures only: not applicable to this sole bid", "ready",
+                                "the bidder structure is sole (Stage A)", f"/jobs/{job_id}"))
+            if not outs:  # nothing planned yet (a scored parameter, an 'other' criterion): the forms its category answers with
                 from .requirements import category_of
-                pc = cat or category_of(text)
+                pc = category_of(text) if cat in (None, "other") else cat
+                if pc is None and re.search(r"non-?\s*perform", text, re.I):
+                    pc = "litigation"  # history of non-performing contracts: answered on CON-2 with the litigation history
                 if pc == "personnel":
                     outs.append(form_out("PER-1", by_key.get("PER-1"), "PER-1 — key personnel schedule (one row per role)"))
                 elif pc == "experience" and re.search(r"on-?\s*going", text, re.I):

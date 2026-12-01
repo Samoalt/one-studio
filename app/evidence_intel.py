@@ -833,9 +833,9 @@ def obligations(s, job: Job) -> tuple[list[dict], dict]:
     before = list(rows)
     for d in reg.get("deliverables") or []:
         rx = next(x for k, _n, x in treq.DELIVERABLES if k == d["key"])
-        if any(re.search(rx, r["text"] or "", re.I) for r in before):
-            continue
         wf = "pricing" if d["key"] == "boq" else "technical"
+        if any(re.search(rx, r["text"] or "", re.I) or (r.get("clause") or {}).get("workflow") == wf for r in before):
+            continue  # the register already routes this to the same studio (a scored technical criterion, a BoQ requirement)
         text = f"{d['name']} (the tender asks: \"{d['text']}\")"
         rows.append(dict(key=digest("dlv", job.tender_id, d["key"]), label=d["name"], stage="qualification", text=text, page=d["page"],
                          document_id=d.get("document_id"), clause=dict(parse_clause(d["name"]), workflow=wf), category=None,

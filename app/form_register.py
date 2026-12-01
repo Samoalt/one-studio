@@ -150,14 +150,16 @@ def classify(forms: list[Form], pages_by_doc: dict, reg: dict) -> dict:
     # one form per canonical key: the copy in the tender forms section, then the one with most fields, then the first
     groups: dict = {}
     for f in forms:
-        if out[f.id][0] == "bidder_form":
+        # 2.0: a copy another authority has already set aside (superseded by a validated template, revised) can never be
+        # the one kept - otherwise the template is kept out in its favour and neither is used
+        if out[f.id][0] == "bidder_form" and (f.status == "active" or (f.status_reason or "").startswith(PREFIX)):
             groups.setdefault(out[f.id][2], []).append(f)
     for key, fs in groups.items():
         if len(fs) < 2:
             continue
         def rank(f):
             sec = section_of(secs.get(f.document_id) or {}, f.page_start or 0)
-            return (sec != "forms", -len(f.fields or []), f.page_start or 0, f.id)
+            return (sec != "forms", not getattr(f, "template_family", None), -len(f.fields or []), f.page_start or 0, f.id)
         keep = sorted(fs, key=rank)[0]
         for f in fs:
             if f.id != keep.id:

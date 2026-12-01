@@ -98,8 +98,11 @@ def apply_templates(tender_id: int) -> dict:
         docs = s.query(Document).filter_by(owner_type="tender", owner_id=tender_id).all()
         pages = [(d.id, n + 1, t) for d in docs for n, t in enumerate(d.pages or [])]
         runs = tender.sections or []
-        applied = {f.template_family: f for f in s.query(Form).filter(Form.job_id.is_(None)).filter_by(tender_id=tender_id, status="active").all()
-                   if f.template_family}
+        # a template form the form register set aside as 'another copy' is still applied (the register decides which copy is
+        # kept); it is never applied a second time
+        applied = {f.template_family: f for f in s.query(Form).filter(Form.job_id.is_(None)).filter_by(tender_id=tender_id).all()
+                   if f.template_family and (f.status == "active" or (f.status == "duplicate" and
+                                                                       (f.status_reason or "").startswith("Form register: another copy")))}
         existing = set(applied)
         located = []
         for t in TEMPLATES:
@@ -147,7 +150,12 @@ def apply_templates(tender_id: int) -> dict:
                 overlaps = f.document_id == d and f.page_start <= end and f.page_end >= p
                 same_code = _norm_code(f.code.split("#")[0]) == _norm_code(t["family"]) or \
                     _norm_code(f.title) == _norm_code(t["title"])
-                if overlaps and f.status == "active":
+                from .form_register import canonical
+                theirs = canonical(f.code or "", f.title or "", f.family)
+                other_family = theirs and _norm_code(theirs) != fam and any(_norm_code(x["family"]) == _norm_code(theirs) for x in TEMPLATES)
+                if overlaps and f.status == "active" and not other_family:
+                    # 2.0: a form of ANOTHER prescribed family sharing the page (PER-1 ends where PER-2 starts) is never
+                    # superseded by this template: page overlap is not identity
                     ai_labels += [fl.label for fl in f.fields]
                     f.status, f.status_reason = "duplicate", f"Superseded by validated template {t['family']} ({VERSION})"
                     report["superseded"].append(f.code)

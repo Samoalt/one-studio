@@ -74,10 +74,17 @@ def required_instances(s, job: Job, tf: dict) -> dict[str, list[tuple[str, str]]
         if c.category == "equipment":
             q = (c.rule or {}).get("quantity")
             items.append((f"equipment:{_slug(c.subject)}", c.subject.strip() + (f" (required: {q})" if q else "")))
-    if not items:  # 1.9: the equipment the tender's own technical scoring lists (one EQU per item)
-        from . import requirements as treq
-        for e in treq.read_tender(s, job.tender_id)["equipment"]:
-            items.append((f"equipment:{_slug(e['item'])}", e["item"]))
+    # 1.9 / 2.0: the equipment the tender's own technical scoring lists (one EQU per item). A generic criterion ("Contractor's
+    # equipment") names no item: the scoring's items replace it; specific criteria are kept and the scoring adds the rest
+    from . import requirements as treq
+    from .binding import same_equipment
+    scored = treq.read_tender(s, job.tender_id)["equipment"]
+    generic = re.compile(r"^\s*(?:the\s+)?(?:contractor'?s?\s+|key\s+|major\s+)?(?:equipment|plant|machinery)(?:\s+(?:and|&)\s+\w+)?\s*(?:\(required.*\))?$", re.I)
+    if scored:
+        items = [it for it in items if not generic.match(it[1])]
+        for e in scored:
+            if not any(same_equipment(lab, e["item"]) for _k, lab in items):
+                items.append((f"equipment:{_slug(e['item'])}", e["item"]))
     dedupe = lambda xs: list({k: (k, lab) for k, lab in reversed(xs)}.values())[::-1]  # noqa: E731
     return {"PER-2": dedupe(roles), "EQU": dedupe(items)}
 

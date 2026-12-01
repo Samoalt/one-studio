@@ -278,6 +278,9 @@ def equipment(pages: list[str]) -> list[dict]:
         if b:
             item = readable(b.group(1)).strip(" .;:")
             item = re.sub(r"\(any\s*\d+\s*x\s*\d+\s*mrk\s*each\)", "", item, flags=re.I).strip()
+            # 'Evidence of ownership or hire of metal scaffolding' asks for the scaffolding: the item is the equipment
+            item = re.sub(r"^(?:evidence|proof)\s+of\s+(?:ownership|lease|hire)(?:\s+(?:or|and|/)\s+(?:ownership|lease|hire))*\s+of\s+", "", item, flags=re.I)
+            item = item[:1].upper() + item[1:]
             if 3 <= len(item) <= 90 and item.lower() not in {x["item"].lower() for x in out}:
                 out.append(dict(item=item, page=pg))
     return out

@@ -509,3 +509,31 @@ The Kajiado tender PDF (528 pages) and the Costs Handbook (Central) were run thr
 - SQLite: 184 passed, 1 skipped.
 - Independent assurance: 105 OK.
 - Synthetic construction: 22/22.
+
+## 19. A1 – requirement-to-form coverage (real workspaces, deterministic replay)
+
+Measured by replaying the exported Nyamache (job 4) and Kajiado (job 2) workspaces into a private local database from the original
+PDFs (company data kept outside Git). No AI was called; every figure below is deterministic.
+
+**Root cause (universal, not tender-specific).** Two engines set each other's forms aside. The template engine superseded the AI's
+transcription with the validated template; the form register then saw both as copies and kept the AI copy (more fields), so
+neither stayed active. PER-1 was also superseded by the PER-2 template because they shared a page.
+
+**Fixes.**
+- Form register: only active forms, or copies the template engine itself set aside, compete; a validated template outranks a copy with more fields.
+- Template engine: never supersedes a form whose canonical family is another known template family.
+- Instances: a generic equipment criterion ("Contractor's equipment") expands to the items the scoring lists.
+- Draft plan: a scored or "other" criterion without an output is routed by category (non-performance → CON-2 with litigation history); a joint-venture-only requirement is not applicable to a sole bid; a register row already routed to the technical/pricing studio is not duplicated as a deliverable.
+
+| Measure | Nyamache before | after | Kajiado before | after |
+|---|---|---|---|---|
+| Active forms | 22 | 36 | 18 | 25 |
+| Fields | 364 | 560 | 271 | 341 |
+| Filled fields | 113 | 186 | 166 | 212 |
+| Studio form gaps | 25 | 0 | 4 | 0 |
+| Requirement coverage | – | 100% | 86.7% | 100% |
+
+Remaining system gaps (4 per tender) are the technical documents, absent only because technical revisions are not part of the replay.
+Regression: `tests/test_znyamache_forms.py::test_a_validated_template_and_the_copy_it_superseded_never_set_each_other_aside`
+fails on 354af4b and passes now. SQLite 185 passed / 1 skipped; PostgreSQL 185 / 1; QS 65; independent assurance 105; synthetic
+construction lab 22/22 (offline resume, no AI). R-01 (intermittent PostgreSQL assembly) remains open.

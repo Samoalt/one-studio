@@ -12,7 +12,7 @@ import tests.test_pipeline  # noqa: F401
 from app import form_register as fr, template_engine as te
 from app.db import session_scope
 from app.form_templates import TEMPLATES
-from app.models import Company, Document, Form, Tender
+from app.models import Company, Document, Field, Form, Tender
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 PAGES = json.loads(gzip.open(os.path.join(FIX, "nyamache_tender_pages.json.gz"), "rt").read())
@@ -188,3 +188,54 @@ def test_draft_plan_answers_every_requirement_and_separates_customer_work_from_s
     page = c.get(f"/jobs/{jid}/plan").text
     assert "What the draft will contain" in page and "Studio gap" in page and "Needs you" in page
     assert c.get(f"/jobs/{jid}/plan.json").json()["measures"]["coverage"] == 100.0
+
+
+def test_a_validated_template_and_the_copy_it_superseded_never_set_each_other_aside():
+    """Real-world qualification A1 (Nyamache live, 25 production gaps): the template engine superseded the AI's copy, the
+    form register then kept that superseded copy and set the template aside - no PER-1, EQU, ELI-1.1, CON-2, EXP-4.2(a),
+    CBQ or Form of Tender was left active. A PER-1 sharing page 42 with PER-2 was also 'superseded' by PER-2. And a
+    generic 'Contractors equipment' criterion hid the eight items the scoring lists."""
+    from app import instances
+    from app.form_register import canonical
+    from app.models import Criterion, Job
+    org = _own_org()
+    with session_scope() as s:
+        co = Company(org_id=org, name="Cycle Benchmark Builders Ltd")
+        t = Tender(org_id=org, title="Nyamache cycle benchmark", reference="2682756-2026/2027", version=1, status="analysed")
+        s.add_all([co, t])
+        s.flush()
+        d = Document(owner_type="tender", owner_id=t.id, filename="nyamache.pdf", path="/none", sha256="5" * 64, pages=PAGES,
+                     page_count=len(PAGES), status="extracted")
+        s.add(d)
+        s.flush()
+        live = [("FORMEQU", "FORMEQU: EQUIPMENT", 40, 41), ("FORMPER-1", "Contractor's Representative and Key Personnel Schedule", 42, 42),
+                ("FORMPER-2", "Resume and Declaration-Contractor's Representative and Key Personnel", 43, 44),
+                ("FORMELI-1.1", "Tenderer Information Form", 45, 45),
+                ("FORMCON-2#2", "Historical Contract Non-Performance, Pending Litigation and Litigation History", 47, 48),
+                ("FORMEXP-4.2(a)", "Specific Construction and Contract Management Experience", 54, 55),
+                ("FORMOFTENDER", "FORM OF TENDER (Amended and issued pursuant to PPRA CIRCULAR No. 02/2022)", 58, 60),
+                ("tenderers_eligibility_confidential", "TENDERER'S ELIGIBILITY-CONFIDENTIAL BUSINESS QUESTIONNAIRE", 62, 65)]
+        for code, title, a, b in live:
+            fm = Form(tender_id=t.id, code=code, title=title, document_id=d.id, page_start=a, page_end=b, status="active")
+            s.add(fm)
+            s.flush()
+            for i in range(30):  # the AI's copies carry many fields: 'most fields' must not beat a validated template
+                s.add(Field(form_id=fm.id, order=i, field_key=f"{code}/f{i}", label=f"Field {i}", field_type="text", source_class="company"))
+        s.add(Criterion(tender_id=t.id, category="equipment", subject="Contractors equipment", requirement="Contractors equipment", rule={}))
+        j = Job(company_id=co.id, tender_id=t.id, company_master_version=1, tender_version=1, spend_limit_usd=5.0, office={})
+        s.add(j)
+        s.flush()
+        tid, jid = t.id, j.id
+    for _ in range(2):  # and stays so on every refresh
+        te.apply_templates(tid)
+        fr.apply(tid)
+    instances.compile_instances(jid)
+    with session_scope() as s:
+        act = {}
+        for f in s.query(Form).filter(Form.tender_id == tid, Form.job_id.is_(None), Form.status == "active"):
+            act.setdefault(canonical(f.code or "", f.title or "", f.template_family or f.family), []).append(f)
+        for fam in ("PER-1", "PER-2", "EQU", "ELI-1.1", "CON-2", "EXP-4.2(a)", "CBQ", "FORM OF TENDER"):
+            assert len(act.get(fam) or []) == 1, (fam, [(f.code, f.status_reason) for f in act.get(fam) or []])
+            assert act[fam][0].template_family, fam                                       # the validated template is the one used
+        equ = [f for f in s.query(Form).filter_by(tender_id=tid, status="active") if f.code.split("#")[0] == "EQU" and f.job_id in (None, jid)]
+        assert len(equ) == 8 and "Metal scaffolding" in {f.instance_label for f in equ}
