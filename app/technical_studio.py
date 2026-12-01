@@ -419,7 +419,7 @@ def _mock_document(user: str) -> dict:
             "requirement_ids": [r["id"] for r in inp["requirements"] if inp["kind"] in r.get("documents", [])][:5]}
 
 
-def queue(job_id: int, org_id: int, actor: str, base_revision: int | None) -> int:
+def queue(job_id: int, org_id: int, actor: str, base_revision: int | None, mode: str | None = None) -> int:
     with session_scope() as s:
         if s.query(Task).filter(Task.job_id == job_id, Task.kind == "technical_propose", Task.status.in_(["pending", "running"])).first():
             raise Conflict("The Technical Agent is already working on this proposal")
@@ -431,7 +431,8 @@ def queue(job_id: int, org_id: int, actor: str, base_revision: int | None) -> in
         row = latest(s, job_id)
         if (row.revision if row else None) != base_revision:
             raise Conflict("The proposal changed since you opened it: reload")
-        t = Task(job_id=job_id, kind="technical_propose", payload=dict(org_id=org_id, actor=actor, base=base_revision))
+        t = Task(job_id=job_id, kind="technical_propose", payload=dict(org_id=org_id, actor=actor, base=base_revision,
+                                                                       mode="programme" if mode == "programme" else "documents"))
         s.add(t)
         s.flush()
         return t.id
@@ -483,7 +484,15 @@ def propose_task(task, progress=None) -> dict:
         row = latest(s, jid)
         base = row.revision if row else None
         model = json.loads(json.dumps(row.model)) if row else eng.seed(ctx)
-        if row and not any(a.get("edited") for a in model["activities"]):
+        # 2.0: documents and programme are regenerated separately. With a settled programme (every line in one package,
+        # every package with a method and a duration, the same bill) a regeneration rewrites the documents only: the
+        # canonical activities, quantities, durations and dependencies are carried unchanged. The programme is recalculated
+        # only when asked (mode 'programme') or when it is not settled - and then passes the coherence checks first.
+        narrative_only = bool(row) and p.get("mode") != "programme" and eng.programme_settled(model, ctx)
+        frozen = eng.programme_digest(model) if narrative_only else None
+        if narrative_only:
+            pass
+        elif row and not any(a.get("edited") for a in model["activities"]):
             # nothing in the work packages is a person's: rebuild them from the bill with the current rules (e.g. the
             # preliminaries as one time-related package), keeping the calendar and any edited documents
             fresh = eng.seed(ctx)
@@ -542,7 +551,7 @@ def propose_task(task, progress=None) -> dict:
         return llm.call(name="technical_packages", version="4.3", system=SYSTEM, user=json.dumps(inp, default=str),
                         schema=_schema_packages(), level=3, mock=_mock_packages, job_id=jid, task_id=task.id)
 
-    todo = [a for a in model["activities"] if not a.get("edited") and not a.get("spans")]
+    todo = [] if narrative_only else [a for a in model["activities"] if not a.get("edited") and not a.get("spans")]
     for i in range(0, len(todo), 12):
         if progress:
             progress(f"Technical Agent: work packages {i + 1}–{min(i + 12, len(todo))} of {len(todo)}")
@@ -563,13 +572,14 @@ def propose_task(task, progress=None) -> dict:
                 if q.get("id") in by and not by[q["id"]].get("edited"):
                     apply(q, by[q["id"]])
     # 2.0: each package agrees with its own basis and method before anything is sequenced or written (deterministic)
-    eng.cohere(model, ctx)
+    if not narrative_only:
+        eng.cohere(model, ctx)
     by = {a["id"]: a for a in model["activities"]}
     # pass 3: the overall sequence (buildings, structure before services, services before finishes, testing last)
     if progress:
         progress("Technical Agent: overall sequence")
     work = [a for a in model["activities"] if not a.get("spans")]
-    seq = llm.call(name="technical_sequence", version="4.3",
+    seq = {"links": []} if narrative_only else llm.call(name="technical_sequence", version="4.3",
                    system=SYSTEM + "\nYou now see every work package with its duration and logic. Add the predecessor links "
                                    "needed for a credible overall sequence within the working days available: site works and "
                                    "substructure first, structure before walling and roofing, building services after structure and "
@@ -591,7 +601,7 @@ def propose_task(task, progress=None) -> dict:
     # pass 4: the programme must fit the time for completion. The engine measures it; when it overruns, the agent is shown
     # the critical path and asked to re-plan the links (overlaps, parallel buildings, services alongside the trades). A
     # re-plan is kept only if the engine confirms it is shorter (deterministic check, at most 2 attempts).
-    for attempt in range(2):
+    for attempt in range(0 if narrative_only else 2):
         try:
             res = eng.examine(model, ctx)
         except ValueError:
@@ -637,7 +647,7 @@ def propose_task(task, progress=None) -> dict:
     for a in model["activities"]:
         if not a.get("edited"):
             a.pop("logic_notes", None)
-    if contract:
+    if contract and not narrative_only:
         try:
             eng.fast_track(model, ctx, contract)
         except ValueError:
@@ -646,8 +656,10 @@ def propose_task(task, progress=None) -> dict:
     kinds = [k for k in dict.fromkeys(CORE_DOCUMENTS + [d for d in ctx["required_documents"] if d in eng.DOCUMENTS])
              if k not in ("programme", "resources") and k not in edited_docs]
     # 2.0: the documents are written from the canonical revision - durations, logic and each line's own duration as the
-    # engine holds them - and each records what it was written against (stale-document safeguard)
-    eng.cohere(model, ctx)
+    # engine holds them - and each records what it was written against (stale-document safeguard). A recalculated
+    # programme passes the coherence checks here, before any document is written from it.
+    if not narrative_only:
+        eng.cohere(model, ctx)
     lines_ = {str(b["id"]): b for b in ctx["boq"]}
     summary = [dict(id=a["id"], title=a["title"][:90], duration_working_days=a.get("duration_days"),
                     after=[x["id"] if isinstance(x, dict) else x for x in a.get("predecessors") or []],
@@ -715,7 +727,9 @@ def propose_task(task, progress=None) -> dict:
     coverage.update(packages_needing_method=len(todo), packages_complete=len(todo) - len(left),
                     incomplete=[a["id"] for a in left])
     model["agent_coverage"] = coverage
-    rev = save(jid, p["org_id"], model, "Technical Agent", base, origin="agent", ctx=None)
+    if narrative_only and eng.programme_digest(model) != frozen:
+        raise RuntimeError("Document regeneration changed the programme: nothing saved (the canonical revision stands)")
+    rev = save(jid, p["org_id"], model, "Technical Agent", base, origin="agent-documents" if narrative_only else "agent", ctx=None)
     return {"revision": rev, "packages": len(model["activities"]), "documents": len(model["documents"]), "coverage": coverage,
             "complete": not left}
 

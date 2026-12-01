@@ -387,3 +387,30 @@ Note on that re-observation: the priced run's QS job lives in the user's QS cont
   - independent blocking findings;
   - AI cost from the usage ledger.
 - Every result is reviewed against the PDF a person can read. A score is never a certification.
+
+## 16. Documents and programme regenerated separately
+
+**Verified regression (15ff299, revision 3):** the documents regeneration rebuilt the work packages from the bill and re-planned them. The corrected 30-day programme (earthworks 12 → concrete 14 → backfilling 4) became 23 days with no backfilling package, while page 29 still sequenced backfilling after concrete.
+
+**Fix (existing workflow, no new engine):**
+- `technical.programme_settled`: the same bill, every line in exactly one package, and every package with a method statement and a duration.
+- **Documents (default).** With a settled programme, *Rewrite the documents (programme kept)* skips every planning pass (packages, sequence, compression, fast-track) and writes the documents only. It carries the canonical activities, quantities, durations and dependencies unchanged. A guard compares the programme digest before and after: if anything changed, nothing is saved and the canonical revision stands. The new revision's origin is `agent-documents`.
+- **Programme (deliberate, `mode=programme`).** *Recalculate the programme and documents* re-plans what a person has not edited. The coherence checks run before any document is written from it.
+- An unsettled programme (bill changed, a line unmapped, a package without method or duration) is always recalculated.
+- **Revision control:** the generate request must name the revision on screen.
+- `curing_unstated` and `equipment_unallocated` remain explicit technical review items.
+
+**Regression tests** (`tests/test_ztechnical_regeneration.py`; real QS engine on the lab bill, mock Technical Agent, no paid call):
+- A documents regeneration keeps the corrected backfilling package and its dependency on the concrete package, its documents are not stale, and curing stays flagged. On the previous code this test fails exactly as the live run did.
+- A programme recalculation passes coherence before its documents are written.
+- The digest guard refuses to save a documents regeneration that changed the programme.
+
+**Results:**
+- The resumed live database still scores 22/22, with no AI.
+- Suites:
+  - SQLite: 181 passed, 1 skipped.
+  - PostgreSQL: 181 passed, 1 skipped.
+  - QS: 63 passed.
+  - Independent assurance: 98 OK.
+- R-01 remains open.
+- Per the product owner, no further paid synthetic run was made to demonstrate this.

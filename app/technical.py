@@ -623,6 +623,20 @@ def cohere(model: dict, ctx: dict) -> list[dict]:
     return notes
 
 
+def programme_settled(model: dict, ctx: dict) -> bool:
+    """A programme that only its documents need rewriting for: the same bill (no line added or removed), every line in
+    exactly one package, and every work package with a method statement and a duration."""
+    _, changes = reconcile(model, ctx)
+    if changes["added"] or changes["removed"]:
+        return False
+    lines = {str(b["id"]) for b in ctx.get("boq") or [] if b.get("kind") != "percent"}
+    seen = [str(x) for a in model.get("activities") or [] for x in a.get("boq_ids") or []]
+    if sorted(seen) != sorted(lines):
+        return False
+    return all(str(a.get("methodology") or "").strip() and (a.get("duration_days") not in (None, "") or a.get("productivity"))
+               for a in model.get("activities") or [] if not a.get("spans"))
+
+
 def programme_digest(model: dict) -> str:
     """What a narrative document is written against: every work package's lines, duration and logic."""
     return digest(sorted((str(a["id"]), a.get("duration_days"), sorted(map(str, a.get("boq_ids") or [])),

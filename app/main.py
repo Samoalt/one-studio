@@ -1070,9 +1070,9 @@ async def technical_save(request: Request, jid: int):
 
 
 @app.post("/jobs/{jid}/technical/generate")
-def technical_generate(request: Request, jid: int, revision: str = F("")):
+def technical_generate(request: Request, jid: int, revision: str = F(""), mode: str = F("")):
     try:
-        ts.queue(jid, request.state.org_id, _user(request), int(revision) if revision.isdigit() else None)
+        ts.queue(jid, request.state.org_id, _user(request), int(revision) if revision.isdigit() else None, mode or None)
     except ValueError as e:
         return back(f"/jobs/{jid}/technical?err=" + quote(str(e)))
     return back(f"/jobs/{jid}/technical?msg=" + quote("The Technical Agent is drafting the proposal; this page refreshes itself"))

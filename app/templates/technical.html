@@ -21,7 +21,9 @@
 
 <div class="card row" style="gap:10px;flex-wrap:wrap">
   <form method="post" action="/jobs/{{job.id}}/technical/generate"><input type="hidden" name="revision" value="{{ st.revision or '' }}">
-    <button {{ 'disabled' if not c.boq }}>{{ 'Draft with the Technical Agent' if not st.revision else 'Redraft what you have not edited' }}</button></form>
+    <button {{ 'disabled' if not c.boq }}>{{ 'Draft with the Technical Agent' if not st.revision else 'Rewrite the documents (programme kept)' }}</button></form>
+  {% if st.revision %}<form method="post" action="/jobs/{{job.id}}/technical/generate"><input type="hidden" name="revision" value="{{ st.revision }}"><input type="hidden" name="mode" value="programme">
+    <button class="secondary" {{ 'disabled' if not c.boq }} title="Re-plans durations and logic you have not edited; checked for coherence before the documents are rewritten">Recalculate the programme and documents</button></form>{% endif %}
   <a class="btn secondary" href="/jobs/{{job.id}}/technical/proposal">Open the proposal document</a>
   <a class="btn secondary" href="/jobs/{{job.id}}/technical/proposal.pdf" target="_blank">Proposal (PDF)</a> · <a href="/jobs/{{job.id}}/technical/programme.xlsx">Programme (Excel)</a> · <a href="/jobs/{{job.id}}/technical/export">Full pack (.zip)</a>
   <span class="small muted">{% if not c.boq %}No bill of quantities read from the tender yet: the work packages come from it. Drafting reads it; pricing is not needed first.{% elif c.qs.source == 'structural' %}Bill: read from the tender, not priced yet (costs follow once priced) · contract period: {{ c.completion_period or 'not read from the tender' }}{% else %}Bill: QS run {{ c.qs.run_id }}{{ ' (approved)' if c.qs.approved else ' (not approved yet)' }} · contract period: {{ c.completion_period or 'not read from the tender' }}{% endif %}</span>
