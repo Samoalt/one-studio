@@ -83,8 +83,20 @@ demoOffice = () => auth('login');
 resetDemo = () => auth('login');
 
 /* ---------------------------------------------------------------- profile */
+function appearanceRow(env, label, def) {
+  let a = {}; try { a = JSON.parse(localStorage.getItem('studio.appearance') || '{}'); } catch (e) { /* defaults */ }
+  const v = a[env] || def;
+  return `<div class="field"><label for="ap-${env}">${label}</label><select id="ap-${env}" onchange="setAppearance('${env}',this.value)">${[['dark', 'Dark'], ['light', 'Light'], ['system', 'Match device']].map(([k, l]) => `<option value="${k}" ${v === k ? 'selected' : ''}>${l}${k === def ? ' (default)' : ''}</option>`).join('')}</select></div>`;
+}
+function setAppearance(env, value) {
+  window.__setAppearance(env, value);
+  if (env === 'studio') window.__appearance('studio');
+  const f = document.getElementById('officeFrame');   // the office frame follows at once, without losing its page
+  try { if (env === 'office' && f && f.contentWindow && f.contentWindow.__appearance) f.contentWindow.__appearance('office'); } catch (e) { /* next page */ }
+  if (env === 'office') { let o = value; if (o === 'system') o = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; document.documentElement.dataset.officeTheme = o; }
+}
 profileSettings = function () {
-  modal(`<h2>Your profile</h2><p class="muted">${esc(ME?.user?.email || '')} · ${esc(ME?.user?.role || '')} · ${esc(org)}</p><div class="row" style="margin-top:14px"><button onclick="closeModal();office('/organisation')">Organisation & team</button><div class="spacer"></div><button class="primary" onclick="signOut()">Sign out</button></div>`);
+  modal(`<h2>Your profile</h2><p class="muted">${esc(ME?.user?.email || '')} · ${esc(ME?.user?.role || '')} · ${esc(org)}</p><h3 style="margin-top:14px">Appearance</h3>${appearanceRow('studio', 'Studio', 'dark')}${appearanceRow('office', 'Your Office', 'light')}<div class="row" style="margin-top:14px"><button onclick="closeModal();office('/organisation')">Organisation & team</button><div class="spacer"></div><button class="primary" onclick="signOut()">Sign out</button></div>`);
 };
 async function signOut() { await fetch('/logout', { credentials: 'same-origin' }); location.href = '/'; }
 
@@ -269,7 +281,7 @@ function addDocs() {
 async function uploadDocs() {
   const fd = new FormData(); fd.append('target', $('docTarget').value);
   [...$('docFiles').files].forEach(f => fd.append('files', f, f.name));
-  try { await API.form(`/api/v2/projects/${active.id}/documents`, fd); closeModal(); CACHE = {}; refresh(false); } catch (e) { fail(e); }
+  try { await API.form(`/api/v2/projects/${active.id}/documents`, fd); closeModal(); CACHE = {}; ASSESS = null; toast('Added: Studio is reading it and will reassess this tender'); refresh(false); } catch (e) { fail(e); }
 }
 const load = async (k, url) => { if (!CACHE[k] || Date.now() - CACHE[k].t > 8000) CACHE[k] = { t: Date.now(), v: await API.get(url) }; return CACHE[k].v; };
 const officeLink = (path, label) => `<button onclick="office('${path}')">${label} ↗</button>`;
@@ -279,12 +291,53 @@ function panelLive() {
   const p = LIVE;
   if (tab === 'Progress') {
     const st = p.steps || [], done = st.filter(x => ['done', 'skipped'].includes(x.status)).length, cur = st.find(x => x.status === 'running') || st.find(x => x.status === 'needs_you');
-    return `<div class="card"><div class="eyebrow">${p.status === 'running' ? 'Compiling your response' : p.status === 'ready' ? 'Ready for your review' : p.status === 'paused' ? 'Paused' : 'Waiting for you'}</div><h1>${esc(cur ? cur.title : 'Your working response is ready')}</h1><p class="muted">${esc(cur ? cur.detail : 'Inspect the working tender page by page, then resolve what the examiner found.')}</p><div class="bar"><i style="width:${done / 9 * 100}%"></i></div><p class="muted">${done} of 9 steps complete</p></div>${p.needs.length ? `<h3 style="margin-top:22px">Needs you</h3><div class="card" style="padding:4px 20px">${p.needs.map(n => `<div class="item row"><span class="spacer">${esc(n.item)}</span><button onclick="goto('${STEP_TAB[n.step]}')">Resolve</button></div>`).join('')}</div>` : ''}<h3 style="margin-top:22px">Outputs</h3><div class="grid">${['Tender', 'Requirements', 'Forms', 'Commercial', 'Technical', 'Submission'].map(t => { const s = st.find(x => STEP_TAB[x.key] === t && x.key !== 'evidence'); return `<div class="card"><strong>${t}</strong><p class="muted">${esc(s ? s.detail || s.status : 'Not started')}</p><button onclick="goto('${t}')">Inspect</button></div>`; }).join('')}</div>`;
+    return `<div id="assess">${ASSESS && ASSESS.pid === active.id ? ASSESS.html : '<div class="card assess"><div class="eyebrow">Studio\'s assessment</div><p class="muted">Studio is assessing this tender against your company\'s information and evidence…</p></div>'}</div><div class="card"><div class="eyebrow">${p.status === 'running' ? 'Compiling your response' : p.status === 'ready' ? 'Ready for your review' : p.status === 'paused' ? 'Paused' : 'Waiting for you'}</div><h1>${esc(cur ? cur.title : 'Your working response is ready')}</h1><p class="muted">${esc(cur ? cur.detail : 'Inspect the working tender page by page, then resolve what the examiner found.')}</p><div class="bar"><i style="width:${done / 9 * 100}%"></i></div><p class="muted">${done} of 9 steps complete</p></div>${p.needs.length ? `<h3 style="margin-top:22px">Needs you</h3><div class="card" style="padding:4px 20px">${p.needs.map(n => `<div class="item row"><span class="spacer">${esc(n.item)}</span><button onclick="goto('${STEP_TAB[n.step]}')">Resolve</button></div>`).join('')}</div>` : ''}<h3 style="margin-top:22px">Outputs</h3><div class="grid">${['Tender', 'Requirements', 'Forms', 'Commercial', 'Technical', 'Submission'].map(t => { const s = st.find(x => STEP_TAB[x.key] === t && x.key !== 'evidence'); return `<div class="card"><strong>${t}</strong><p class="muted">${esc(s ? s.detail || s.status : 'Not started')}</p><button onclick="goto('${t}')">Inspect</button></div>`; }).join('')}</div>`;
   }
   return `<div class="card"><p class="muted">Loading…</p></div>`;
 }
+/* UX03 in Studio: the tender assessed against what the company has supplied so far - what is satisfied, what mandatory and
+   qualification evidence is missing, what to supply next - with compiling, eligibility and final submission kept apart.
+   Re-assessed after every document or record; refreshed in place (cached between AutoCompile updates, never blanked). */
+let ASSESS = null;
+const li = (a, b) => `<div class="item"><strong>${esc(a)}</strong>${b ? `<br><small class="muted">${esc(b)}</small>` : ''}</div>`;
+async function fillAssess(force) {
+  if (!active || tab !== 'Progress') return;
+  const pid = active.id;
+  if (!force && ASSESS && ASSESS.pid === pid && Date.now() - ASSESS.at < 20000) return;
+  let d;
+  try { d = await API.get(`/api/v2/projects/${pid}/readiness`); } catch (e) { return; }
+  let html;
+  if (d.state !== 'assessed') {
+    html = `<div class="card assess"><div class="eyebrow">Studio's assessment</div><p class="muted">${esc(d.note || 'Assessing…')}</p></div>`;
+  } else {
+    const st = (ok, label, note) => `<div class="assess-gate ${ok ? 'ok' : 'open'}"><small>${label}</small><strong>${ok ? '✓ ' : ''}${esc(note)}</strong></div>`;
+    const comp = d.compile, el = d.eligibility, sub = d.submission;
+    html = `<div class="card assess"><div class="eyebrow">Studio's assessment</div>
+      <h2>${d.satisfied_count} of ${d.requirements} requirements already satisfied by what you have supplied</h2>
+      <p class="muted">${d.records} company record(s) so far${Object.keys(d.sources || {}).length ? ' (' + Object.entries(d.sources).map(([k, n]) => n + ' ' + k).join(', ') + ')' : ''}. Studio never waits for a complete profile: every document or detail you add is assessed again.</p>
+      <div class="assess-gates">
+        ${st(comp.ready, 'Working draft', comp.ready ? 'Can be compiled now' : comp.note)}
+        ${st(el.met, 'Eligibility to bid', el.met ? 'All requirements met' : `${el.mandatory_open} mandatory · ${el.qualification_open} qualification open`)}
+        ${st(sub.ready, 'Final submission', sub.ready ? 'No open items' : 'Not yet')}
+      </div>
+      <p class="muted" style="margin-top:10px">${esc(el.note)} ${esc(sub.note)}</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin:6px 0 14px">${comp.ready ? '<button class="primary" onclick="compileNow()">Compile a working draft now</button>' : ''}<button onclick="addDocs()">＋ Add a document</button>${officeLink('/companies', 'Enter details in Your office')}</div>
+      ${d.decisions?.length ? `<div class="warn" style="margin:4px 0 12px"><strong>${esc(d.partial_note)}</strong>${d.decisions.map(x => `<div class="field" style="margin-top:8px"><label>${esc(x.text)}</label>${x.options?.length ? `<select data-q="${x.id}"><option value="">Choose…</option>${x.options.map(o => `<option value="${esc(o.value ?? o[0])}">${esc(o.label ?? o[1])}</option>`).join('')}</select>` : `<input data-q="${x.id}" placeholder="${esc(x.suggested || '')}">`}</div>`).join('')}<button class="primary" onclick="sendAnswers().then(() => fillAssess(true))">Save and reassess</button></div>` : ''}
+      ${d.next.length ? `<h3>Most valuable next</h3><div class="assess-list">${d.next.map(n => li(n.what[0].toUpperCase() + n.what.slice(1), n.why)).join('')}</div>` : ''}
+      ${d.missing.length ? `<details ${d.missing.length <= 4 ? 'open' : ''}><summary><h3 style="display:inline">Missing for eligibility (${d.missing_count})</h3></summary><div class="assess-list">${d.missing.map(m => li(`${m.label}: ${m.text}`, m.needs.map(x => x.what + (x.why ? ' — ' + x.why : '')).join(' · '))).join('')}</div></details>` : ''}
+      ${d.satisfied.length ? `<details><summary><h3 style="display:inline">Already satisfied (${d.satisfied_count})</h3></summary><div class="assess-list">${d.satisfied.map(x => li(`${x.label}: ${x.text}`, x.how)).join('')}</div></details>` : ''}
+      ${d.unlocked.length ? `<details><summary><h3 style="display:inline">What your information unlocked</h3></summary><div class="assess-list">${d.unlocked.map(u => li(u.source, `${u.fields} field(s) filled${u.requirements.length ? ' · evidences ' + u.requirements.join(', ') : ''}`)).join('')}</div></details>` : ''}
+    </div>`;
+  }
+  ASSESS = { pid, html, at: Date.now() };
+  if (active && active.id === pid && tab === 'Progress' && $('assess')) { $('assess').innerHTML = html; decorate($('assess')); }
+}
+async function compileNow() {
+  try { const r = await API.form(`/api/v2/projects/${active.id}/compile`, {}); toast(`Compiling working draft (revision ${r.revision}) with what you have supplied so far`); } catch (e) { fail(e); }
+}
 async function fillPanel() {
-  const el = $('panel'); if (!el || tab === 'Progress') return;
+  const el = $('panel'); if (!el) return;
+  if (tab === 'Progress') { fillAssess(false); return; }
   const pid = active.id, t = tab;
   try {
     const html = await ({ Submission: subPanel, Tender: tenderPanel, Company: companyLive, Requirements: reqPanel, Forms: formsPanel, Commercial: comPanel, Technical: techPanel, Examiner: examPanel, Execution: execPanel, Instructions: instrPanel }[t] || (async () => ''))();

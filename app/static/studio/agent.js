@@ -43,7 +43,7 @@
     if (!bar) {
       bar = document.createElement('div'); bar.id = 'agent-done';
       bar.setAttribute('role', 'status');
-      bar.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:12px;z-index:70;background:#ecfdf3;border:1px solid #12b76a;border-radius:12px;padding:10px 14px;box-shadow:0 6px 20px rgba(0,0,0,.1)';
+      bar.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:12px;z-index:70;background:var(--pass-bg,#ecfdf3);color:var(--pass-fg,#1F6B3D);border:1px solid var(--pass-mark,#12b76a);border-radius:12px;padding:10px 14px;box-shadow:var(--shadow-pop,0 6px 20px rgba(0,0,0,.1))';
       document.body.appendChild(bar);
     }
     bar.innerHTML = '<b>Finished:</b> ' + op.title + ' &nbsp; <a class="btn sm" href="' + op.link + '">' + op.review + ' →</a>';

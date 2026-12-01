@@ -769,3 +769,61 @@ These rules apply to both the workspace panel and the office-wide floating panel
 Rendered with a headless browser (active, idle strip, collapsed-and-navigated). Test: `test_ux05_finished_work_folds_to_a_strip_and_problems_stay_open`.
 
 Regression: SQLite 203 passed, 1 skipped. No server, task or QS change in this step.
+
+## 24. Final real-world qualification findings against 9956f91 (commit 0112b59)
+
+All four are universal fixes, not tender-specific.
+
+1. **Nyamache programme missing, Gantt only.** A re-pricing added bill lines; reconciliation put them into new packages that
+   had no duration yet, and `technical.examine` then dropped the whole schedule. Now a package without a duration is kept off
+   the programme and flagged "no duration yet"; the programme and documents for everything else are produced.
+2. **Nyamache empty `phased_cost`.** Same root cause. The cost of unscheduled packages is shown on its own line, and the
+   snapshot says why when a cash flow is empty.
+3. **Kajiado completion certificates "ready" from the incorporation date.** `draft_plan.experience_outputs` separates
+   company age (EXP-4.1, from the certificate of incorporation), general experience and specific completion evidence
+   (EXP-4.2). Company age never satisfies a completion-certificate output, so page 39 maps to incorporation only.
+4. **Kajiado grand summary missing the 7.5% contingency; phasing reconciled to the subtotal only.** Commercial additions
+   (contingency) are explicit reserves. They print on the grand summary between the subtotal and the total and are never
+   spread into activities. The cost reconciliation is: phased + unscheduled + reserves + tax = QS total, and it is flagged
+   when it does not agree. Kajiado (local replay): 367,703,348.08 phased + 27,577,751.11 reserve = 395,281,099.19.
+
+Regenerating the two submissions needs the deployed database; no paid AI is required (deterministic refresh, QS re-run
+offline, technical recohere, compile).
+
+## 25. UX06 dual environment and UX03 in Studio
+
+**UX06 (design language).**
+- Studio uses the dark palette (#141D1A / #202C27 / #26362E, text #F0F4F1 / #A5B6AF, accent #C0E3D0, borders #34433D).
+  The token set is shared with the Office's dark option (`[data-theme="dark"]` in `tokens.css` and `studio.css`).
+- Your Office stays light; its layouts are unchanged.
+- Defaults are Studio dark and Office light. Customers can change either (Studio → profile → Appearance, or the Office
+  sidebar's Appearance control). The choice is stored as `studio.appearance` and applied by an inline script before first
+  paint. The `html` background is set at the same moment and the office frame carries the office's colour, so there is no
+  white flash.
+- Documents are never re-themed: page images, PDF previews, thumbnails and generated submission themes keep white paper.
+- The UX05 agent panels use the shared variables, so they follow the environment. The office-wide dock is also shown in
+  Studio (its preference script now lives in `agent-prefs.js`, used by both).
+- On phones the dock spans the margins and the Studio composer buttons wrap.
+
+**UX03 in Studio.** The Progress tab opens with *Studio's assessment*. It reuses `readiness`, through
+`readiness.assessment` and `GET /api/v2/projects/{pid}/readiness`, and shows:
+- what is already satisfied, and from which records;
+- what is missing for eligibility (mandatory and qualification requirements);
+- the most valuable next information, ranked by what it unlocks;
+- three separate answers: working draft (can be compiled now; never gated on a completeness percentage), eligibility to
+  bid, and final submission.
+
+It is reassessed after every document. "Compile a working draft now" calls `POST /api/v2/projects/{pid}/compile`. A partial
+reading is never shown as the assessment: while the tender is being read, the state is *assessing*. Decisions only the
+customer can make (for example the site visit) are asked inline first, then the forms' requirements are assessed. Detailed
+records and readiness diagnostics stay in the light Office.
+
+Journey test (`test_studio_assesses_a_tender_for_a_new_company_and_reassesses_as_documents_arrive`):
+- a newly registered company with no profile, through the Studio API;
+- one decision is answered, giving 10 requirements with 0 company records; a draft can be compiled and the company is not
+  eligible;
+- after one company document (CR12) is added, records come from documents and the missing items do not increase;
+- a working draft is compiled.
+
+Regression: SQLite 208 passed, 1 skipped; PostgreSQL 208 passed, 1 skipped; QS 67 passed; independent assurance 105 OK;
+synthetic construction lab PASS 22/22. Screenshots were taken for Studio and Office on desktop and mobile.

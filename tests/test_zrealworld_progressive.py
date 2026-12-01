@@ -99,3 +99,58 @@ def test_autocompile_opens_the_workspace_for_a_company_with_only_its_name():
         p = s.get(Project, pid)
         assert p.job_id, p.steps
         assert p.steps["company"]["status"] == "needs_you" and "preparing the working draft" in p.steps["company"]["detail"]
+
+
+def test_studio_assesses_a_tender_for_a_new_company_and_reassesses_as_documents_arrive():
+    """UX03 in Studio (UX06): a newly registered company with no profile picks a tender in Studio; the agent assesses it,
+    says what is satisfied and missing, what to supply next, lets the customer compile now, and reassesses after one
+    document is added. Compiling, eligibility and final submission are three separate answers."""
+    with open(os.path.join(FIX, "tender.txt"), "rb") as f:
+        r = client.post("/api/v2/projects", data={"title": "Studio journey tender", "new_company": "Fresh Start Builders Ltd", "scope": "qualify"},
+                        files=[("tender_files", ("tender.txt", f.read(), "text/plain"))])
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    a = {}
+    for _ in range(10):
+        run_pending()
+        client.get(f"/api/v2/projects/{pid}")
+        a = client.get(f"/api/v2/projects/{pid}/readiness").json()
+        if a["state"] == "assessed":
+            break
+    assert a["state"] == "assessed", a
+    assert a["records"] == 0 and a["compile"]["ready"]                         # no profile, no gate: a draft can be compiled
+    assert a["eligibility"]["met"] is False and a["missing_count"] >= 1         # eligibility is a separate answer
+    assert a["submission"]["ready"] is False and a["next"]
+    assert "percent" not in str(a["compile"]).lower()
+    if a["partial"]:  # decisions only the customer can make come first; then the full register is assessed
+        assert a["decisions"] and a["partial_note"]
+        ans = {str(x["id"]): (x["options"][0]["value"] if x["options"] and isinstance(x["options"][0], dict) else
+                              x["options"][0][0] if x["options"] else "No") for x in a["decisions"]}
+        assert client.post(f"/api/v2/projects/{pid}/answers", json={"answers": ans}).status_code == 200
+        for _ in range(8):
+            run_pending()
+            client.get(f"/api/v2/projects/{pid}")
+            a = client.get(f"/api/v2/projects/{pid}/readiness").json()
+            if a["state"] == "assessed" and not a["partial"]:
+                break
+        assert a["state"] == "assessed" and not a["partial"] and a["requirements"] > 3, a
+        assert a["compile"]["ready"] and a["eligibility"]["met"] is False and a["records"] == 0
+    first_missing = a["missing_count"]
+    with open(os.path.join(FIX, "cr12.txt"), "rb") as f:
+        r = client.post(f"/api/v2/projects/{pid}/documents", data={"target": "company"}, files=[("files", ("cr12.txt", f.read(), "text/plain"))])
+    assert r.status_code == 200
+    for _ in range(4):
+        run_pending()
+        client.get(f"/api/v2/projects/{pid}")
+    from app import preparation
+    with session_scope() as s:
+        jid = s.get(Job, a["job_id"]).id
+        c = s.get(Company, s.get(Job, jid).company_id)
+        s.get(Job, jid).company_master_version = c.master_version
+    preparation.deterministic_refresh(jid)
+    b = client.get(f"/api/v2/projects/{pid}/readiness").json()
+    assert b["records"] > 0 and b["sources"].get("read from documents", 0) > 0     # reassessed with the new document
+    assert b["missing_count"] <= first_missing
+    r = client.post(f"/api/v2/projects/{pid}/compile")
+    assert r.status_code == 200 and r.json()["revision"]
+    assert "Studio's assessment" in open(os.path.join(os.path.dirname(__file__), "..", "app", "static", "studio", "live.js")).read()

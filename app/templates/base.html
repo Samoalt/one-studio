@@ -1,6 +1,13 @@
 <!doctype html>
 {% from "_ui.html" import ic %}
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><script>/* UX06: the environment's appearance (Studio dark, Your Office light by default; the customer may override either in
+appearance preferences), set before anything is painted - no white flash, no wrong theme while navigating. */
+window.__appearance=function(env){var a={};try{a=JSON.parse(localStorage.getItem('studio.appearance')||'{}')}catch(e){}
+var t=a[env]||(env==='studio'?'dark':'light');if(t==='system')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
+var h=document.documentElement;h.dataset.theme=t;h.dataset.env=env;h.style.background=t==='dark'?'#141D1A':'#F6F7F4';return t};
+window.__setAppearance=function(env,value){var a={};try{a=JSON.parse(localStorage.getItem('studio.appearance')||'{}')}catch(e){}a[env]=value;
+try{localStorage.setItem('studio.appearance',JSON.stringify(a))}catch(e){}return a};
+window.__appearance('office');</script><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}Your office{% endblock %} · AutoBonds Studio</title>
 <link rel="icon" type="image/png" sizes="32x32" href="/static/studio/favicon-32.png"><link rel="icon" type="image/png" sizes="256x256" href="/static/studio/favicon.png"><link rel="apple-touch-icon" href="/static/studio/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/design/tokens.css">
@@ -10,16 +17,8 @@
 <link rel="stylesheet" href="/static/office.css?v={{ version }}">
 <link rel="stylesheet" href="/static/office/ui.css?v={{ version }}">
 <link rel="stylesheet" href="/static/viewer/viewer.css?v={{ version }}">
-<script>if(window.top!==window.self)document.documentElement.classList.add('embedded');
-/* UX05: the agent panels' open / collapsed choice, applied before first paint (no layout shift). A collapsed panel opens
-   again by itself only for something new: a new operation, or a new stalled / failed one. */
-window.__agentPrefs=function(scope){var K='studio.agent.prefs',p={};try{p=JSON.parse(localStorage.getItem(K)||'{}')}catch(e){}
-(scope||document).querySelectorAll('details[data-pref]').forEach(function(d){var pr=p[d.dataset.pref],open=d.dataset.default==='open';
-if(pr){var now=(d.dataset.ids||'').split(',').filter(Boolean),seen=(pr.ids||'').split(',').filter(Boolean);
-var fresh=now.some(function(x){return seen.indexOf(x)<0});open=pr.state==='open'?true:(fresh?open:false)}
-d.open=open;
-var sm=d.querySelector(':scope > summary');if(sm&&!sm._bound){sm._bound=true;sm.addEventListener('click',function(){var st=d.open?'closed':'open';
-try{var q=JSON.parse(localStorage.getItem(K)||'{}');q[d.dataset.pref]={state:st,ids:d.dataset.ids||''};localStorage.setItem(K,JSON.stringify(q))}catch(e){}})}})};</script>
+<script>if(window.top!==window.self)document.documentElement.classList.add('embedded');</script>
+<script src="/static/studio/agent-prefs.js?v={{ version }}"></script>
 <script src="/static/app.js?v={{ version }}"></script>
 <script src="/static/viewer/viewer.js?v={{ version }}" defer></script>
 </head><body>
@@ -52,7 +51,11 @@ try{var q=JSON.parse(localStorage.getItem(K)||'{}');q[d.dataset.pref]={state:st,
   <div class="o-foot">
     <a class="o-back" href="/" target="_top">{{ ic('back') }} Back to Studio</a>
     <div class="o-me"><span class="avatar">{{ (me.name or me.email)[:1]|upper }}</span><div style="min-width:0"><b>{{ me.name }}</b><small>{{ me.email }} · {{ me.role }}</small>
-      <small>Build {{ version }}{% if provider == 'mock' %} · mock model{% endif %} · <a href="/logout" target="_top">Sign out</a></small></div></div>
+      <small>Build {{ version }}{% if provider == 'mock' %} · mock model{% endif %} · <a href="/logout" target="_top">Sign out</a></small>
+      <label class="small muted" style="display:flex;gap:6px;align-items:center;margin-top:6px">Appearance
+        <select id="office-appearance" aria-label="Your Office appearance" style="width:auto;min-height:28px;padding:0 6px;font-size:12px" onchange="window.__setAppearance('office',this.value);window.__appearance('office')">
+          <option value="light">Light (default)</option><option value="dark">Dark</option><option value="system">Match device</option></select></label>
+      <script>(function(){var a={};try{a=JSON.parse(localStorage.getItem('studio.appearance')||'{}')}catch(e){}var s=document.getElementById('office-appearance');if(s)s.value=a.office||'light'})()</script></div></div>
   </div>
 </aside>
 <div class="o-main">

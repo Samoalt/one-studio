@@ -143,3 +143,36 @@ def state(s, job, plan: dict | None = None) -> dict:
                                       f"{len(blockers)} examiner finding(s) and {open_items} open item(s) before final submission."
                                       if blockers or open_items else "No open findings. Final submission is still your decision.")),
                 unlocked=unlocked(s, job, plan), next=next_best(cov, tcov, plan))
+
+
+def assessment(s, job, plan: dict) -> dict:
+    """UX03 in Studio: the tender assessed against what the company has supplied so far, in the agent's words.
+    satisfied   requirements whose every planned output is in hand (ready or prepared for confirmation)
+    missing     mandatory and qualification requirements that still need the customer, with what each needs
+    next        the information that would unlock the most outstanding requirements (next_best)
+    compile     a working draft can be compiled now (the minimum baseline only - never a completeness percentage)
+    eligibility whether the mandatory and qualification requirements are all met: a different question from compiling
+    submission  final-submission readiness: a third, separate question"""
+    st = state(s, job, plan)
+    items = [i for i in plan.get("items") or [] if i["key"] != "forms:section"]
+    sat, missing, studio = [], [], []
+    for i in items:
+        outs = i.get("outputs") or []
+        if outs and all(o["state"] in ("ready", "proposed") for o in outs):
+            sat.append(dict(label=i["label"], text=i["text"][:140], how="; ".join(o["title"] for o in outs[:3])[:200]))
+        cust = [o for o in outs if o["state"] == "customer"]
+        if cust and (i.get("stage") in ("mandatory", "qualification", "eligibility", "preliminary") or
+                     any(o["kind"] == "original" for o in cust)):
+            missing.append(dict(label=i["label"], text=i["text"][:140], stage=i.get("stage"),
+                                needs=[dict(what=o["title"], why=(o.get("why") or "")[:160]) for o in cust[:4]]))
+        if any(o["state"] == "system" for o in outs):
+            studio.append(i["label"])
+    mand = [m for m in missing if m["stage"] in ("mandatory", "eligibility", "preliminary")]
+    eligibility = dict(met=not missing, mandatory_open=len(mand), qualification_open=len(missing) - len(mand),
+                       note=("Every mandatory and qualification requirement Studio found is met by what you have supplied."
+                             if not missing else f"{len(mand)} mandatory and {len(missing) - len(mand)} qualification requirement(s) still need "
+                             "you before you are eligible to bid. You can still compile a working draft now."))
+    return dict(company=st["company"]["domains"], records=st["company"]["records"], sources=st["company"]["sources"],
+                satisfied=sat, satisfied_count=len(sat), requirements=len(items), missing=missing[:25], missing_count=len(missing),
+                studio_items=studio, next=st["next"], unlocked=st["unlocked"], compile=st["compile"], eligibility=eligibility,
+                submission=st["submission"], fields=st["tender"]["fields"])

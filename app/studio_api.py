@@ -452,6 +452,60 @@ def technical(request: Request, pid: int):
                     packages=len((row.model or {}).get("activities") or []))
 
 
+@router.get("/api/v2/projects/{pid}/readiness")
+def project_readiness(request: Request, pid: int):
+    """UX03 in Studio: the tender assessed against the company's information and evidence so far."""
+    from . import draft_plan, readiness
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            t = s.get(Tender, p.tender_id)
+            return {"state": "assessing", "note": "Studio is reading the tender" if t.status != "analysed" else
+                    "Opening the preparation workspace: the assessment follows in a moment"}
+        jid = j.id
+        intake = p.intake or {}
+        opening = j.stage == "A" and not intake.get("adopted") and "_applied" not in intake  # intake answers not applied yet
+        busy = opening or s.query(Task).filter(Task.job_id == jid, Task.status.in_(["pending", "running"]),
+                                    Task.kind.in_(["prepare_initial", "prepare_rerun", "recompile", "prepare_followup", "ingest_tender"])).count()
+    if busy:  # a partial reading is never presented as the assessment
+        return {"state": "assessing", "job_id": jid, "note": "Studio is reading the tender's requirements"}
+    plan = draft_plan.plan(jid, org)
+    from . import preparation as prep
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        out = readiness.assessment(s, job, plan)
+        decisions = []
+        if job.stage == "A":  # decisions only the customer can make; the forms' requirements follow them
+            resp = prep.latest_responses(s, jid)
+            decisions = [dict(id=q.id, text=q.text, options=q.options or [], suggested=q.suggested) for q in
+                         s.query(Question).filter(Question.job_id == jid, Question.stage == "A", Question.status.in_(["unanswered", "proposed"]))
+                         .order_by(Question.order) if prep.condition_met(q.condition, resp)]
+    return dict(out, state="assessed", job_id=jid, decisions=decisions, partial=bool(decisions),
+                partial_note=("Studio has assessed the tender's mandatory requirements. The prescribed forms and their qualification "
+                              "requirements are assessed as soon as you answer " + ("this question." if len(decisions) == 1 else "these questions."))
+                if decisions else "")
+
+
+@router.post("/api/v2/projects/{pid}/compile")
+def compile_now(request: Request, pid: int):
+    """Compile a working draft now, with whatever supported information is available (never gated on completeness)."""
+    from . import submission as sub
+    org, actor, role = _org(request)
+    _no_viewer(role)
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            raise HTTPException(409, "The preparation workspace is not open yet: Studio is still reading the tender")
+        jid = j.id
+    try:
+        data, _ = sub.examine(jid, org)
+        rid = sub.queue(jid, org, actor, sub.default_options(data))
+    except (LookupError, ValueError) as e:
+        raise HTTPException(409, str(e))
+    return {"revision": rid}
+
+
 @router.get("/api/v2/projects/{pid}/submission")
 def submission(request: Request, pid: int):
     from . import submission as sub

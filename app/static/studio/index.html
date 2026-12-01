@@ -1,14 +1,25 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><script>/* UX06: the environment's appearance (Studio dark, Your Office light by default; the customer may override either in
+appearance preferences), set before anything is painted - no white flash, no wrong theme while navigating. */
+window.__appearance=function(env){var a={};try{a=JSON.parse(localStorage.getItem('studio.appearance')||'{}')}catch(e){}
+var t=a[env]||(env==='studio'?'dark':'light');if(t==='system')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
+var h=document.documentElement;h.dataset.theme=t;h.dataset.env=env;h.style.background=t==='dark'?'#141D1A':'#F6F7F4';return t};
+window.__setAppearance=function(env,value){var a={};try{a=JSON.parse(localStorage.getItem('studio.appearance')||'{}')}catch(e){}a[env]=value;
+try{localStorage.setItem('studio.appearance',JSON.stringify(a))}catch(e){}return a};
+window.__appearance('studio');(function(){var a={};try{a=JSON.parse(localStorage.getItem('studio.appearance')||'{}')}catch(e){}
+var o=a.office||'light';if(o==='system')o=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.officeTheme=o})();</script><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AutoBonds Studio</title>
 <link rel="icon" type="image/png" sizes="32x32" href="/static/studio/favicon-32.png"><link rel="icon" type="image/png" sizes="256x256" href="/static/studio/favicon.png"><link rel="apple-touch-icon" href="/static/studio/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="/static/studio/agent-prefs.js"></script>
 <link rel="stylesheet" href="/static/studio/studio.css">
 <link rel="stylesheet" href="/static/studio/live.css">
 <link rel="stylesheet" href="/static/viewer/viewer.css">
-</head><body class="entry-mode"><div id="entry"></div><header class="top"><div class="brand" onclick="home()"><img src="/static/studio/logo.png" alt="AutoBonds"><span>Studio</span></div><span id="crumb" class="muted">Tender office</span><div class="spacer"></div><div class="mode-switch" role="group" aria-label="Workspace"><button id="modeStudio" class="selected" onclick="showStudio()">✦ Studio</button><button id="modeOffice" onclick="office()">Your office</button></div><button class="profile-button" onclick="profileSettings()" title="Your profile"><span class="avatar" id="profileInitial">S</span><span class="profile-name" id="profileName">Samo</span></button></header><div id="app"></div><iframe id="officeFrame" title="Your office" hidden></iframe><div id="overlay" class="overlay hidden" onclick="if(event.target===this)closeModal()"><div class="modal" id="modal"></div></div><script src="/static/studio/journey.js"></script>
+</head><body class="entry-mode"><div id="entry"></div><header class="top"><div class="brand" onclick="home()"><img src="/static/studio/logo.png" alt="AutoBonds"><span>Studio</span></div><span id="crumb" class="muted">Tender office</span><div class="spacer"></div><div class="mode-switch" role="group" aria-label="Workspace"><button id="modeStudio" class="selected" onclick="showStudio()">✦ Studio</button><button id="modeOffice" onclick="office()">Your office</button></div><button class="profile-button" onclick="profileSettings()" title="Your profile"><span class="avatar" id="profileInitial">S</span><span class="profile-name" id="profileName">Samo</span></button></header><div id="app"></div><iframe id="officeFrame" title="Your office" hidden></iframe><div id="overlay" class="overlay hidden" onclick="if(event.target===this)closeModal()"><div class="modal" id="modal"></div></div><div id="agent-root" data-job="" data-active="1"><div id="agent-dock"></div></div>
+<script src="/static/studio/journey.js"></script>
 <script src="/static/studio/live.js"></script>
 <script src="/static/viewer/viewer.js"></script>
 <script>boot();</script>
+<script src="/static/studio/agent.js" defer></script>
 </body></html>

@@ -16,14 +16,18 @@
   color-scheme:light;
 }
 [data-theme="dark"]{
-  --paper:#0B1512;--surface:#12201B;--surface-muted:#1A2B25;--surface-inverse:#EEF3F0;
-  --line:#24372F;--line-control:#6E7D76;--ink:#EEF3F0;--ink-soft:#C8D4CF;--ink-muted:#9FB2AA;--ink-inverse:#0F1F1A;
-  --bond-green-text:#7FD69A;--studio-teal-text:#6CCDE6;--focus:#6CCDE6;
-  --pass-bg:#163325;--pass-fg:#8FE0A6;--pass-mark:#4FC478;
-  --fail-bg:#3A1D17;--fail-fg:#FF9C85;--fail-mark:#F0694B;
-  --review-bg:#3A2E10;--review-fg:#FFD27A;--review-mark:#E8AE2A;
-  --autobonds-bg:#10303A;--autobonds-fg:#8FD9EE;--missing-mark:#9FB2AA;
-  --inv-soft:#3F4B45;--inv-line:#C9D3CE;--inv-raise:#DDE6E1;
-  --shadow-pop:0 12px 32px rgba(0,0,0,.45);
+  /* UX06 Studio palette: #141D1A background, #202C27 surfaces, #26362E elevated, #F0F4F1 text, #A5B6AF secondary,
+     #C0E3D0 accent, #34433D borders - no pure black, restrained saturation */
+  --paper:#141D1A;--surface:#202C27;--surface-muted:#26362E;--surface-inverse:#C0E3D0;
+  --line:#34433D;--line-control:#5A6B64;--ink:#F0F4F1;--ink-soft:#D3DED9;--ink-muted:#A5B6AF;--ink-inverse:#141D1A;
+  --bond-green:#7FD69A;--bond-green-text:#9FE3B3;--studio-teal:#C0E3D0;--studio-teal-text:#C0E3D0;--focus:#C0E3D0;
+  --pass-bg:#1D3A2B;--pass-fg:#A7E8BC;--pass-mark:#62C988;
+  --fail-bg:#43231C;--fail-fg:#FFB4A3;--fail-mark:#F0795D;
+  --review-bg:#3F3315;--review-fg:#FFD98A;--review-mark:#E8B53C;
+  --autobonds-bg:#1F3A35;--autobonds-fg:#C0E3D0;--missing-mark:#A5B6AF;
+  --inv-soft:#A5B6AF;--inv-line:#34433D;--inv-raise:#26362E;
+  --shadow-pop:0 12px 32px rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.3);
   color-scheme:dark;
 }
+
+html{background:var(--paper)}
