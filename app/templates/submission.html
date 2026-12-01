@@ -17,7 +17,7 @@
   </form>
   <span class="small muted grow">A new revision from the current records and the current application ({{ current_build }}). No AI, no approval needed; earlier revisions are kept. <a href="/jobs/{{ job.id }}">Refresh intelligence</a> (AI) stays on the job page.</span>
 </div></div>{% endif %}
-{% if busy %}<div class="notice info">{{ ic('refresh') }}<div>Assembling revision {{ revision.id }} — {{ (tasks[0].progress if tasks and tasks[0].progress and not tasks[0].progress.startswith('{') else 'placing every page in the tender\'s order') }}. This page refreshes itself.</div></div>{% endif %}
+{% if busy %}<div class="notice info">{{ ic('refresh') }}<div>Assembling revision {{ revision.id }} — {{ (tasks[0].progress if tasks and tasks[0].progress and not tasks[0].progress.startswith('{') else 'placing every page in the tender\'s order') }}. Live progress is shown in the Studio panel; the result appears here when it finishes.</div></div>{% endif %}
 {% if revision and revision.error %}<div class="notice bad">{{ ic('alert') }}<div><b>Studio could not assemble this revision</b> (processing problem, not missing information): {{ revision.error[:300] }}</div></div>{% endif %}
 
 <div class="toolbar">

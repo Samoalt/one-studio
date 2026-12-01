@@ -17,7 +17,7 @@ import httpx
 
 from .config import settings
 from .db import session_scope
-from .models import Document, Job, QsRun, Question, RateBook
+from .models import Task, Document, Job, QsRun, Question, RateBook
 
 REVIEW_STATUSES = "market,closest,none,policy"
 STATUS_GROUP = {  # INTEGRATION.md colours
@@ -186,9 +186,47 @@ def approved_run(s, job_id: int) -> QsRun | None:
     return s.query(QsRun).filter(QsRun.job_id == job_id, QsRun.approved_at.isnot(None)).order_by(QsRun.approved_at.desc()).first()
 
 
+class AlreadyPricing(ValueError):
+    pass
+
+
+def reconcile_runs(s, job_id: int | None = None) -> int:
+    """A pricing run is 'pending' or 'running' only while its task is: when the task failed, was lost or finished
+    without saving, the run says so (failed, with the reason) instead of showing 'pricing' for ever. Returns the number
+    of runs corrected."""
+    q = s.query(QsRun).filter(QsRun.status.in_(["pending", "running"]))
+    if job_id:
+        q = q.filter(QsRun.job_id == job_id)
+    fixed = 0
+    for run in q.all():
+        tasks = [t for t in s.query(Task).filter(Task.job_id == run.job_id, Task.kind == "qs_price").order_by(Task.id.desc()).limit(50)
+                 if (t.payload or {}).get("run_id") == run.id]
+        t = tasks[0] if tasks else None
+        if t is not None and t.status in ("pending", "running"):
+            if t.status == "pending" and t.attempts and run.status == "running":
+                run.status = "pending"  # waiting to be retried
+            continue
+        if t is not None and t.status == "completed" and run.status != "completed":
+            run.status, run.error = "failed", "The pricing step finished without saving a result: price again"
+        elif t is None:
+            run.status, run.error = "failed", "No pricing step exists for this run (it was lost): price again"
+        elif t.status in ("failed", "blocked_budget"):
+            last = (t.error or "").strip().splitlines()[0] if t.error else ""
+            run.status, run.error = "failed", f"Pricing stopped after {t.attempts} attempt(s): {last[:240] or 'see the task log'}"
+        else:
+            continue
+        fixed += 1
+    return fixed
+
+
 def start_pricing(job_id: int, rate_book_id: int, region: str | None, document_id: int, user: str | None,
                   policy: dict | None = None) -> int:
     from .preparation import enqueue
+    with session_scope() as s:
+        reconcile_runs(s, job_id)
+        busy = s.query(QsRun).filter(QsRun.job_id == job_id, QsRun.status.in_(["pending", "running"])).order_by(QsRun.id.desc()).first()
+        if busy:  # one pricing at a time per tender: a second request never starts a duplicate
+            raise AlreadyPricing(f"Pricing run {busy.id} is already in progress for this tender")
     with session_scope() as s:
         run = QsRun(job_id=job_id, rate_book_id=rate_book_id, region=region or None, document_id=document_id,
                     created_by=user, action="price")
@@ -213,12 +251,15 @@ def price_task(task, progress=None) -> dict:
         run.status = "running"
         doc_path, doc_name, rb_path, rb_name, region = doc.path, doc.filename, rb.path, rb.filename, run.region
     if progress:
-        progress("Pricing the bills of quantities")
+        size = os.path.getsize(doc_path) if os.path.exists(doc_path) else 0
+        progress(f"Sending the tender ({size // 1024:,} KB) and the rate book{f' ({region} rates)' if region else ''} to the QS engine")
     import json as _json
     data = {"region": region} if region else {}
     if task.payload.get("policy"):
         data["policy"] = _json.dumps(task.payload["policy"])
     try:
+        if progress:
+            progress("QS engine: reading the bills, matching each line to the rate book and reconciling the totals")
         with open(doc_path, "rb") as d, open(rb_path, "rb") as r:
             ans = _call("POST", "/v1/boq/price", timeout=1800, data={**data, **_key()},
                         files={"tender_pdf": (doc_name, d, "application/pdf"), "rate_library": (rb_name, r)}).json()
@@ -231,6 +272,8 @@ def price_task(task, progress=None) -> dict:
         with session_scope() as s:
             s.get(QsRun, run_id).error = str(e)
         raise  # the worker retries
+    if progress:
+        progress("Saving the priced bill")
     with session_scope() as s:
         _apply(s.get(QsRun, run_id), ans)
     return {"total": ans["summary"].get("total")}

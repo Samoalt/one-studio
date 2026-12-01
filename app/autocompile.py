@@ -77,7 +77,11 @@ def advance(pid: int, _depth: int = 0) -> dict:
     out = _advance(pid, later)
     if later and _depth < 4:
         for fn in later:
-            fn()
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001  (e.g. a pricing already in progress: never a duplicate, never a crash)
+                if e.__class__.__name__ != "AlreadyPricing":
+                    raise
         return advance(pid, _depth + 1)
     return out
 
@@ -251,7 +255,11 @@ def _later_steps(s, p, j, t, c, mark, later):
     elif not boq:
         mark("pricing", "skipped", "This tender has no bill of quantities to price.")
     elif run and run.status in ACTIVE:
-        mark("pricing", "running", "Matching the bill's items to your rate book and market references.")
+        mark("pricing", "running", f"Pricing run {run.id}{f' ({run.region} rates)' if run.region else ''}: matching the bill's items to your rate book.")
+    elif run and run.status == "failed" and not qsmod.approved_run(s, j.id):
+        # a stopped pricing is reported with its reason and never restarted automatically in a loop
+        mark("pricing", "failed", f"Pricing run {run.id} stopped: {(run.error or 'see the pricing workspace')[:200]}. Try again from the "
+             "pricing workspace or the Studio panel.", ["Price the BoQ again"])
     elif run and run.status == "completed":
         appr = qsmod.approved_run(s, j.id)
         txt = f"Priced: {qsmod.format_kes(run.total)}" if str(qsmod.format_kes(run.total)).startswith("KES") else f"Priced: KES {qsmod.format_kes(run.total)}" if run.total is not None else "Priced"

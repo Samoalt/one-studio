@@ -687,3 +687,66 @@ R-01 remains open.
 
 Construction turnover stays withheld without evidence. Missing contractor evidence and equipment commitments remain
 customer dependencies (RB-07 to RB-09). RB-05 is settled by the handbook's classification: S. Rift for Kajiado, Western for Nyamache.
+
+## 22. D1 reworked after UX review, and the pricing lifecycle (operational reliability)
+
+### What kept the Kajiado BoQ "processing" (found by inspection and reproduced locally)
+
+1. **The QS engine priced on its event loop.** `/v1/boq/price` ran the whole pricing inside an `async` handler, so its worker answered nothing else until the pricing finished.
+   - Reproduced locally: during a 29.5-second pricing of the Kajiado PDF, `/health` timed out after 5 seconds.
+   - Consequences in Docker:
+     - the container's healthcheck (5 s) fails;
+     - Studio's `qs.available()` (3 s) reports the engine down;
+     - item reads time out;
+     - with two uvicorn workers, every second request lands on the blocked one.
+   - **Fixed:** pricing and every reprice run in a thread pool. `/health` now answers in 0.03 s during a pricing.
+2. **A run could stay "pending/running" forever.** Only an engine refusal set a run to failed. A timeout, a lost task or a final failure left the run "running", which kept the QS page and AutoCompile saying "Pricing…" and disabled the Price button.
+   - **Fixed:** `qs.reconcile_runs` runs after every task, on every page and on the activity endpoint. A run is pending/running only while its task is; otherwise it is failed, with the task's own reason.
+3. **Liveness was guessed from the start time.** A task "running" for 30 minutes was requeued even if its worker was alive and still waiting on the engine (HTTP timeout 30 min × 3 attempts), and a dead task stayed invisible for 30 minutes.
+   - **Fixed:** the worker records a heartbeat every 20 s while a task runs (`Task.heartbeat_at`, added automatically to existing databases).
+     - A task is shown as stalled after 3 minutes without one, and is reclaimed by the worker.
+     - A long task that is alive is never reclaimed.
+4. **Duplicates were possible.** A second "Price BoQ" queued a second run.
+   - **Fixed:**
+     - pricing refuses a second run while one is pending/running for the tender;
+     - queued ingestion and preparation steps are not queued twice;
+     - "Try again" never duplicates a queued retry;
+     - processing buttons disable on the first click.
+5. **AutoCompile restarted a failed pricing automatically.** This could loop.
+   - **Fixed:** a failed run is reported with its reason and a "Price the BoQ again" action, and is never restarted on its own.
+
+The customer's own deployed state could not be inspected from here. The read-only check in the reply lists the last pricing tasks and runs.
+
+### The agent panel (D1, replacing the status strip)
+
+**On every workspace page:** a prominent "Studio is working on this tender" panel shows each operation with:
+- its meaningful stages, taken from the step's own progress reports (no simulated percentages);
+- the backend's start time, live elapsed time and last sign of life;
+- a "Now running" section kept separate from the previous result, which stays on screen until the new one finishes;
+- the outputs finished earlier that still wait for review.
+
+**On every other page:** a dock carries the office's operations across companies and tenders.
+
+**States:**
+- queued;
+- running;
+- stalled (no sign of life for 3 minutes; restarted automatically, or "Try again");
+- retrying (attempt n of m, with the reason);
+- failed (Studio's own processing, never the customer's task; "Try again");
+- completed (a direct review link, plus a completion bar on the page that started it).
+
+**Updates in place:** `/api/activity` re-renders the panel without reloading. The page-wide 4-second meta refresh is removed, so a workspace is never blanked while it refreshes.
+
+Rendered with a headless browser for review. Tests: `tests/test_zrealworld_activity.py` covers states, stages, previous result, stall, retry and no duplicates, run reconciliation and heartbeat reclaim.
+
+### Regression
+
+| Suite | Result |
+|---|---|
+| SQLite | 202 passed, 1 skipped |
+| PostgreSQL | 202 passed, 1 skipped |
+| QS engine | 67 passed |
+| Independent assurance | 105 OK |
+| Synthetic construction lab | 22/22 (offline resume) |
+
+R-01 remains open.

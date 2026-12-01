@@ -1,5 +1,6 @@
 """ONE STUDIO web application (FastAPI + server-rendered pages) on the Forms Lab knowledge core."""
 import json
+from datetime import datetime, timezone
 import os
 import re
 from urllib.parse import quote
@@ -72,6 +73,13 @@ def page(request, name, **ctx):
                     from . import activity
                     ctx["ws"]["activity"] = activity.job_activity(_s, _j)
                     ctx["ws_tab"] = office.ws_tab_of(request.url.path)
+            try:  # D1: every page carries Studio's operations for this office (the dock), and keeps them current
+                from . import activity as _act, qs as _qs
+                _qs.reconcile_runs(_s)
+                _ops = _act.operations(_s, st.org_id, office.scope_of(request))
+                ctx["agent"] = dict(ops=_ops, summary=_act.summary(_ops), job=jid or "")
+            except Exception:  # noqa: BLE001  (a status panel never takes a page down)
+                ctx["agent"] = None
     ctx.update(request=request, provider=settings.llm_provider, version=VERSION, build_name=BUILD_NAME,
                me={"name": getattr(st, "user_name", None), "email": getattr(st, "user_email", None),
                    "org": getattr(st, "org_name", None), "role": getattr(st, "role", None)})
@@ -367,6 +375,43 @@ def _question_view(s, job_id):
     return view, responses, keyed_inputs
 
 
+@app.get("/api/activity")
+def api_activity(request: Request, job: int | None = None):
+    """D1: Studio's operations for this office (and, with job=, the workspace panel), rendered for in-place updates."""
+    from . import activity, office, qs as qsm
+    with session_scope() as s:
+        qsm.reconcile_runs(s)
+        ops = activity.operations(s, request.state.org_id, office.scope_of(request))
+        out = dict(server_now=datetime.now(timezone.utc).isoformat(), ops=ops, summary=activity.summary(ops))
+        mod = templates.env.get_template("_agent.html").make_module({"request": request})
+        out["dock"] = str(mod.dock(ops, job))
+        if job:
+            j = s.get(Job, job)
+            if j and office.job_allowed(s, j, office.scope_of(request)) and s.get(Company, j.company_id).org_id == request.state.org_id:
+                out["panel"] = str(mod.job_panel(activity.job_activity(s, j)))
+                out["summary"]["active"] = out["summary"]["active"] or sum(o["state"] in ("running", "queued", "stalled", "retrying")
+                                                                          for o in activity.job_activity(s, j)["ops"])
+    return JSONResponse(json.loads(json.dumps(out, default=str)))
+
+
+@app.post("/tasks/{tid}/retry")
+def task_retry(request: Request, tid: int):
+    """D1 recovery: a failed or stalled step queued again by a member (never a duplicate)."""
+    from . import activity
+    if request.state.role == "viewer":
+        raise HTTPException(403)
+    try:
+        with session_scope() as s:
+            activity.retry(s, request.state.org_id, tid, _user(request) or "a member")
+    except ValueError as e:
+        if request.headers.get("x-requested-with"):
+            return JSONResponse({"error": str(e)}, status_code=409)
+        raise HTTPException(409, str(e))
+    if request.headers.get("x-requested-with"):
+        return JSONResponse({"ok": True})
+    return back(request.headers.get("referer") or "/office")
+
+
 @app.get("/jobs/{jid}/advanced", response_class=HTMLResponse)
 def job_page(request: Request, jid: int, tab: str = "prepare", status: str = ""):
     with session_scope() as s:
@@ -648,7 +693,10 @@ def qs_price(request: Request, jid: int, rate_book_id: int = F(...), region: str
             return back(f"/jobs/{jid}/qs")
     with session_scope() as s:
         policy = pricelib.engine_policy(s, request.state.org_id)
-    qs.start_pricing(jid, rate_book_id, region, document_id, _user(request), policy)
+    try:
+        qs.start_pricing(jid, rate_book_id, region, document_id, _user(request), policy)
+    except qs.AlreadyPricing:
+        pass  # one pricing at a time: the page shows the one in progress
     return back(f"/jobs/{jid}/qs")
 
 
@@ -744,7 +792,7 @@ async def qs_market_research(request: Request, jid: int):
         pricelib.research(jid, request.state.org_id, _user(request), ids)
     except (ValueError, qs.QsUnavailable) as e:
         return back(f"/jobs/{jid}/qs/market?err=" + quote(str(e)))
-    return back(f"/jobs/{jid}/qs/market?msg=" + quote("Market search started: identical lines are searched once. This page refreshes itself."))
+    return back(f"/jobs/{jid}/qs/market?msg=" + quote("Market search started: identical lines are searched once. This page updates every few seconds."))
 
 
 @app.get("/jobs/{jid}/qs/actions.json")
@@ -1080,7 +1128,7 @@ def technical_generate(request: Request, jid: int, revision: str = F(""), mode: 
         ts.queue(jid, request.state.org_id, _user(request), int(revision) if revision.isdigit() else None, mode or None)
     except ValueError as e:
         return back(f"/jobs/{jid}/technical?err=" + quote(str(e)))
-    return back(f"/jobs/{jid}/technical?msg=" + quote("The Technical Agent is drafting the proposal; this page refreshes itself"))
+    return back(f"/jobs/{jid}/technical?msg=" + quote("The Technical Agent is drafting the proposal; live progress is in the Studio panel"))
 
 
 @app.post("/jobs/{jid}/technical/approve")

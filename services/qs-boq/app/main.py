@@ -13,6 +13,8 @@ import os
 import re
 import time
 import uuid
+
+from starlette.concurrency import run_in_threadpool
 from collections import Counter
 
 import pymupdf as fitz
@@ -207,8 +209,10 @@ async def boq_price(tender_pdf: UploadFile = File(...), rate_library: UploadFile
     comp = await company_rates.read() if company_rates else None
     overrides = _json(rate_overrides, "rate_overrides")
     try:
-        outs, report = run(data, lib_bytes, lib_name, tender_pdf.filename or "tender.pdf", overrides, region, comp,
-                           company_rates.filename if company_rates else None, _json(policy, "policy"), remember=remember)
+        # the pricing is CPU work: run it off the event loop so /health and the item reads of other requests are answered
+        # while a large bill is priced (before, one pricing blocked this worker's every request until it finished)
+        outs, report = await run_in_threadpool(run, data, lib_bytes, lib_name, tender_pdf.filename or "tender.pdf", overrides, region, comp,
+                                               company_rates.filename if company_rates else None, _json(policy, "policy"), remember=remember)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
     job = uuid.uuid4().hex
@@ -243,7 +247,7 @@ async def boq_reprice(job: str, rate_overrides: str = Form(...), remember: bool 
     """QS rates / rate-book choices from Studio. Keeps earlier overrides on the job, re-prices, and (by default)
     learns the new decisions so the same wording is priced the same way on future tenders."""
     _auth(x_api_key)
-    new, report = _rerun(job, _json(rate_overrides, "rate_overrides"), remember, full=full)
+    new, report = await run_in_threadpool(_rerun, job, _json(rate_overrides, "rate_overrides"), remember, full=full)
     return _answer(new, report, previous=job, learned=report["learned_now"])
 
 
@@ -317,7 +321,7 @@ async def boq_market_prices(job: str, body: dict = Body(..., examples=[{"prices"
         accepted[it["id"]] = dict({k: v for k, v in p.items() if k != "item_id"}, source="market")
     if not accepted:
         raise HTTPException(422, {"accepted": 0, "rejected": rejected})
-    new, report = _rerun(job, accepted, remember=False)
+    new, report = await run_in_threadpool(_rerun, job, accepted, remember=False)
     return _answer(new, report, previous=job, accepted=len(accepted), rejected=rejected)
 
 
@@ -452,7 +456,7 @@ async def agent_apply(job: str, body: dict = Body(default={}), x_api_key: str | 
                                                              "spec_refs", "proposal_id")}} for i in ids if i in props}
     if not ov:
         raise HTTPException(422, "No proposals to apply")
-    new, report = _rerun(job, ov, remember=False)
+    new, report = await run_in_threadpool(_rerun, job, ov, remember=False)
     _copy_agent(job, new)
     return _answer(new, report, previous=job, applied=len(ov))
 
@@ -482,7 +486,7 @@ async def agent_accept(job: str, body: dict = Body(...), x_api_key: str | None =
             dec[i] = {"rate": p["rate"], "note": note + " | " + " + ".join(f"{c['code']} x {c['qty']:g}" for c in cs)}
     if not dec:
         raise HTTPException(422, "None of the item_ids has a proposal")
-    new, report = _rerun(job, dec, remember=bool(body.get("remember", True)) and not any(c.get("market_evidence") for i in dec for c in props[i]["components"]))
+    new, report = await run_in_threadpool(_rerun, job, dec, remember=bool(body.get("remember", True)) and not any(c.get("market_evidence") for i in dec for c in props[i]["components"]))
     _copy_agent(job, new)
     acc = j.load("accepted.json", {})
     acc.update({i: {"proposal": props[i], "at": time.strftime("%Y-%m-%dT%H:%M:%S")} for i in dec})
@@ -585,7 +589,7 @@ async def market_accept(job: str, body: dict = Body(..., examples=[{"item_id": "
         raise HTTPException(422, "No market price to accept for this line")
     if iid not in {i["id"] for i in j.report["items"]}:
         raise HTTPException(422, "unknown item_id")
-    new, report = _rerun(job, {iid: ov}, remember=False)
+    new, report = await run_in_threadpool(_rerun, job, {iid: ov}, remember=False)
     nj = Job(_dir(new))
     nm = nj.load("market.json", {})
     nm.setdefault(iid, {"item_id": iid, "candidates": []})["chosen"] = chosen
@@ -618,7 +622,7 @@ async def market_policy(body: dict = Body(..., examples=[{"supply_only_uplift_pc
     if body.get("job"):
         ids = [i["id"] for i in _report(body["job"])["items"] if i["status"] == "market"]
         if ids:
-            new, report = _rerun(body["job"], {}, remember=False, force_ids=ids)
+            new, report = await run_in_threadpool(_rerun, body["job"], {}, remember=False, force_ids=ids)
             out.update(_answer(new, report, previous=body["job"], repriced=len(ids)))
     return out
 

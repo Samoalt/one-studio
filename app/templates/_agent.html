@@ -1,0 +1,52 @@
+{# D1: the agent-first processing experience. Rendered on the server for the first paint (never a blank area) and
+   re-rendered by /api/activity for in-place updates (static/studio/agent.js). Times are the backend's own records:
+   data-since / data-at hold ISO timestamps, the browser only counts the seconds since them. #}
+{% macro state_chip(o) -%}
+{% set c = {'running':'working','stalled':'review','retrying':'review','queued':'neutral','failed':'fail','completed':'pass'}[o.state] %}
+<span class="chip chip-{{ c }}"><i></i>{{ {'running': o.stage, 'stalled':'Stalled', 'retrying':'Retrying', 'queued':'Queued', 'failed':'Failed', 'completed':'Completed'}[o.state] }}</span>
+{%- endmacro %}
+
+{% macro op_card(o, big=False) -%}
+<div class="agent-op agent-{{ o.state }}" data-op="{{ o.id }}" data-state="{{ o.state }}" style="border:1px solid var(--line);border-radius:12px;padding:{{ '14px 16px' if big else '10px 12px' }};margin-bottom:10px;background:var(--surface,#fff){% if o.state in ('stalled','failed') %};border-color:var(--fail-fg,#b42318){% endif %}">
+  <div class="row" style="gap:8px;align-items:baseline;flex-wrap:wrap">{{ state_chip(o) }}<b style="font-size:{{ '16px' if big else '14px' }}">{{ o.title }}</b>{% if o.where %}<span class="small muted">{{ o.where }}</span>{% endif %}</div>
+  {% if o.stages %}<ol class="agent-stages small" style="list-style:none;display:flex;gap:6px;flex-wrap:wrap;padding:0;margin:8px 0 4px">{% for label, st in o.stages %}<li style="padding:2px 8px;border-radius:999px;border:1px solid var(--line);{% if st == 'done' %}background:var(--pass-bg,#ecfdf3);{% elif st == 'current' %}background:var(--working-bg,#eef4fb);font-weight:600;{% else %}opacity:.55;{% endif %}">{{ '✓ ' if st == 'done' }}{{ label }}</li>{% endfor %}</ol>{% endif %}
+  {% if o.progress %}<div class="small" style="margin-top:4px">{{ o.progress }}</div>{% endif %}
+  <div class="small muted" style="margin-top:4px">
+    {% if o.state in ('running','stalled') and o.started_at %}Running for <b data-since="{{ o.started_at }}">…</b> · last activity <span data-ago="{{ o.last_activity_at }}">…</span> ago{% if o.attempts > 1 %} · attempt {{ o.attempts }} of {{ o.max_attempts }}{% endif %}
+    {% elif o.state in ('queued','retrying') %}Queued <span data-ago="{{ o.queued_at }}">…</span> ago
+    {% elif o.state == 'completed' and o.finished_at %}Finished <span data-ago="{{ o.finished_at }}">…</span> ago{% if o.started_at %} · took <span data-span="{{ o.started_at }}|{{ o.finished_at }}">…</span>{% endif %}
+    {% elif o.state == 'failed' %}Stopped{% if o.finished_at %} <span data-ago="{{ o.finished_at }}">…</span> ago{% endif %} after {{ o.attempts }} attempt{{ '' if o.attempts == 1 else 's' }}{% endif %}
+  </div>
+  {% if o.note %}<div class="small" style="margin-top:4px{% if o.state in ('stalled','failed') %};color:var(--fail-fg,#b42318){% endif %}">{{ o.note }}{% if o.error and o.state != 'retrying' %} <span class="muted">({{ o.error }})</span>{% endif %}</div>{% endif %}
+  {% if o.previous %}<div class="small muted" style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px">{{ o.previous }}</div>{% endif %}
+  <div class="row" style="gap:6px;margin-top:8px">
+    {% if o.state == 'completed' %}<a class="btn sm" href="{{ o.link }}">{{ o.review }} →</a>{% endif %}
+    {% if o.recover %}<form method="post" action="/tasks/{{ o.id }}/retry" data-retry><button class="btn secondary sm">Try again</button></form><a class="btn ghost sm" href="{{ o.link }}">Open</a>{% endif %}
+  </div>
+</div>
+{%- endmacro %}
+
+{% macro job_panel(act) -%}
+{% set active = act.ops|selectattr('state','in',['running','stalled','retrying','queued'])|list %}
+{% set done = act.ops|selectattr('state','in',['completed','failed'])|list %}
+<section class="agent-panel" aria-live="polite" style="margin-top:12px;border:2px solid var(--studio-teal,#0f766e);border-radius:14px;padding:14px 16px;background:var(--autobonds-bg,#f3faf8)">
+  <div class="row" style="justify-content:space-between;align-items:baseline"><h3 style="margin:0">{% if active %}Studio is working on this tender{% elif done %}Studio's latest work on this tender{% else %}Studio is ready{% endif %}</h3>
+    <span class="small muted">{% if active %}{{ active|length }} operation{{ '' if active|length == 1 else 's' }} in progress · updates here without reloading{% else %}nothing running{% endif %}</span></div>
+  {% if active %}<div class="small muted" style="margin:6px 0 8px"><b>Now running</b> — the results already on screen stay until each finishes.</div>{% for o in active %}{{ op_card(o, True) }}{% endfor %}{% endif %}
+  {% for o in done %}{{ op_card(o, not active) }}{% endfor %}
+  {% if act.awaiting %}<div class="small" style="margin-top:6px"><b>Finished earlier, waiting for your review:</b>{% for a in act.awaiting %}<div style="margin-top:4px"><a href="{{ a.link }}">{{ a.title }}</a> <span class="muted">— {{ a.detail }}</span></div>{% endfor %}</div>{% endif %}
+</section>
+{%- endmacro %}
+
+{% macro dock(all_ops, here=None) -%}
+{# on a workspace page its own operations are in the panel above: the dock carries the office's other work #}
+{% set ops = all_ops|rejectattr('job_id','equalto', here|int if here else -1)|list %}
+{% set active = ops|selectattr('state','in',['running','stalled','retrying','queued'])|list %}
+{% set attn = ops|selectattr('state','in',['failed','completed'])|list %}
+{% if active or attn %}
+<details class="agent-dock" {{ 'open' if active and not here }} style="position:fixed;right:16px;bottom:16px;z-index:60;width:380px;max-height:70vh;overflow:auto;background:var(--surface,#fff);border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 30px rgba(0,0,0,.12);padding:10px 12px">
+  <summary style="cursor:pointer;font-weight:600">{% if here %}Other tenders · {% endif %}{% if active %}Studio is working · {{ active|length }} in progress{% else %}Studio · {{ attn|length }} finished recently{% endif %}{% if ops|selectattr('state','equalto','stalled')|list %} · <span style="color:var(--fail-fg,#b42318)">stalled</span>{% endif %}{% if ops|selectattr('state','equalto','failed')|list %} · <span style="color:var(--fail-fg,#b42318)">failed</span>{% endif %}</summary>
+  <div style="margin-top:8px">{% for o in (active + attn)[:8] %}{{ op_card(o) }}{% endfor %}</div>
+</details>
+{% endif %}
+{%- endmacro %}

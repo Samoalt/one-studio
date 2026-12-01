@@ -8,7 +8,7 @@ It doesn't matter how the documents arrived (a company profile, separate certifi
 <b>Certified</b> = a Commissioner for Oaths or notary stamp was read on the pages.</p>
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
-{% if busy %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Reading newly uploaded documents… this page refreshes itself.</div>{% endif %}
+{% if busy %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Reading newly uploaded documents… live progress is in the Studio panel.</div>{% endif %}
 <div class="card"><form method="post" action="/companies/{{c.id}}/documents" enctype="multipart/form-data" class="row">
 <input type="hidden" name="next" value="/companies/{{c.id}}/vault"><input type="file" name="files" multiple accept=".pdf,.docx,.txt,.jpg,.png"><button>Upload documents</button>
 <span class="small muted">Whatever you have, in any order: a company profile, single certificates, CVs, accounts, logbooks, contracts. Only new files are read.</span></form></div>

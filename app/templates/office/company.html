@@ -11,7 +11,7 @@
     {% if me.role != 'viewer' %}<button class="btn secondary" onclick="document.getElementById('up').showModal()">{{ ic('upload') }} Upload documents</button>
     <button class="btn secondary" onclick="document.getElementById('edit').showModal()">{{ ic('pen') }} Edit company</button>{% endif %}
     <a class="btn" href="/companies/{{ c.id }}/master">Company Master {{ ic('arrow','sm') }}</a></div></div>
-{% if busy %}<div class="notice info">{{ ic('refresh') }}<div><b>Studio is reading new documents.</b> {% for t in tasks if t.status in ('pending','running') %}{{ t.progress or 'Queued' }}{% endfor %} This page refreshes itself.</div></div>{% endif %}
+{% if busy %}<div class="notice info">{{ ic('refresh') }}<div><b>Studio is reading new documents.</b> {% for t in tasks if t.status in ('pending','running') %}{{ t.progress or 'Queued' }}{% endfor %} Live progress is shown in the Studio panel; the result appears here when it finishes.</div></div>{% endif %}
 {% for t in tasks if t.status == 'failed' %}<div class="notice bad">{{ ic('alert') }}<div><b>Studio could not finish reading the documents</b> (processing problem, not missing information). {{ (t.error or '')[:200] }}</div></div>{% endfor %}
 {% if dups %}<div class="notice warn">{{ ic('alert') }}<div>{% for d in dups %}<b>{{ d.title }}.</b> {{ d.basis }} {% for u, l in (d.links|rejectattr(0, 'equalto', '/companies/%s'|format(c.id))|list)[:3] %}<a href="{{ u }}">{{ l }}</a>{{ ' · ' if not loop.last }}{% endfor %}{% if d.links|length > 4 %} · <a href="/companies">{{ d.links|length - 4 }} more</a>{% endif %}<br>{% endfor %}<a class="btn sm secondary" style="margin-top:8px" href="/reconcile">Review these records</a></div></div>{% endif %}
 

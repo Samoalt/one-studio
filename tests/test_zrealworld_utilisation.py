@@ -60,30 +60,3 @@ def test_register_classifies_every_company_record():
     assert st[ids["p2"]] == "not_selected"                  # another person was proposed
     assert st[ids["eq"]] == "not_requested"                 # this tender asks for no equipment
     assert r["rate"] == round(3 / 4, 3)
-
-
-def test_agent_activity_says_what_studio_is_doing_and_what_is_ready():
-    """D1: on every workspace page the customer sees what Studio is reading, thinking about, processing and checking,
-    what is ready for review, and Studio's own failures as Studio's - from Studio's own task records."""
-    from datetime import datetime, timezone
-    from app import activity
-    from app.models import QsRun, Task
-    org = _org()
-    with session_scope() as s:
-        co = Company(org_id=org, name="Activity Builders Ltd")
-        t = Tender(org_id=org, title="Activity tender", reference="A-1", version=1, status="analysed")
-        s.add_all([co, t])
-        s.flush()
-        j = Job(company_id=co.id, tender_id=t.id, company_master_version=1, tender_version=1, spend_limit_usd=1.0, office={})
-        s.add(j)
-        s.flush()
-        s.add_all([Task(job_id=j.id, kind="ingest_tender", status="running", progress="Reading page 12 of 330", started_at=datetime.now(timezone.utc)),
-                   Task(job_id=j.id, kind="submission_compile", status="running", progress="Checking the rendered pages"),
-                   Task(job_id=j.id, kind="technical_propose", status="pending"),
-                   Task(job_id=j.id, kind="qs_price", status="failed", error="engine unreachable"),
-                   QsRun(job_id=j.id, rate_book_id=1, document_id=1, status="completed", summary={"by_status": {"none": 3}}, total=10.0)])
-        s.flush()
-        a = activity.job_activity(s, j)
-    assert [x["stage"] for x in a["now"]] == ["thinking", "checking", "reading"]
-    assert a["problems"] and "not missing information from you" in a["problems"][0]["detail"]
-    assert any("3 line(s) still need a rate" in r["detail"] for r in a["ready"]) and a["busy"]

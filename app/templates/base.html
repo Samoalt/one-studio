@@ -10,7 +10,6 @@
 <link rel="stylesheet" href="/static/office.css?v={{ version }}">
 <link rel="stylesheet" href="/static/office/ui.css?v={{ version }}">
 <link rel="stylesheet" href="/static/viewer/viewer.css?v={{ version }}">
-{% if refresh %}<meta http-equiv="refresh" content="4">{% endif %}
 <script>if(window.top!==window.self)document.documentElement.classList.add('embedded');</script>
 <script src="/static/app.js?v={{ version }}"></script>
 <script src="/static/viewer/viewer.js?v={{ version }}" defer></script>
@@ -60,6 +59,9 @@
   <main>{% block body %}{% endblock %}</main>
   </div>
 </div></div>
+{% if agent is defined and agent %}{% from "_agent.html" import dock %}
+<div id="agent-root" data-job="{{ agent.job }}" data-active="{{ '1' if (agent.summary.active or (ws and ws.activity and ws.activity.busy) or refresh) else '0' }}"><div id="agent-dock">{{ dock(agent.ops, agent.job) }}</div></div>
+<script src="/static/studio/agent.js?v={{ version }}" defer></script>{% endif %}
 {% else %}
 <main class="bare">{% block bare %}{% endblock %}</main>
 {% endif %}

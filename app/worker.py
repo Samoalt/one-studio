@@ -1,7 +1,9 @@
 """Durable workflow manager: claims pending tasks from the database and runs them.
 
 Run with:  python -m app.worker
-Tasks survive restarts: a task left 'running' by a dead worker is reclaimed after STALE_MINUTES.
+Tasks survive restarts: a task left 'running' by a dead worker is reclaimed once its heartbeat is older than
+HEARTBEAT_STALE_MINUTES (a live worker beats every HEARTBEAT_SECONDS while a task runs, however long the task takes);
+tasks from before heartbeats are reclaimed after STALE_MINUTES.
 """
 import logging
 import os
@@ -20,6 +22,8 @@ from .models import Job, Task
 log = logging.getLogger("worker")
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
 STALE_MINUTES = 30
+HEARTBEAT_SECONDS = 20
+HEARTBEAT_STALE_MINUTES = 3
 
 
 def _handlers():
@@ -79,9 +83,14 @@ def _ingest_company(t, p):
 def claim_next() -> Task | None:
     """Safe claiming: SKIP LOCKED on Postgres; a single conditional update elsewhere."""
     with session_scope() as s:
-        stale_before = datetime.now(timezone.utc) - timedelta(minutes=STALE_MINUTES)
-        s.query(Task).filter(Task.status == "running", Task.started_at < stale_before).update(
+        now_ = datetime.now(timezone.utc)
+        stale_before = now_ - timedelta(minutes=STALE_MINUTES)
+        dead_before = now_ - timedelta(minutes=HEARTBEAT_STALE_MINUTES)
+        s.query(Task).filter(Task.status == "running", Task.heartbeat_at.is_(None), Task.started_at < stale_before).update(
             {"status": "pending", "locked_by": None}, synchronize_session=False)
+        s.query(Task).filter(Task.status == "running", Task.heartbeat_at.isnot(None), Task.heartbeat_at < dead_before).update(
+            {"status": "pending", "locked_by": None, "progress": "Recovered: the worker stopped responding; restarting this step"},
+            synchronize_session=False)
         if engine.dialect.name == "postgresql":
             row = s.execute(text(
                 "SELECT id FROM tasks WHERE status='pending' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1")).first()
@@ -96,7 +105,7 @@ def claim_next() -> Task | None:
             if not n:
                 return None
         t.status, t.locked_by = "running", WORKER_ID
-        t.started_at = datetime.now(timezone.utc)
+        t.started_at = t.heartbeat_at = datetime.now(timezone.utc)
         t.attempts += 1
         s.flush()
         s.expunge(t)
@@ -109,11 +118,33 @@ def _progress(task_id: int):
             t = s.get(Task, task_id)
             if t:
                 t.progress = msg[:300]
+                t.heartbeat_at = datetime.now(timezone.utc)
     return report
+
+
+def _heartbeat(task_id: int):
+    """While a task runs (a long external call included), the worker records that it is alive: never a progress
+    figure, only the time of its last sign of life. Returns stop()."""
+    import threading
+    stop = threading.Event()
+
+    def beat():
+        while not stop.wait(HEARTBEAT_SECONDS):
+            try:
+                with session_scope() as s:
+                    t = s.get(Task, task_id)
+                    if t is None or t.status != "running":
+                        return
+                    t.heartbeat_at = datetime.now(timezone.utc)
+            except Exception:  # noqa: BLE001
+                pass
+    threading.Thread(target=beat, daemon=True).start()
+    return stop.set
 
 
 def run_task(t: Task) -> None:
     handler = _handlers().get(t.kind)
+    stop_beat = _heartbeat(t.id)
     try:
         if handler is None:
             raise ValueError(f"Unknown task kind {t.kind}")
@@ -136,6 +167,14 @@ def run_task(t: Task) -> None:
             x.status = "pending" if x.attempts < x.max_attempts else "failed"
             if x.status == "failed" and t.job_id and t.kind not in ("submission_compile", "technical_propose"):
                 s.get(Job, t.job_id).status = "error"
+    finally:
+        stop_beat()
+    try:  # the records a task drives never stay 'running' after it stopped (a priced run, a compiled revision)
+        from . import qs
+        with session_scope() as s:
+            qs.reconcile_runs(s, t.job_id)
+    except Exception:  # noqa: BLE001
+        log.exception("reconcile runs after task %s", t.id)
     try:  # Build 6: every finished task moves the AutoCompile projects it belongs to
         from .autocompile import after_task
         after_task(t)

@@ -4,7 +4,7 @@
 
 {% if msg %}<div class="warn" style="background:var(--pass-bg);border-color:var(--pass-mark);color:var(--pass-fg)">{{msg}}</div>{% endif %}
 {% if err %}<div class="err">{{err}}</div>{% endif %}
-{% for t in st.tasks if t.status in ('pending','running') %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Technical Agent: {{ t.progress or 'queued' }} — this page refreshes itself.</div>{% endfor %}
+{% for t in st.tasks if t.status in ('pending','running') %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Technical Agent: {{ t.progress or 'queued' }} — live progress is in the Studio panel.</div>{% endfor %}
 {% for t in st.tasks[:1] if t.status in ('failed','blocked_budget') %}<div class="err">Technical Agent stopped: {{ t.error }}</div>{% endfor %}
 
 {% if st.bill_changes.added or st.bill_changes.removed %}<div class="warn">The priced bill changed since revision {{ st.revision }}: {{ st.bill_changes.added }} line(s) added to their work packages, {{ st.bill_changes.removed }} removed. Your edits are kept — save to record it.</div>{% endif %}

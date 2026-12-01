@@ -18,7 +18,7 @@ Prices found once are reused on every matching line and every future tender. Onl
 <p class="small"><b>Market search so far:</b> {{cost.searches}} search{{'es' if cost.searches != 1}} · {{ '{:,}'.format(cost.tokens) }} tokens · {{cost.web_searches}} web look-ups
 {% if cost.kes is not none %}· <b>≈ KES {{ '{:,.0f}'.format(cost.kes) }}</b>{% elif cost.usd is not none %}· <b>≈ USD {{ '%.2f'|format(cost.usd) }}</b>{% else %}<span class="muted">· cost not shown: set MARKET_PRICE_* and USD_TO_KES in .env from OpenAI's pricing</span>{% endif %}
 {% if cost.forms_usd %} · forms preparation AI: USD {{ '%.2f'|format(cost.forms_usd) }}{% endif %}</p>
-{% if busy %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Market Agent searching the web: {{poll.done or 0}} of {{poll.total or '…'}} lines. This page refreshes itself.</div>
+{% if busy %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--studio-teal);color:var(--autobonds-fg)">Market Agent searching the web: {{poll.done or 0}} of {{poll.total or '…'}} lines (reported by the agent). This page updates every few seconds.</div><script>setTimeout(function(){if(!document.querySelector("form :focus"))location.reload()},6000)</script>
 {% elif prod %}
 <form method="post" action="/jobs/{{job.id}}/qs/market/research" class="row"><button>Search the market for product lines without a price</button>
 <span class="small muted">Up to {{max_research}} searches, highest money at stake first. Identical lines are searched once, and sizes of the same product (e.g. 10A, 20A, 32A MCB) share one search. Uses the Market Agent (OpenAI web search).</span></form>{% endif %}

@@ -232,7 +232,17 @@ def stage_complete(s, job_id: int, stage: str) -> bool:
     return True
 
 
+SINGLE = {"ingest_company": ("company_id",), "ingest_tender": ("tender_id",), "prepare_initial": (), "prepare_rerun": (), "recompile": ()}
+
+
 def enqueue(s, kind: str, job_id: int | None, payload: dict | None = None) -> int:
+    """A step that is already queued and not yet started is never queued twice (a double click, a second tab, AutoCompile
+    and the customer at once): the queued task is returned instead."""
+    if kind in SINGLE:
+        keys = SINGLE[kind]
+        for t in s.query(Task).filter(Task.kind == kind, Task.status == "pending", Task.job_id.is_(None) if job_id is None else Task.job_id == job_id):
+            if all((t.payload or {}).get(k) == (payload or {}).get(k) for k in keys):
+                return t.id
     t = Task(kind=kind, job_id=job_id, payload=payload or {})
     s.add(t)
     s.flush()
