@@ -66,7 +66,7 @@ def evaluate(case, observed):
     for c in checks:
         row=counts.setdefault(c["category"],dict(passed=0,total=0))
         row["total"]+=1; row["passed"]+=int(c["passed"])
-    return dict(case_id=case["id"],passed=all(c["passed"] for c in checks),checks=checks,counts=counts)
+    return dict(case_id=case["id"],passed=all(c["passed"] for c in checks),checks=checks,counts=counts,technical_coherence=observed.get('technical_coherence', {'state':'not_run','qualified':False}))
 
 def run(observations, cases=None):
     cases=scenarios() if cases is None else cases

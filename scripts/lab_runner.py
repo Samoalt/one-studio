@@ -64,7 +64,7 @@ from app.main import app  # noqa: E402
 from app.models import Answer, Company, CompanyFact, Field, Form, Question, Response  # noqa: E402
 from app.worker import run_pending  # noqa: E402
 from independent_assurance import benchmark, laboratory
-from independent_assurance.qualification_fixes import own_content, security_conflict  # noqa: E402
+from independent_assurance.qualification_fixes import own_content, security_conflict, artifact_content, representation_keys, technical_coherence  # noqa: E402
 
 assert settings.llm_provider == ("mock" if ARGS.mode == "mocked" else "openai"), "mode and provider disagree"
 assert settings.database_url.endswith(f"{OUT}/lab.db"), "the laboratory must never use another database"
@@ -385,6 +385,7 @@ def observe(case_id, run, expected):
         if ":" in (f.decision_key or "") and _base(f.decision_key) == "key_personnel":
             form_role.setdefault(fm.id, f.decision_key.split(":", 1)[1].replace("_", " "))
     arts = []
+    technical_parts = {}
     for m in manifest["draft_pages"]:
         t, src = m["title"], m.get("source") or {}
         pages = _pages(m, vols)
@@ -403,7 +404,10 @@ def observe(case_id, run, expected):
         if mc:
             keys.append("cv:" + slug(mc.group(1)))
         complete = len(pages) == m["page_to"] - m["page_from"] + 1
-        rendered = bool(pages) and complete and _own_content(t, pages)
+        rendered = bool(pages) and complete and artifact_content(m, pages)
+        if rendered and not placeholder and m['key'].startswith('technical-'):
+            technical_parts[m['key']] = pages
+        keys = representation_keys(m, keys)
         for k in dict.fromkeys(keys):
             arts.append(dict(key=k, rendered=rendered, placeholder=placeholder, physical_pages=[p for p, _ in pages] if rendered else [],
                              volume=m["volume"], title=t, artifact_key=m["key"]))
@@ -530,7 +534,7 @@ def observe(case_id, run, expected):
                 e["state"] = "unverified"
     return dict(schema="studio.benchmark-observation.v1", case_id=case_id, mode=ARGS.mode, provider=settings.llm_provider,
                 artifacts=arts, aliases=aliases, ambiguous_aliases=ambiguous, fields=fields, dependencies=sorted(deps),
-                reported_open_items=raw[:200], evidence=evidence,
+                reported_open_items=raw[:200], evidence=evidence, technical_coherence=technical_coherence(technical_parts),
                 execution="prepared" if manifest["execution_volumes"] else "withheld", draft_available=bool(manifest["draft_volumes"]))
 
 
