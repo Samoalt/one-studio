@@ -15,8 +15,8 @@
 .dv-tools .sep{width:1px;height:22px;background:var(--line,#E3E7E1);margin:0 4px}
 .dv button.dv-b{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;min-width:34px;padding:0 9px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--ink-soft,#3F4B45);font-size:13px;font-weight:600;cursor:pointer;filter:none}
 .dv button.dv-b:hover{background:var(--surface-muted,#EEF1ED);color:var(--ink)}
-.dv button.dv-b.on{background:var(--surface-inverse,#0F1F1A);color:#fff}
-.dv button.dv-b.primary{background:var(--surface-inverse,#0F1F1A);color:#fff}
+.dv button.dv-b.on{background:var(--surface-inverse,#0F1F1A);color:var(--ink-inverse,#fff)}
+.dv button.dv-b.primary{background:var(--surface-inverse,#0F1F1A);color:var(--ink-inverse,#fff)}
 .dv button.dv-b svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .dv input.dv-page{width:52px;min-height:32px;height:32px;padding:0 6px;text-align:center;font-family:var(--font-mono,monospace);font-size:13px;border:1px solid var(--line-control,#8A958F);border-radius:8px}
 .dv input.dv-q{width:170px;min-height:32px;height:32px;padding:0 10px;font-size:13px;border:1px solid var(--line-control,#8A958F);border-radius:8px}
@@ -56,8 +56,8 @@
 .dv-sheet .dv-more{padding:12px;text-align:center}
 .dv-tabs{display:flex;gap:2px;padding:6px 10px 0;background:var(--surface-muted);border-top:1px solid var(--line);overflow-x:auto}
 .dv-tabs button{border:1px solid var(--line);border-bottom:0;border-radius:8px 8px 0 0;background:var(--surface);padding:6px 12px;font-size:12.5px;cursor:pointer;color:var(--ink-soft);min-height:0;font-weight:500}
-.dv-tabs button:hover{filter:none;background:#fff}
-.dv-tabs button.on{background:#fff;color:var(--ink);font-weight:600;box-shadow:inset 0 2px 0 var(--studio-teal)}
+.dv-tabs button:hover{filter:none;background:var(--surface,#fff)}
+.dv-tabs button.on{background:var(--surface,#fff);color:var(--ink,#0F1F1A);color:var(--ink);font-weight:600;box-shadow:inset 0 2px 0 var(--studio-teal)}
 .dv-state{margin:auto;max-width:440px;text-align:center;padding:40px 20px;color:var(--ink-soft)}
 .dv-state b{display:block;font-size:17px;color:var(--ink);margin-bottom:8px}
 .dv-spin{width:28px;height:28px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--studio-teal);animation:spin 1s linear infinite;margin:0 auto 14px}

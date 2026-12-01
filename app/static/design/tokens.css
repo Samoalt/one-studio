@@ -1,8 +1,8 @@
 /* AutoBonds Studio — design tokens (light = Paper, dark = Night shift). Generated from the prototype stylesheet. */
 :root{
   --paper:#F6F7F4;--surface:#FFFFFF;--surface-muted:#EEF1ED;--surface-inverse:#0F1F1A;
-  --line:#E3E7E1;--line-control:#8A958F;--ink:#0F1F1A;--ink-soft:#3F4B45;--ink-muted:#5B6762;--ink-inverse:#FFFFFF;
-  --bond-green:#5BBD72;--bond-green-text:#1F7A45;--studio-teal:#2FA9C9;--studio-teal-text:#13718C;--focus:#2FA9C9;
+  --line:#E3E7E1;--line-control:#737F79;--ink:#0F1F1A;--ink-soft:#3F4B45;--ink-muted:#5B6762;--ink-inverse:#FFFFFF;
+  --bond-green:#5BBD72;--bond-green-text:#1F7A45;--studio-teal:#2FA9C9;--studio-teal-text:#13718C;--focus:#13718C;
   --pass-bg:#E4F3E8;--pass-fg:#1F6B3D;--pass-mark:#2E9E5B;
   --fail-bg:#FBE6E1;--fail-fg:#A3311B;--fail-mark:#D04A2D;
   --review-bg:#FFF2D2;--review-fg:#7A5000;--review-mark:#D99A0B;
@@ -13,21 +13,48 @@
   --font-sans:"Geist",system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-mono:"Geist Mono",ui-monospace,"SFMono-Regular",Menlo,monospace;
   --r-sm:6px;--r-md:10px;--r-lg:16px;--r-xl:20px;
+  /* UX06.1 paired surface / foreground tokens: a component that sets one sets the other */
+  --surface-fg:var(--ink);--surface-fg-muted:var(--ink-muted);
+  --raised:var(--surface);--raised-fg:var(--ink);--raised-fg-muted:var(--ink-muted);
+  --selected-bg:var(--surface-inverse);--selected-fg:var(--ink-inverse);
+  --highlight-bg:#EAF6F9;--highlight-fg:var(--ink);--highlight-fg-muted:var(--ink-muted);
   color-scheme:light;
 }
 [data-theme="dark"]{
   /* UX06 Studio palette: #141D1A background, #202C27 surfaces, #26362E elevated, #F0F4F1 text, #A5B6AF secondary,
      #C0E3D0 accent, #34433D borders - no pure black, restrained saturation */
   --paper:#141D1A;--surface:#202C27;--surface-muted:#26362E;--surface-inverse:#C0E3D0;
-  --line:#34433D;--line-control:#5A6B64;--ink:#F0F4F1;--ink-soft:#D3DED9;--ink-muted:#A5B6AF;--ink-inverse:#141D1A;
+  --line:#34433D;--line-control:#7A8E86;--ink:#F0F4F1;--ink-soft:#D3DED9;--ink-muted:#A5B6AF;--ink-inverse:#141D1A;
   --bond-green:#7FD69A;--bond-green-text:#9FE3B3;--studio-teal:#C0E3D0;--studio-teal-text:#C0E3D0;--focus:#C0E3D0;
   --pass-bg:#1D3A2B;--pass-fg:#A7E8BC;--pass-mark:#62C988;
   --fail-bg:#43231C;--fail-fg:#FFB4A3;--fail-mark:#F0795D;
   --review-bg:#3F3315;--review-fg:#FFD98A;--review-mark:#E8B53C;
   --autobonds-bg:#1F3A35;--autobonds-fg:#C0E3D0;--missing-mark:#A5B6AF;
-  --inv-soft:#A5B6AF;--inv-line:#34433D;--inv-raise:#26362E;
+  --inv-soft:#3C4D46;--inv-line:#9DC4B0;--inv-raise:#ACD5C0;
   --shadow-pop:0 12px 32px rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.3);
+  --raised:#26362E;--raised-fg:#F0F4F1;--raised-fg-muted:#A5B6AF;
+  --highlight-bg:#22403A;--highlight-fg:#F0F4F1;--highlight-fg-muted:#B4C6BE;
   color-scheme:dark;
 }
 
 html{background:var(--paper)}
+
+/* UX06.1: document surfaces keep their native light presentation in either environment and appearance - the light token
+   set is re-applied inside them, so text inside a document always pairs with the document's own white page. */
+.paper,.pg,.tn-frame,.mini,.mini-pg,.form-paper,.specimen,.dv-pg,.dv-sheet,.docgrid .ok,[data-document]{
+  --paper:#F6F7F4;--surface:#FFFFFF;--surface-muted:#EEF1ED;--surface-inverse:#0F1F1A;
+  --line:#E3E7E1;--line-control:#737F79;--ink:#0F1F1A;--ink-soft:#3F4B45;--ink-muted:#5B6762;--ink-inverse:#FFFFFF;
+  --bond-green:#5BBD72;--bond-green-text:#1F7A45;--studio-teal:#2FA9C9;--studio-teal-text:#13718C;--focus:#13718C;
+  --pass-bg:#E4F3E8;--pass-fg:#1F6B3D;--pass-mark:#2E9E5B;
+  --fail-bg:#FBE6E1;--fail-fg:#A3311B;--fail-mark:#D04A2D;
+  --review-bg:#FFF2D2;--review-fg:#7A5000;--review-mark:#D99A0B;
+  --autobonds-bg:#DFF1F6;--autobonds-fg:#0E5C72;--missing-mark:#5B6762;
+  --inv-soft:#9FB2AA;--inv-line:#24372F;--inv-raise:#1A2E27;
+  --shadow-pop:0 12px 32px rgba(15,31,26,.10),0 1px 2px rgba(15,31,26,.06);
+  --surface-fg:var(--ink);--surface-fg-muted:var(--ink-muted);
+  --raised:var(--surface);--raised-fg:var(--ink);--raised-fg-muted:var(--ink-muted);
+  --selected-bg:var(--surface-inverse);--selected-fg:var(--ink-inverse);
+  --highlight-bg:#EAF6F9;--highlight-fg:var(--ink);--highlight-fg-muted:var(--ink-muted);
+  color-scheme:light;
+  color:var(--ink);
+}

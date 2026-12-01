@@ -71,7 +71,7 @@ button[disabled]{opacity:.45;cursor:not-allowed;filter:none}
 .chip-line.pass{background:var(--pass-bg,#E4F3E8);color:var(--pass-fg,#1F6B3D)}
 .chip-line.fail{background:var(--fail-bg,#FBE6E1);color:var(--fail-fg,#A3311B)}
 .stats4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}
-.stats4 .stat{background:#fff;border:1px solid var(--line,#E3E7E1);border-radius:16px;padding:16px}
+.stats4 .stat{background:var(--surface);color:var(--ink);border:1px solid var(--line,#E3E7E1);border-radius:16px;padding:16px}
 .stats4 .stat span{font-size:12px;color:var(--ink-muted,#5B6762)}.stats4 .stat b{display:block;font-size:30px;font-family:var(--font-mono,monospace)}
 .stats4 .stat small{color:var(--ink-muted,#5B6762);font-size:11px}
 .xgrid{display:grid;grid-template-columns:240px 1fr;gap:14px}

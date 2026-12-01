@@ -827,3 +827,51 @@ Journey test (`test_studio_assesses_a_tender_for_a_new_company_and_reassesses_as
 
 Regression: SQLite 208 passed, 1 skipped; PostgreSQL 208 passed, 1 skipped; QS 67 passed; independent assurance 105 OK;
 synthetic construction lab PASS 22/22. Screenshots were taken for Studio and Office on desktop and mobile.
+
+## 26. UX06.1 – theme integrity and accessibility (correction, not a redesign)
+
+**Defect.** In dark Studio, the New Project wizard's tender cards and the selected "Find by tender number" control had a
+hard-coded white fill, but their text inherited the theme's near-white colour, so they were almost unreadable. An audit
+found the same pattern elsewhere:
+- in the Office's dark option, the forms-in-document view, the stepper, the inverse hero card and the stat tiles;
+- the agent panel's stage pills;
+- three job-page notices;
+- form-control borders (2.6–2.9:1 in both themes) and the light focus ring (2.6:1), both below the 3:1 non-text minimum.
+
+**Contract.**
+- A fill always comes with its own foreground. Paired tokens:
+  - `--raised` / `--raised-fg` / `--raised-fg-muted`;
+  - `--selected-bg` / `--selected-fg`;
+  - `--highlight-bg` / `--highlight-fg` / `--highlight-fg-muted`;
+  - plus the existing pass / fail / review / AutoBonds pairs.
+- The inverse surface's secondary text and lines are defined for each theme.
+- Document surfaces re-apply the whole light token set inside themselves, so content inside a document always pairs with its
+  own white page and is never inverted. These are paper pages, form-in-document views, specimens, viewer pages and
+  spreadsheets, thumbnails and document grids.
+- Control boundary: #737F79 light, #7A8E86 dark. Light focus ring: #13718C.
+- Pending stages are marked with muted text and a dashed outline instead of opacity. Status keeps its text label or ✓.
+- Layout, typography, navigation and functionality are unchanged. Your Office's light design is unchanged apart from these
+  accessibility values.
+
+**Automated checks** (`tests/test_ztheme_contrast.py`, with `tests/theme/contrast.js`):
+1. Static: no interface rule paints a hard-coded fill and lets its text inherit. Inline styles in templates and
+   script-injected stylesheets are included.
+2. Static: every colour token used is defined, because an undefined token silently falls back to its light value.
+3. Static: in both token sets, ink and muted ink are at least 4.5:1 on every surface, control boundaries and focus are at
+   least 3:1, and status pairs are at least 4.5:1.
+4. Rendered (headless Chrome, skipped where unavailable): Studio dark and light, and Office light and dark.
+   - Covered: the wizard, the tender search, the assessment, appearance, and the office pages.
+   - Every visible text element is measured against its composited background (AA 4.5:1, large text 3:1); control
+     boundaries must reach 3:1.
+   - Keyboard focus must be visible, and the theme must be applied before first paint.
+   - Fed the original defect, both the static and the rendered checks fail.
+
+**Visual audit.** 224 screens, all with 0 contrast failures:
+- Studio and Office, each in both appearances, on desktop (1400×900) and mobile (390×844);
+- the landing page, the five wizard steps (find, results, picked, upload, company, scope, instructions, review), all project
+  tabs, the assessment before and after a document upload with details expanded, add-document, appearance, companies, add
+  company, inbox, opportunities, projects, toasts, and the agent dock while open and active;
+- 24 Office pages.
+
+Regression: SQLite 212 passed, 1 skipped; PostgreSQL 212 passed, 1 skipped; QS 67 passed; independent assurance 105 OK;
+synthetic construction lab PASS 22/22.

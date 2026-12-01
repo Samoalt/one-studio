@@ -1,8 +1,8 @@
 
 :root{
   --paper:#F6F7F4;--surface:#FFFFFF;--surface-muted:#EEF1ED;--surface-inverse:#0F1F1A;
-  --line:#E3E7E1;--line-control:#8A958F;--ink:#0F1F1A;--ink-soft:#3F4B45;--ink-muted:#5B6762;--ink-inverse:#FFFFFF;
-  --bond-green:#5BBD72;--bond-green-text:#1F7A45;--studio-teal:#2FA9C9;--studio-teal-text:#13718C;--focus:#2FA9C9;
+  --line:#E3E7E1;--line-control:#737F79;--ink:#0F1F1A;--ink-soft:#3F4B45;--ink-muted:#5B6762;--ink-inverse:#FFFFFF;
+  --bond-green:#5BBD72;--bond-green-text:#1F7A45;--studio-teal:#2FA9C9;--studio-teal-text:#13718C;--focus:#13718C;
   --pass-bg:#E4F3E8;--pass-fg:#1F6B3D;--pass-mark:#2E9E5B;
   --fail-bg:#FBE6E1;--fail-fg:#A3311B;--fail-mark:#D04A2D;
   --review-bg:#FFF2D2;--review-fg:#7A5000;--review-mark:#D99A0B;
@@ -13,30 +13,60 @@
   --font-sans:"Geist",system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-mono:"Geist Mono",ui-monospace,"SFMono-Regular",Menlo,monospace;
   --r-sm:6px;--r-md:10px;--r-lg:16px;--r-xl:20px;
+  /* UX06.1 paired surface / foreground tokens: a component that sets one sets the other */
+  --surface-fg:var(--ink);--surface-fg-muted:var(--ink-muted);
+  --raised:var(--surface);--raised-fg:var(--ink);--raised-fg-muted:var(--ink-muted);
+  --selected-bg:var(--surface-inverse);--selected-fg:var(--ink-inverse);
+  --highlight-bg:#EAF6F9;--highlight-fg:var(--ink);--highlight-fg-muted:var(--ink-muted);
   --muted:var(--ink-muted);--green:var(--bond-green-text);--blue:var(--studio-teal-text);--bg:var(--paper);
 }
 [data-theme="dark"]{
   /* UX06 Studio palette: #141D1A background, #202C27 surfaces, #26362E elevated, #F0F4F1 text, #A5B6AF secondary,
      #C0E3D0 accent, #34433D borders - no pure black, restrained saturation */
   --paper:#141D1A;--surface:#202C27;--surface-muted:#26362E;--surface-inverse:#C0E3D0;
-  --line:#34433D;--line-control:#5A6B64;--ink:#F0F4F1;--ink-soft:#D3DED9;--ink-muted:#A5B6AF;--ink-inverse:#141D1A;
+  --line:#34433D;--line-control:#7A8E86;--ink:#F0F4F1;--ink-soft:#D3DED9;--ink-muted:#A5B6AF;--ink-inverse:#141D1A;
   --bond-green:#7FD69A;--bond-green-text:#9FE3B3;--studio-teal:#C0E3D0;--studio-teal-text:#C0E3D0;--focus:#C0E3D0;
   --pass-bg:#1D3A2B;--pass-fg:#A7E8BC;--pass-mark:#62C988;
   --fail-bg:#43231C;--fail-fg:#FFB4A3;--fail-mark:#F0795D;
   --review-bg:#3F3315;--review-fg:#FFD98A;--review-mark:#E8B53C;
   --autobonds-bg:#1F3A35;--autobonds-fg:#C0E3D0;--missing-mark:#A5B6AF;
-  --inv-soft:#A5B6AF;--inv-line:#34433D;--inv-raise:#26362E;
+  --inv-soft:#3C4D46;--inv-line:#9DC4B0;--inv-raise:#ACD5C0;
   --shadow-pop:0 12px 32px rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.3);
+  --raised:#26362E;--raised-fg:#F0F4F1;--raised-fg-muted:#A5B6AF;
+  --highlight-bg:#22403A;--highlight-fg:#F0F4F1;--highlight-fg-muted:#B4C6BE;
   color-scheme:dark;
 }
 /* UX06: documents keep their own white-page presentation in either environment */
 [data-theme="dark"] .s2-canvas{background:#1A2521;background-image:radial-gradient(rgba(240,244,241,.06) 1px,transparent 1px)}
-[data-theme="dark"] .tl{background:var(--surface-muted)}
+[data-theme="dark"] .tl{background:var(--surface-muted)}[data-theme="dark"] .tl b{color:var(--ink-muted)}
+[data-theme="dark"] .gt span{background:#2F5A4B}
+[data-theme="dark"] .ph{background:repeating-linear-gradient(135deg,#202C27 0 8px,#26362E 8px 16px);color:var(--ink-muted);border-color:var(--line-control)}
+[data-theme="dark"] tr.hl td,[data-theme="dark"] .band.resolve{color:var(--review-fg)}
 [data-theme="dark"] tr.hl td{background:#3F3315}
 [data-theme="dark"] .band.resolve{background:repeating-linear-gradient(135deg,#3F3315 0 10px,#4A3C18 10px 20px)}
 [data-theme="dark"] .hero-field{background-image:radial-gradient(rgba(240,244,241,.06) 1px,transparent 1px)}
 [data-theme="dark"] .paper,[data-theme="dark"] .pg,[data-theme="dark"] .tn-frame,[data-theme="dark"] .mini,[data-theme="dark"] img.realpg{color-scheme:light}
 html{background:var(--paper)}
+
+/* UX06.1: document surfaces keep their native light presentation in either environment and appearance - the light token
+   set is re-applied inside them, so text inside a document always pairs with the document's own white page. */
+.paper,.pg,.tn-frame,.mini,.mini-pg,.form-paper,.specimen,.dv-pg,.dv-sheet,.docgrid .ok,[data-document]{
+  --paper:#F6F7F4;--surface:#FFFFFF;--surface-muted:#EEF1ED;--surface-inverse:#0F1F1A;
+  --line:#E3E7E1;--line-control:#737F79;--ink:#0F1F1A;--ink-soft:#3F4B45;--ink-muted:#5B6762;--ink-inverse:#FFFFFF;
+  --bond-green:#5BBD72;--bond-green-text:#1F7A45;--studio-teal:#2FA9C9;--studio-teal-text:#13718C;--focus:#13718C;
+  --pass-bg:#E4F3E8;--pass-fg:#1F6B3D;--pass-mark:#2E9E5B;
+  --fail-bg:#FBE6E1;--fail-fg:#A3311B;--fail-mark:#D04A2D;
+  --review-bg:#FFF2D2;--review-fg:#7A5000;--review-mark:#D99A0B;
+  --autobonds-bg:#DFF1F6;--autobonds-fg:#0E5C72;--missing-mark:#5B6762;
+  --inv-soft:#9FB2AA;--inv-line:#24372F;--inv-raise:#1A2E27;
+  --shadow-pop:0 12px 32px rgba(15,31,26,.10),0 1px 2px rgba(15,31,26,.06);
+  --surface-fg:var(--ink);--surface-fg-muted:var(--ink-muted);
+  --raised:var(--surface);--raised-fg:var(--ink);--raised-fg-muted:var(--ink-muted);
+  --selected-bg:var(--surface-inverse);--selected-fg:var(--ink-inverse);
+  --highlight-bg:#EAF6F9;--highlight-fg:var(--ink);--highlight-fg-muted:var(--ink-muted);
+  color-scheme:light;
+  color:var(--ink);
+}
 *{box-sizing:border-box}
 html,body{margin:0}
 body{background:var(--paper);color:var(--ink);font-family:var(--font-sans);font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased}
@@ -288,7 +318,7 @@ tr.hl td.r{color:var(--review-fg);font-weight:600}
 .docgrid .ok{border:1px solid #d5dcd7;border-radius:6px;padding:16px 14px;background:#fff;display:flex;flex-direction:column}
 .docgrid .ok b{font:600 11px var(--font-sans);margin-bottom:10px}
 .docgrid .ok .stamp{margin-top:auto;align-self:flex-end;font:600 9px var(--font-sans);letter-spacing:.08em;text-transform:uppercase;color:var(--pass-fg);border:1.5px solid var(--pass-mark);border-radius:4px;padding:3px 6px;transform:rotate(-6deg)}
-.tl{position:relative;height:34px;margin:18px 0 6px;border-radius:4px;background:#eef1ed}
+.tl{position:relative;height:34px;margin:18px 0 6px;border-radius:4px;background:var(--surface-muted);color:var(--ink-muted)}
 .tl i{position:absolute;top:0;bottom:0;left:0;border-radius:4px;background:#2FA9C9}
 .tl b{position:absolute;top:-16px;font:600 9px var(--font-mono);color:#5b6762}
 .gt{display:grid;grid-template-columns:120px 1fr;gap:6px 10px;align-items:center;font:11px var(--font-sans);margin-top:14px}

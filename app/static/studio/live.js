@@ -152,16 +152,16 @@ fileAdd = function (k, el) { draft._files[k].push(...el.files); draft[k].push(..
   const st = () => { if (document.getElementById('tsStyle')) return; const s = document.createElement('style'); s.id = 'tsStyle'; s.textContent = `
     .ts-seg{display:inline-flex;gap:4px;padding:4px;border:1px solid var(--line-control,#d9dcd6);border-radius:12px;margin:6px 0 18px}
     .ts-seg button{border:0;background:transparent;min-height:0;padding:8px 14px;border-radius:9px;font-weight:600}
-    .ts-seg button.on{background:var(--ink,#111);color:#fff}
+    .ts-seg button{color:var(--ink-soft)}.ts-seg button.on{background:var(--selected-bg);color:var(--selected-fg)}
     .ts-res{margin-top:12px;display:flex;flex-direction:column;gap:6px;max-height:420px;overflow:auto}
     .ts-g{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-muted,#667);margin:12px 0 2px;font-weight:600}
-    .ts-i{display:block;flex-shrink:0;width:100%;height:auto!important;white-space:normal;line-height:1.3;text-align:left;border:1px solid var(--line-control,#d9dcd6);border-radius:12px;padding:12px 14px;background:#fff;min-height:0;cursor:pointer}
-    .ts-i:hover{border-color:var(--studio-teal,#2fa9c4)}.ts-i b{display:block;font-size:15px;line-height:1.35}
-    .ts-i small{display:block;color:var(--ink-muted,#667);margin-top:3px;font-weight:400}
+    .ts-i{display:block;flex-shrink:0;width:100%;height:auto!important;white-space:normal;line-height:1.3;text-align:left;border:1px solid var(--line-control,#d9dcd6);border-radius:12px;padding:12px 14px;background:var(--raised);color:var(--raised-fg);min-height:0;cursor:pointer}
+    .ts-i:hover{border-color:var(--studio-teal-text)}.ts-i b{display:block;font-size:15px;line-height:1.35}
+    .ts-i small{display:block;color:var(--raised-fg-muted);margin-top:3px;font-weight:400}
     .ts-i .ref{font-family:var(--font-mono,monospace);font-size:12.5px}
-    .ts-pick{border:2px solid var(--studio-teal,#2fa9c4);border-radius:14px;padding:16px 18px;background:#f4fafb}
-    .ts-tag{display:inline-block;font-size:12px;padding:2px 9px;border-radius:999px;background:#e2f1f5;color:#0e5c72;margin-right:6px;font-weight:600}
-    .ts-tag.g{background:#e4f3e8;color:#1f6b3d}.ts-tag.w{background:#fff2d2;color:#7a5000}`; document.head.appendChild(s); };
+    .ts-pick{border:2px solid var(--studio-teal-text);border-radius:14px;padding:16px 18px;background:var(--highlight-bg);color:var(--highlight-fg)}.ts-pick .muted{color:var(--highlight-fg-muted)}
+    .ts-tag{display:inline-block;font-size:12px;padding:2px 9px;border-radius:999px;background:var(--autobonds-bg);color:var(--autobonds-fg);margin-right:6px;font-weight:600}
+    .ts-tag.g{background:var(--pass-bg);color:var(--pass-fg)}.ts-tag.w{background:var(--review-bg);color:var(--review-fg)}`; document.head.appendChild(s); };
   const line = x => [x.reference ? `<span class="ref">${esc(x.reference)}</span>` : '', esc(x.entity || ''), x.closing ? (x.past ? 'closed ' : 'closes ') + esc(x.closing) : ''].filter(Boolean).join(' · ');
   const item = (x, i) => `<button type="button" class="ts-i" onclick="tsPick('${x.kind}',${i})"><b>${esc(x.title)}</b><small>${line(x)}</small><small>${x.kind === 'mine'
       ? `<span class="ts-tag g">In your tenders</span>${x.documents} document${x.documents === 1 ? '' : 's'}${x.bidders && x.bidders.length ? ' · already prepared for ' + esc(x.bidders.join(', ')) : ''}`

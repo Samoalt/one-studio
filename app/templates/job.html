@@ -34,7 +34,7 @@
 {% if job.status == 'blocked_budget' %}<div class="warn"><b>Spending limit reached.</b> AI tasks are paused at ${{'%.2f'|format(job.spent_usd)}}.
 <form method="post" action="/jobs/{{job.id}}/limit" class="row" style="margin-top:6px"><input type="number" step="0.5" name="limit" value="{{'%.2f'|format(job.spend_limit_usd*1.5)}}" style="width:120px"><button>Raise limit and resume</button></form></div>
 {% elif warn %}<div class="warn">Past {{ (100*0.8)|int }}% of the spending limit: advanced reasoning now runs on the lightweight model.</div>{% endif %}
-{% for t in tasks if t.status in ('running','pending') %}<div class="warn" style="background:#eef4fb;border-color:#c7d7ee;color:#1d3f6e">Working: {{t.kind.replace('_',' ')}} — {{t.progress or 'queued'}}</div>{% endfor %}
+{% for t in tasks if t.status in ('running','pending') %}<div class="warn" style="background:var(--autobonds-bg);border-color:var(--line);color:var(--autobonds-fg)">Working: {{t.kind.replace('_',' ')}} — {{t.progress or 'queued'}}</div>{% endfor %}
 {% for t in tasks if t.status == 'failed' %}<div class="err"><b>{{t.kind}} failed.</b> {{t.error[:500]}}<form method="post" action="/tasks/{{t.id}}/retry"><button class="secondary">Retry</button></form></div>{% endfor %}
 
 {% set cv = rd.coverage %}
@@ -73,7 +73,7 @@
 </div>
 
 {% if tab == 'prepare' %}
-{% if proposals and job.stage != 'A' %}<div class="card" style="border-color:#c9dcd6;background:#f5faf8">
+{% if proposals and job.stage != 'A' %}<div class="card" style="border-color:var(--pass-mark);background:var(--pass-bg);color:var(--ink)">
 <h2 style="margin-top:0">Studio has prepared your response</h2>
 <p class="small muted">Studio reviewed your company records against the tender's requirements and filled the forms with these proposals. They print in the draft and are marked <b>proposed</b> in the review copy until you confirm them. Declarations, prices and other commercial offers are never proposed — you answer those below.</p>
 <table>{% for v in proposals %}{% set q = v.q %}<tr><td style="width:32%"><b>{{q.text}}</b></td>
@@ -82,7 +82,7 @@
 <td style="width:14%"><form method="post" action="/jobs/{{job.id}}/confirm_proposals" style="margin:0"><input type="hidden" name="key" value="{{q.question_key}}"><button class="secondary small" {% if busy %}disabled{% endif %}>Confirm</button></form><a class="small" href="#q{{q.id}}">change</a></td></tr>{% endfor %}</table>
 <form method="post" action="/jobs/{{job.id}}/confirm_proposals" style="margin-top:8px"><button {% if busy %}disabled{% endif %}>Confirm all {{proposals|length}} proposals</button></form>
 </div>{% endif %}
-{% if requests %}<div class="card" style="border-color:#e8d9b5;background:#fdf9ef">
+{% if requests %}<div class="card" style="border-color:var(--review-mark);background:var(--review-bg);color:var(--ink)">
 <h2 style="margin-top:0">Documents that would complete this tender</h2>
 <p class="small muted">Studio searched the Company Master and your uploaded documents first. Each document below resolves several items at once and joins your company profile, so the next tender starts with it. Upload on the <a href="/companies/{{company.id}}">company page</a>, then use "Use new evidence".</p>
 <table>{% for r in requests %}<tr><td style="width:36%"><b>{{r.document}}</b><div class="small muted">{{r.covers}}</div></td>

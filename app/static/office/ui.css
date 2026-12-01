@@ -55,7 +55,7 @@ html.embedded .o-top{display:none}
 a.btn,button.btn,.btn{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:var(--r-md);text-decoration:none;white-space:nowrap;font-size:14px}
 .btn.secondary{background:var(--surface);color:var(--ink);border:1px solid var(--line-control)}
 .btn.ghost{background:transparent;border:1px solid transparent;color:var(--ink-soft)}.btn.ghost:hover{background:var(--surface-muted);color:var(--ink)}
-.btn.sage{background:var(--pass-bg);color:var(--pass-fg);border:1px solid transparent}.btn.sage:hover{background:#d5eddc}
+.btn.sage{background:var(--pass-bg);color:var(--pass-fg);border:1px solid transparent}.btn.sage:hover{background:var(--pass-bg);filter:brightness(.96)}
 .btn.sm{min-height:32px;padding:0 12px;font-size:13px;border-radius:8px}
 .btn.danger{background:var(--fail-bg);color:var(--fail-fg);border:1px solid transparent}
 .btn .ic{width:16px;height:16px}
@@ -131,8 +131,8 @@ a.tile:hover{border-color:var(--line-control);text-decoration:none;box-shadow:va
 .stepper>div{flex:1;padding:12px 16px;display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;color:var(--ink-muted);border-right:1px solid var(--line)}
 .stepper>div:last-child{border-right:0}
 .stepper>div i{width:22px;height:22px;border-radius:50%;border:1.5px solid var(--line-control);display:grid;place-items:center;font-style:normal;font-size:12px;flex:none}
-.stepper>div.done{color:var(--pass-fg)}.stepper>div.done i{background:var(--pass-mark);border-color:var(--pass-mark);color:#fff}
-.stepper>div.on{color:var(--ink);background:var(--paper)}.stepper>div.on i{background:var(--surface-inverse);border-color:var(--surface-inverse);color:#fff}
+.stepper>div.done{color:var(--pass-fg)}.stepper>div.done i{background:var(--pass-mark);border-color:var(--pass-mark);color:var(--ink-inverse)}
+.stepper>div.on{color:var(--ink);background:var(--paper)}.stepper>div.on i{background:var(--surface-inverse);border-color:var(--surface-inverse);color:var(--ink-inverse)}
 /* ---------- tab bar (links) ---------- */
 .tabbar{display:flex;gap:2px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:0 0 20px}
 .tabbar a{display:inline-flex;align-items:center;gap:8px;padding:10px 13px;color:var(--ink-soft);font-weight:500;font-size:14px;border-bottom:2px solid transparent;margin-bottom:-1px;text-decoration:none}
@@ -290,7 +290,7 @@ a.o-org:hover{background:var(--surface-muted)}
 .ev .q{font-size:12.5px;color:var(--ink-muted);margin-top:5px;font-style:italic}
 .wk{padding:10px 18px;background:var(--surface-muted);font-size:12px;font-weight:600;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.04em}
 .facet{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}.facet a{font-size:12.5px;padding:4px 10px;border-radius:999px;border:1px solid var(--line-control,#ddd);color:var(--ink-soft);text-decoration:none}
-.facet a.on{background:var(--ink);color:var(--surface,#fff);border-color:var(--ink)}.facet a small{opacity:.7;margin-left:4px}
+.facet a.on{background:var(--selected-bg);color:var(--selected-fg);border-color:var(--ink)}.facet a small{color:var(--ink-muted);margin-left:4px}.facet a.on small{color:inherit;opacity:.85}
 .pager{display:flex;gap:6px;justify-content:center;align-items:center;padding:14px}
 .srcbar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:12.5px;color:var(--ink-muted);margin:-6px 0 14px}
 .docrow{display:flex;align-items:center;gap:12px;padding:10px 18px;border-top:1px solid var(--line,#eee)}.docrow:first-child{border-top:0}
