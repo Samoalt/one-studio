@@ -22,6 +22,34 @@ class LLMError(Exception):
     pass
 
 
+class ProviderUnavailable(LLMError):
+    """UX07: the AI processing service refused the work for a reason retrying cannot cure - the account's credit is
+    exhausted ('funding') or its key is not accepted ('access'). Never retried automatically; the customer is told the
+    service is unavailable and that completed work is kept, and the detail stays in the diagnostics."""
+    CUSTOMER = ("Studio could not complete this operation because the processing service is temporarily unavailable. "
+                "Your documents and completed work have been retained.")
+
+    def __init__(self, kind: str, detail: str):
+        super().__init__(f"[provider:{kind}] {detail}")
+        self.kind, self.detail = kind, detail
+
+
+def provider_failure(e: Exception) -> ProviderUnavailable | None:
+    """Classify a provider error: funding (insufficient credit / billing) and access (rejected key) are permanent until
+    someone acts; rate limits, timeouts and server errors are transient and keep their bounded retries."""
+    if isinstance(e, ProviderUnavailable):
+        return e
+    body = getattr(e, "body", None)
+    code = str(getattr(e, "code", "") or (body.get("code", "") if isinstance(body, dict) else "") or "")
+    status = getattr(e, "status_code", None)
+    text = f"{code} {e}".lower()
+    if "insufficient_quota" in text or "billing" in text or "exceeded your current quota" in text or ("credit" in text and "balance" in text):
+        return ProviderUnavailable("funding", str(e)[:500])
+    if status in (401, 403) or "invalid_api_key" in text or "incorrect api key" in text:
+        return ProviderUnavailable("access", str(e)[:500])
+    return None
+
+
 _client = None
 
 
@@ -122,6 +150,9 @@ def call(
                     in_tok, out_tok = resp.usage.prompt_tokens, resp.usage.completion_tokens
                 break
             except Exception as e:  # network, rate limit, invalid JSON
+                permanent = provider_failure(e)
+                if permanent:  # retrying cannot cure exhausted credit or a rejected key
+                    raise permanent from e
                 last_err = e
                 time.sleep(2 ** attempt)
         else:

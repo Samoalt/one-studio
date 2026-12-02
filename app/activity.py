@@ -170,6 +170,9 @@ def operations(s, org: int, scope: dict | None = None, job_id: int | None = None
         link, review = _link(t)
         prog = t.progress if t.progress and not t.progress.startswith("{") else ""
         err = (t.error or "").strip().splitlines()[0][:240] if t.error else ""
+        provider = err.startswith("[provider:")  # UX07: exhausted credit / rejected key - wording for customers, detail in diagnostics
+        if provider:
+            err = "processing service unavailable"
         ops.append(dict(
             id=t.id, kind=t.kind, title=KIND.get(t.kind, (None, t.kind.replace("_", " ").capitalize()))[1], where=where, job_id=t.job_id,
             state=state, stage=STAGE_LABEL[_stage(t.kind, prog)], stages=_stages(t.kind, prog, state),
@@ -177,11 +180,14 @@ def operations(s, org: int, scope: dict | None = None, job_id: int | None = None
             finished_at=_iso(t.finished_at), last_activity_at=_iso(last), attempts=t.attempts, max_attempts=t.max_attempts,
             error=err if state in ("failed", "retrying", "stalled") else "", link=link, review=review,
             previous=_previous(s, t) if state in ("queued", "running", "stalled", "retrying") else None,
-            recover=state in ("failed", "stalled"),
+            recover=state in ("failed", "stalled"), provider=provider,
             note={"stalled": f"No sign of life from the worker for over {STALL_SECONDS // 60} minutes. Studio restarts the step "
                              "automatically; you can also try again now.",
                   "retrying": f"Attempt {t.attempts} of {t.max_attempts} did not finish ({err or 'see details'}); Studio tries again automatically.",
-                  "failed": "Studio could not finish this step. This is Studio's own processing, not missing information from you.",
+                  "failed": ("Studio could not complete this operation because the processing service is temporarily unavailable. "
+                             "Your documents and completed work have been retained. Studio does not retry this by itself; try "
+                             "again once the service is restored.") if provider else
+                            "Studio could not finish this step. This is Studio's own processing, not missing information from you.",
                   "queued": "Waiting for the worker to start it.", "running": "", "completed": "Finished."}[state]))
     order = {"running": 0, "stalled": 1, "retrying": 2, "queued": 3, "failed": 4, "completed": 5}
     return sorted(ops, key=lambda o: (order[o["state"]], -o["id"]))
@@ -200,7 +206,8 @@ def retry(s, org: int, task_id: int, actor: str) -> int:
         raise ValueError("Only a failed or stalled step can be tried again")
     t = s.get(Task, task_id)
     same = s.query(Task).filter(Task.kind == t.kind, Task.job_id == t.job_id, Task.id != t.id, Task.status.in_(["pending", "running"])).all()
-    if [x for x in same if (x.payload or {}) == (t.payload or {})]:
+    own = lambda x: {k: v for k, v in (x.payload or {}).items() if not k.startswith("_")}  # noqa: E731  (attempt history aside)
+    if [x for x in same if own(x) == own(t)]:
         raise ValueError("This step is already queued again")
     t.status, t.locked_by, t.max_attempts = "pending", None, max(t.max_attempts, t.attempts + 1)
     t.progress = f"Queued again by {actor}"[:300]

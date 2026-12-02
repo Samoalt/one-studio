@@ -133,8 +133,16 @@ def _advance(pid: int, later: list) -> dict:
             forms = s.query(Form).filter_by(tender_id=t.id).all()
             bidder = [f for f in forms if f.status != "routed"]
             routed = [f for f in forms if f.status == "routed"]
-            mark("requirements", "done", f"{len(bidder)} form(s) for you to complete, {len(routed)} section(s) routed "
-                                         f"(BoQ, security, technical) and the tender's mandatory requirements.")
+            from .readiness import source_basis
+            if not source_basis(s, t)["instructions"]:
+                # UX07: a bill of quantities alone is not a read tender - commercial (and provisional technical) work goes
+                # on; eligibility and the prescribed forms wait for the main tender document
+                mark("requirements", "needs_you", "Only part of the tender was supplied (no instructions, evaluation criteria or prescribed "
+                     "forms were found in it). Pricing and a provisional programme can go ahead; eligibility and the tender's "
+                     "forms need the main tender document.", ["Add the main tender document"])
+            else:
+                mark("requirements", "done", f"{len(bidder)} form(s) for you to complete, {len(routed)} section(s) routed "
+                                             f"(BoQ, security, technical) and the tender's mandatory requirements.")
         # 2 — the company (runs alongside the tender)
         cingest = _tasks(s, "ingest_company", company_id=c.id)
         nfacts = s.query(CompanyFact).filter_by(company_id=c.id, superseded_in=None).count()
@@ -155,11 +163,14 @@ def _advance(pid: int, later: list) -> dict:
         # 3 — the workspace, once the tender is read
         if t.status == "analysed" and steps.get("company", {}).get("status") in ("done", "needs_you") and (c.name or "").strip():
             if not p.job_id:
-                def open_workspace(pid=p.id, cid=c.id, tid=t.id, mandate=SCOPES[p.scope]):
+                def open_workspace(pid=p.id, cid=c.id, tid=t.id, mandate=SCOPES[p.scope], prev=((p.intake or {}).get("_previous_jobs") or [None])[-1]):
                     jid = prep.create_job(cid, tid)
                     with session_scope() as s2:
                         s2.get(Job, jid).mandate = mandate
                         s2.get(Project, pid).job_id = jid
+                    if prev:  # UX07 source recovery: a new tender version of the same project keeps what still applies
+                        from .command import carry_over
+                        carry_over(prev, jid)
                 later.append(open_workspace)
                 mark("forms", "running", "Opening your preparation workspace.")
             else:
@@ -206,8 +217,9 @@ def _apply_intake(s, p, j, later):
         if q and key not in done and q.status in ("unanswered", "proposed"):
             answers[q.id] = value
             done.add(key)
-    if answers:
+    if answers or "_applied" not in intake:  # the intake has been considered for this workspace (even with nothing left to apply)
         p.intake = dict(intake, _applied=sorted(done))
+    if answers:
         later.append(lambda jid=j.id, a=answers: prep.submit_responses(jid, a, respondent="customer"))
 
 
@@ -298,6 +310,13 @@ def _later_steps(s, p, j, t, c, mark, later):
         row = ts.latest(s, j.id)
         if tt and tt[0].status in ACTIVE:
             mark("technical", "running", (tt[0].progress or "Sequencing the works, resources and programme")[:240])
+        elif tt and tt[0].status in ("failed", "blocked_budget") and not row:
+            # UX07 (found in the synthetic journey): a stopped Technical Agent is reported with its reason and never
+            # restarted automatically - re-queuing on every pass looped without end while the QS engine was down
+            err = str(tt[0].error or "").strip().splitlines()[0][:200] if tt[0].error else "see the technical workspace"
+            mark("technical", "failed", ("The processing service is temporarily unavailable" if err.startswith("[provider:") else
+                                         f"The Technical Agent stopped: {err}") + ". Your documents and completed work are kept; try again "
+                 "from Studio or the technical workspace.", ["Draft the technical proposal again"])
         elif row:
             st = row.state
             days = (row.result or {}).get("working_days")

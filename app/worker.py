@@ -6,6 +6,7 @@ HEARTBEAT_STALE_MINUTES (a live worker beats every HEARTBEAT_SECONDS while a tas
 tasks from before heartbeats are reclaimed after STALE_MINUTES.
 """
 import logging
+import re
 import os
 import socket
 import time
@@ -119,6 +120,15 @@ def _progress(task_id: int):
             if t:
                 t.progress = msg[:300]
                 t.heartbeat_at = datetime.now(timezone.utc)
+                # UX07: each new phase the step reports is kept with its real time (counters such as 'batch 3 of 9'
+                # update the current phase in place), so Studio narrates the work from actual events
+                log_ = list((t.payload or {}).get("_log") or [])
+                shape = re.sub(r"\d[\d,.]*", "#", msg)[:120]
+                if log_ and log_[-1].get("shape") == shape:
+                    log_[-1] = dict(log_[-1], msg=msg[:240], last=t.heartbeat_at.isoformat())
+                else:
+                    log_.append(dict(at=t.heartbeat_at.isoformat(), msg=msg[:240], shape=shape, n=t.attempts))
+                t.payload = dict(t.payload or {}, _log=log_[-40:])
     return report
 
 
@@ -142,6 +152,16 @@ def _heartbeat(task_id: int):
     return stop.set
 
 
+def _attempt(x: Task, outcome: str, error: str = "") -> None:
+    """UX07: each attempt's real start, end and outcome are kept with the task, so a retried operation shows the
+    duration of every earlier attempt (the task row itself holds only the latest start)."""
+    hist = list((x.payload or {}).get("_attempts") or [])
+    utc = lambda d: d.replace(tzinfo=d.tzinfo or timezone.utc).isoformat() if d else None  # noqa: E731
+    hist.append(dict(n=x.attempts, queued=utc(x.created_at), started=utc(x.started_at),
+                     ended=datetime.now(timezone.utc).isoformat(), outcome=outcome, error=(error or "").splitlines()[0][:200] if error else ""))
+    x.payload = dict(x.payload or {}, _attempts=hist[-10:])
+
+
 def run_task(t: Task) -> None:
     handler = _handlers().get(t.kind)
     stop_beat = _heartbeat(t.id)
@@ -153,6 +173,7 @@ def run_task(t: Task) -> None:
             x = s.get(Task, t.id)
             x.status, x.finished_at, x.error = "completed", datetime.now(timezone.utc), None
             x.progress = str(result)[:300]
+            _attempt(x, "completed")
     except BudgetExceeded as e:
         with session_scope() as s:
             x = s.get(Task, t.id)
@@ -161,10 +182,16 @@ def run_task(t: Task) -> None:
                 s.get(Job, t.job_id).status = "blocked_budget"
     except Exception as e:  # explicit errors; bounded retries
         log.exception("task %s failed", t.id)
+        from .llm import provider_failure
+        permanent = provider_failure(e) or (provider_failure(e.__cause__) if e.__cause__ else None)
         with session_scope() as s:
             x = s.get(Task, t.id)
-            x.error = f"{e}\n{traceback.format_exc()[-1500:]}"
-            x.status = "pending" if x.attempts < x.max_attempts else "failed"
+            x.error = f"{permanent or e}\n{traceback.format_exc()[-1500:]}"
+            # UX07: exhausted credit or a rejected key is not cured by retrying - no further automatic attempt
+            x.status = "failed" if permanent else "pending" if x.attempts < x.max_attempts else "failed"
+            if x.status == "failed":
+                x.finished_at = datetime.now(timezone.utc)
+            _attempt(x, "provider_unavailable" if permanent else "failed", str(permanent or e))
             if x.status == "failed" and t.job_id and t.kind not in ("submission_compile", "technical_propose"):
                 s.get(Job, t.job_id).status = "error"
     finally:

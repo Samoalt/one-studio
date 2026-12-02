@@ -496,6 +496,23 @@ def bid_documents(request: Request, jid: int):
 from fastapi import File, UploadFile  # noqa: E402
 
 
+def new_tender_version(s, tid: int, org: int, who: str) -> int:
+    """A new version of a tender: its documents copied (already read; never re-uploaded), the earlier version, its
+    requirements and the bids prepared on it kept unchanged. Used by addenda and by Studio's source recovery."""
+    old = s.get(Tender, tid)
+    if old is None or old.org_id != org:
+        raise LookupError("Tender not found")
+    t = Tender(title=old.title, reference=old.reference, version=old.version + 1, org_id=old.org_id,
+               office=dict(old.office or {}, previous_version=old.id), status="analysing")
+    s.add(t)
+    s.flush()
+    for d in s.query(Document).filter_by(owner_type="tender", owner_id=tid).all():
+        s.add(Document(owner_type="tender", owner_id=t.id, filename=d.filename, path=d.path, sha256=d.sha256,
+                       page_count=d.page_count, pages=d.pages, status=d.status))
+    office.audit(s, org, who, "tender_addendum", tender_id=tid, new_version=t.id)
+    return t.id
+
+
 @router.post("/tenders/{tid}/addendum")
 async def addendum(request: Request, tid: int, files: list[UploadFile] = File(...)):
     """An addendum makes a new tender version: the earlier version, its requirements and the bids prepared on it are
@@ -505,16 +522,7 @@ async def addendum(request: Request, tid: int, files: list[UploadFile] = File(..
     if request.state.role == "viewer":
         raise HTTPException(403)
     with session_scope() as s:
-        old = s.get(Tender, tid)
-        t = Tender(title=old.title, reference=old.reference, version=old.version + 1, org_id=old.org_id,
-                   office=dict(old.office or {}, previous_version=old.id), status="analysing")
-        s.add(t)
-        s.flush()
-        for d in s.query(Document).filter_by(owner_type="tender", owner_id=tid).all():
-            s.add(Document(owner_type="tender", owner_id=t.id, filename=d.filename, path=d.path, sha256=d.sha256,
-                           page_count=d.page_count, pages=d.pages, status=d.status))
-        new_id = t.id
-        office.audit(s, request.state.org_id, actor(request), "tender_addendum", tender_id=tid, new_version=new_id)
+        new_id = new_tender_version(s, tid, request.state.org_id, actor(request))
     for f in files:
         if f and f.filename:
             store_upload("tender", new_id, "ADDENDUM — " + f.filename, await f.read())

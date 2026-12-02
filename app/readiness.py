@@ -15,7 +15,65 @@ It also says what each supplied document or record unlocked (fields it filled, r
 the most valuable next information to provide (what would close the most open items). Read-only; calls no AI."""
 from collections import Counter, defaultdict
 
-from .models import Answer, Company, CompanyFact, Document, SubmissionRevision, Tender
+from .models import Answer, Company, CompanyFact, Document, SubmissionRevision, Task, Tender
+
+# UX07: the tender sections that carry instructions, evaluation criteria and the prescribed forms. A tender read from a
+# bill of quantities alone (or specifications/drawings) has none: its requirements are unknown, not absent.
+INSTRUCTION_SECTIONS = {"instructions", "data_sheet", "qualification", "tender_forms"}
+ELIGIBILITY = {  # state -> (label, met)
+    "not_assessed": ("Not assessed", False), "assessing": ("Assessment underway", False),
+    "needs_tender_info": ("Main tender needed", False), "outstanding": ("Requirements outstanding", False),
+    "met": ("Met, subject to the stated evidence", True), "no_mandatory_criteria": ("No mandatory criteria apply", True),
+    "ineligible": ("Not eligible on the current evidence", False),
+}
+
+
+def source_basis(s, tender) -> dict:
+    """What the tender documents Studio has read can support: instructions and requirements, or only a bill."""
+    if tender is None:
+        return dict(read=False, instructions=False, boq=False, failed=False, reading=False)
+    secs = {x.get("section_type") for x in (tender.sections or [])}
+    ingest = [t for t in s.query(Task).filter(Task.kind == "ingest_tender").order_by(Task.id.desc()).limit(200)
+              if (t.payload or {}).get("tender_id") == tender.id]
+    return dict(read=tender.status == "analysed", instructions=bool(secs & INSTRUCTION_SECTIONS), boq="boq" in secs,
+                failed=bool(ingest) and ingest[0].status == "failed", reading=tender.status != "analysed" and bool(ingest) and
+                ingest[0].status in ("pending", "running"), sections=sorted(x for x in secs if x))
+
+
+def eligibility(s, job, missing: list, register_rows: list | None) -> dict:
+    """UX07 (the Bomet defect): an empty, failed, partial or unread requirement register never gives positive
+    eligibility. One answer for Studio and Your Office, consistent with the examiner (which blocks an empty register)."""
+    tender = s.get(Tender, job.tender_id)
+    src = source_basis(s, tender)
+    rows = register_rows or []
+    mand = [m for m in missing if m.get("stage") in ("mandatory", "eligibility", "preliminary")]
+    not_met = [r for r in rows if r.get("status") == "not_met"]
+    applicable = [r for r in rows if r.get("status") not in ("not_applicable", "routed")]
+    if src["reading"]:
+        st, note = "assessing", "Studio is still reading the tender documents."
+    elif not src["read"] or src["failed"]:
+        st, note = "not_assessed", ("Studio could not read the tender documents, so eligibility has not been assessed." if src["failed"]
+                                    else "The tender has not been read yet, so eligibility has not been assessed.")
+    elif not src["instructions"]:
+        st, note = "needs_tender_info", ("Only part of the tender was supplied" + (" (the bill of quantities)" if src["boq"] else "") +
+                                         ": its instructions, evaluation criteria and prescribed forms are not in what Studio has. "
+                                         "Eligibility cannot be assessed until the main tender document is added.")
+    elif not rows:
+        st, note = "not_assessed", ("Studio read the tender but found no requirement register in it. That is not the same as having no "
+                                    "requirements: eligibility is not assessed until the register is confirmed (specialist review).")
+    elif not_met:
+        st, note = "ineligible", f"The documents on record show {len(not_met)} requirement(s) not met (other evidence or personnel may change this): " + "; ".join(
+            str(r.get("label") or r.get("text") or "")[:80] for r in not_met[:3])
+    elif missing:
+        st, note = "outstanding", (f"{len(mand)} mandatory and {len(missing) - len(mand)} qualification requirement(s) still need you "
+                                   "before you are eligible to bid. You can still compile a working draft now.")
+    elif not applicable:
+        st, note = "no_mandatory_criteria", "The tender's register applies no mandatory criterion to this bid (each was read as not applicable or routed)."
+    else:
+        st, note = "met", "Every mandatory and qualification requirement Studio found is met by what you have supplied, subject to the stated evidence."
+    label, met = ELIGIBILITY[st]
+    return dict(state=st, label=label, met=met, mandatory_open=len(mand), qualification_open=len(missing) - len(mand),
+                not_met=len(not_met), register=len(rows), note=note, source=src)
 
 DOMAINS = [("identity", "Company identity and contacts"), ("registration", "Registrations and certificates"),
            ("financial", "Financial statements"), ("personnel", "Key personnel"), ("experience", "Contract experience"),
@@ -167,12 +225,13 @@ def assessment(s, job, plan: dict) -> dict:
                                 needs=[dict(what=o["title"], why=(o.get("why") or "")[:160]) for o in cust[:4]]))
         if any(o["state"] == "system" for o in outs):
             studio.append(i["label"])
-    mand = [m for m in missing if m["stage"] in ("mandatory", "eligibility", "preliminary")]
-    eligibility = dict(met=not missing, mandatory_open=len(mand), qualification_open=len(missing) - len(mand),
-                       note=("Every mandatory and qualification requirement Studio found is met by what you have supplied."
-                             if not missing else f"{len(mand)} mandatory and {len(missing) - len(mand)} qualification requirement(s) still need "
-                             "you before you are eligible to bid. You can still compile a working draft now."))
+    try:
+        from . import evidence_intel as ei
+        rows = (ei.assess(job.id, s.get(Company, job.company_id).org_id) or {}).get("rows") or []
+    except Exception:  # noqa: BLE001  (an unavailable register is an unassessed one, never a met one)
+        rows = []
+    elig = eligibility(s, job, missing, rows)
     return dict(company=st["company"]["domains"], records=st["company"]["records"], sources=st["company"]["sources"],
                 satisfied=sat, satisfied_count=len(sat), requirements=len(items), missing=missing[:25], missing_count=len(missing),
-                studio_items=studio, next=st["next"], unlocked=st["unlocked"], compile=st["compile"], eligibility=eligibility,
+                studio_items=studio, next=st["next"], unlocked=st["unlocked"], compile=st["compile"], eligibility=elig,
                 submission=st["submission"], fields=st["tender"]["fields"])

@@ -157,13 +157,21 @@ def ingest_company(company_id: int, task_id: int | None = None, progress=None) -
     extracted, rejected = [], 0
     page_text = {(d, p): t for d, p, t in pages}
     batches = list(page_batches(pages))
+    done_pages, interrupted = set(), None
     for i, batch in enumerate(batches):
         if progress:
             progress(f"Extracting facts: batch {i + 1} of {len(batches)}")
-        out = llm.call(
-            name="company_facts", version=PROMPT_VERSION, system=COMPANY_SYSTEM, user=render_batch(batch),
-            schema=COMPANY_SCHEMA, level=2, mock=_mock_company, task_id=task_id, scope="company", scope_id=company_id,
-        )
+        try:
+            out = llm.call(
+                name="company_facts", version=PROMPT_VERSION, system=COMPANY_SYSTEM, user=render_batch(batch),
+                schema=COMPANY_SCHEMA, level=2, mock=_mock_company, task_id=task_id, scope="company", scope_id=company_id,
+            )
+        except llm.ProviderUnavailable as e:
+            # UX07: the processing service stopped (exhausted credit, rejected key): the batches already extracted are
+            # kept and their documents marked read, so recovery reads only what was not finished - never a paid repeat
+            interrupted = e
+            break
+        done_pages |= {(d, p) for d, p, _ in batch}
         valid_docs = {d for d, _, _ in batch}
         for f in out.get("facts", []):
             if f.get("document_id") not in valid_docs or not str(f.get("value", "")).strip():
@@ -221,7 +229,10 @@ def ingest_company(company_id: int, task_id: int | None = None, progress=None) -
         if legal and (company.name.lower().startswith("new company") or company.name == "New company"):
             company.name = legal
         for did in pending:
-            s.get(Document, did).status = "facts_extracted"
+            if interrupted is None or all((did, n) in done_pages for d_, n, _ in pages if d_ == did):
+                s.get(Document, did).status = "facts_extracted"
+    if interrupted is not None:
+        raise interrupted
     return {"new_facts": added, "rejected_unverified": rejected, "master_version": new_version}
 
 

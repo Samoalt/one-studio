@@ -18,7 +18,7 @@ import time
 import pytest
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
-SHEETS = ["app/static/studio/studio.css", "app/static/studio/live.css", "app/static/office/ui.css", "app/static/style.css",
+SHEETS = ["app/static/studio/studio.css", "app/static/studio/live.css", "app/static/studio/command.css", "app/static/office/ui.css", "app/static/style.css",
           "app/static/viewer/viewer.css", "app/static/design/tokens.css"]
 SCRIPTS = ["app/static/studio/live.js", "app/static/studio/agent.js"]
 TEMPLATES = "app/templates"
@@ -130,9 +130,13 @@ def test_rendered_screens_meet_contrast_in_both_environments_and_appearances():
                 for name, js in (("landing", "home()"), ("wizard-find", "startWizard('');tsSearch('Theme')"),
                                  ("wizard-picked", "startWizard('');tsSearch('');setTimeout(()=>{const b=document.querySelector('.ts-i');b&&b.click()},700)"),
                                  ("wizard-company", "startWizard('');w=1;wizard()"), ("wizard-review", "startWizard('');w=4;wizard()"),
-                                 ("assessment", f"openProject({pid})"), ("appearance", "home();profileSettings()")):
+                                 ("assessment", f"openProject({pid})"), ("appearance", "home();profileSettings()"),
+                                 ("cc-activity", f"openProject({pid}).then(()=>ccNav('Activity'))"),
+                                 ("cc-decisions", f"openProject({pid}).then(()=>ccNav('Decisions'))"),
+                                 ("cc-deliverables", f"openProject({pid}).then(()=>ccNav('Deliverables'))"),
+                                 ("cc-intake", f"openProject({pid}).then(()=>ccIntake('main_tender'))")):
                     pg.goto(base + "/")
-                    pg.wait_for_function("typeof home==='function'")
+                    pg.wait_for_function("typeof home==='function' && typeof ME!=='undefined' && ME && document.querySelector('#app').innerHTML.length>50")
                     assert pg.evaluate("document.documentElement.dataset.theme") == studio_ap   # applied before first paint
                     pg.evaluate(js)
                     time.sleep(1.8)

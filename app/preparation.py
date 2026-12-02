@@ -2605,6 +2605,17 @@ def readiness(job_id: int) -> dict:
             else:
                 hint = EVIDENCE_HINT.get(code.split("-")[0].upper()[:3], "") if st == "missing_evidence" else ""
                 blockers.append(f"{code}: {len(labels)} items {st.replace('_', ' ')} (e.g. {labels[0][:60]}){hint}")
+        # UX07 (the Bomet defect): nothing read is never 'eligible' - the same answer as Studio and the examiner
+        from .readiness import source_basis
+        _job = s.get(Job, job_id)
+        src = source_basis(s, s.get(Tender, _job.tender_id) if _job else None)
+        if not src["read"]:
+            blockers.insert(0, "Eligibility not assessed: the tender has not been read")
+        elif not src["instructions"]:
+            blockers.insert(0, "Eligibility not assessed: only part of the tender was supplied (no instructions, criteria or forms) - "
+                               "add the main tender document")
+        elif not scoped:
+            blockers.insert(0, "Eligibility not assessed: no prescribed forms or requirement register were read from the tender")
         sigs = counts.get("reserved_for_signature", 0)
         if sigs:
             blockers.append(f"{sigs} signature/seal block(s) awaiting authorised execution")

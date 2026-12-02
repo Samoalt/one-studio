@@ -255,14 +255,46 @@ def project(request: Request, pid: int):
     return v
 
 
+INSTRUCTION_ACTIONS = [  # UX07: the only instructions Studio carries out itself - explicit, unambiguous, existing operations
+    (re.compile(r"^\s*(please\s+)?(pause|stop)( (autocompile|the work|work|preparation))?\s*[.!]?\s*$", re.I), "pause"),
+    (re.compile(r"^\s*(please\s+)?(resume|continue|carry on)( (autocompile|the work|work|preparation))?\s*[.!]?\s*$", re.I), "resume"),
+    (re.compile(r"^\s*(please\s+)?(re)?(compile|assemble|build)( a| the| my)?( new)? (working )?(draft|tender|submission)( now)?\s*[.!]?\s*$", re.I), "compile"),
+]
+
+
 @router.post("/api/v2/projects/{pid}/message")
 def message(request: Request, pid: int, text: str = Form(...)):
+    """An instruction stays with the project. Studio acts on it only when it is an explicit request for an operation it
+    supports (pause, resume, compile the working draft); anything else is recorded and Studio says so - never a
+    pretend acknowledgement, never a guess at an ambiguous request."""
+    from datetime import datetime, timezone
     org, actor, role = _org(request)
     _no_viewer(role)
+    text = text.strip()[:4000]
+    if not text:
+        raise HTTPException(422, "Write an instruction")
+    action = next((a for rx, a in INSTRUCTION_ACTIONS if rx.match(text)), None)
+    outcome, task = None, None
+    if action in ("pause", "resume"):
+        with session_scope() as s:
+            p = _project(s, org, pid)
+            p.status = "paused" if action == "pause" else "running"
+        ac.advance(pid)
+        outcome = "I've paused AutoCompile: running steps finish, nothing new starts." if action == "pause" else "I've resumed AutoCompile."
+    elif action == "compile":
+        try:
+            task = compile_now(request, pid)["revision"]
+            outcome = f"I've started assembling a new working draft (revision {task})."
+        except HTTPException as e:
+            outcome = f"I could not start a new working draft: {e.detail}"
+    else:
+        outcome = ("Recorded with this project. I don't act on free-text instructions by myself: answer, add documents, approve or "
+                   "retry from Studio's actions, or make detailed edits in Your Office.")
     with session_scope() as s:
         p = _project(s, org, pid)
-        p.messages = list(p.messages or []) + [dict(text=text.strip()[:4000], by=actor, kind="instruction")]
-    return {"ok": True}
+        p.messages = list(p.messages or []) + [dict(text=text, by=actor, kind="instruction", at=datetime.now(timezone.utc).isoformat(),
+                                                    action=action, outcome=outcome)]
+    return {"ok": True, "action": action, "outcome": outcome, "revision": task}
 
 
 @router.post("/api/v2/projects/{pid}/state/{action}")
@@ -277,24 +309,119 @@ def pause_resume(request: Request, pid: int, action: str):
     return ac.advance(pid)
 
 
+INTAKE = {  # UX07: what a document is decides where it goes - never a tender document silently filed as company evidence
+    "main_tender": ("tender", "MAIN TENDER — "), "addendum": ("tender", "ADDENDUM — "), "blank_boq": ("tender", "BOQ — "),
+    "company_profile": ("company", ""), "company_evidence": ("company", ""),
+    "priced_boq": (None, "Studio does not read a bill you priced yourself: enter or import your rates in the QS workbook in Your Office."),
+    "technical_proposal": (None, "Studio does not import a technical proposal you wrote: the technical workspace in Your Office holds it."),
+    "other": (None, "Studio has no reader for this kind of document yet: keep it with the tender in Your Office."),
+}
+
+
 @router.post("/api/v2/projects/{pid}/documents")
-async def add_documents(request: Request, pid: int, target: str = Form("tender"), files: list[UploadFile] = File(...)):
-    """More documents into a running project: the tender's addenda or the company's records. AutoCompile redoes only
-    what depends on them."""
-    org, _, role = _org(request)
+async def add_documents(request: Request, pid: int, target: str = Form("tender"), kind: str = Form(""), files: list[UploadFile] = File(...)):
+    """More documents into a running project, routed by what they are. Company records go to the Company Master (read
+    once; an identical file is never read again). Tender documents go to the tender: while it is unread they join it;
+    once it has been read (for example only its bill of quantities), the main tender or an addendum makes a new tender
+    version for the same project - the earlier version and its work are kept, the customer's answers, a pricing run of
+    the very same bill and the technical revision carry over, and the affected outputs are prepared again."""
+    import hashlib
+    org, actor, role = _org(request)
     _no_viewer(role)
+    kind = kind or ("company_evidence" if target == "company" else "main_tender")
+    if kind not in INTAKE:
+        raise HTTPException(422, "Unknown document type")
+    dest, label = INTAKE[kind]
+    if dest is None:
+        raise HTTPException(409, label)
     with session_scope() as s:
         p = _project(s, org, pid)
         cid, tid, analysed = p.company_id, p.tender_id, s.get(Tender, p.tender_id).status == "analysed"
-    if target == "company":
+        have = {d.sha256 for d in s.query(Document).filter_by(owner_type="tender", owner_id=tid)}
+    if dest == "company":
         await _company_files(cid, files)
-    else:
-        if analysed:
-            raise HTTPException(409, "The tender has been read: add an addendum as a new tender version in the office")
-        for f in files:
-            if f and f.filename:
-                store_upload("tender", tid, f.filename, await f.read())
-    return ac.advance(pid)
+        return dict(ac.advance(pid), routed="company")
+    data = [(f.filename, await f.read()) for f in files if f and f.filename]
+    new = [(n, b) for n, b in data if hashlib.sha256(b).hexdigest() not in have]
+    if not new:
+        raise HTTPException(409, "Studio already has this tender document: it is not read or priced twice")
+    if not analysed:
+        with session_scope() as s:
+            busy = s.query(Task).filter(Task.kind == "ingest_tender", Task.status == "running").all()
+            if [t for t in busy if (t.payload or {}).get("tender_id") == tid]:
+                raise HTTPException(409, "Studio is reading the tender right now: add this document when it finishes")
+        for n, b in new:
+            store_upload("tender", tid, label + n if kind != "main_tender" else n, b)
+        return dict(ac.advance(pid), routed="tender")
+    from . import workstation_routes as ws
+    with session_scope() as s:
+        p = _project(s, org, pid)
+        new_tid = ws.new_tender_version(s, p.tender_id, org, actor)
+        prev = [x for x in list((p.intake or {}).get("_previous_jobs") or []) + [p.job_id] if x]
+        intake = {k: v for k, v in (p.intake or {}).items() if k != "_applied"}
+        p.intake = dict(intake, _previous_jobs=prev)
+        p.tender_id, p.job_id = new_tid, None
+        steps = dict(p.steps or {})
+        for k in ("tender", "requirements", "forms", "evidence", "examiner", "submission"):
+            steps.pop(k, None)
+        p.steps, p.status = steps, "running"
+    for n, b in new:
+        store_upload("tender", new_tid, label + n, b)
+    with session_scope() as s:
+        from . import preparation as prep
+        prep.enqueue(s, "ingest_tender", None, {"tender_id": new_tid})
+    return dict(ac.advance(pid), routed="tender_version", tender_id=new_tid)
+
+
+@router.get("/api/v2/projects/{pid}/command")
+def command_centre(request: Request, pid: int):
+    """UX07: the Agent Command Centre's read model (agents, narrative, decisions, deliverables) over the real records."""
+    from . import command
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        _project(s, org, pid)
+    try:
+        ac.advance(pid)
+    except Exception:  # noqa: BLE001  (the read model never fails because the state machine could not move)
+        pass
+    with session_scope() as s:
+        try:
+            return JSONResponse(command.view(s, org, pid))
+        except LookupError:
+            raise HTTPException(404)
+
+
+@router.post("/api/v2/projects/{pid}/approve/{what}")
+def approve_output(request: Request, pid: int, what: str, run_id: int = Form(0), revision: int = Form(0), note: str = Form("")):
+    """Inline approval from Studio through the very same service calls as Your Office (qs.approve, technical approve):
+    every safeguard stays - only the latest completed run, every line priced, no open blocking reconciliation, owners
+    and admins for the technical proposal, a recorded note. Nothing is simplified or bypassed."""
+    from . import pricelib, qs as qsmod, technical_studio as tstudio
+    org, actor, role = _org(request)
+    if role not in ("owner", "admin", "member"):
+        raise HTTPException(403, "Your role cannot approve")
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            raise HTTPException(409, "The preparation workspace is not open yet")
+        jid = j.id
+    try:
+        if what == "commercial":
+            value = qsmod.approve(jid, run_id, actor, None)
+            try:
+                pricelib.record_approved(run_id, org, actor)
+            except Exception:  # noqa: BLE001  (the price library is a convenience; the approval stands)
+                pass
+            out = {"approved": "commercial", "value": value}
+        elif what == "technical":
+            tstudio.approve(jid, org, actor, role, revision, note)
+            out = {"approved": "technical", "revision": revision}
+        else:
+            raise HTTPException(404)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    ac.advance(pid)
+    return out
 
 
 # ------------------------------------------------------------------ project outputs

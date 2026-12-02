@@ -875,3 +875,67 @@ found the same pattern elsewhere:
 
 Regression: SQLite 212 passed, 1 skipped; PostgreSQL 212 passed, 1 skipped; QS 67 passed; independent assurance 105 OK;
 synthetic construction lab PASS 22/22.
+
+## 27. UX07 – Agent Command Centre (Studio over the same production state)
+
+Studio's project experience is now the approved V4 Command Centre:
+- a persistent AutoCompile panel on the left (the narrative and the instruction composer), collapsible and independently
+  scrollable;
+- four destinations: **Workspace**, **Activity**, **Decisions** and **Deliverables**.
+
+The dark Office-desk tabs (Tender, Company, Requirements, Forms, Commercial, Technical, Examiner, Execution) are no longer
+Studio's navigation. Every detailed desk stays in Your Office and is linked in context. The integration matrix is in
+`UX07_INTEGRATION_MATRIX.md`.
+
+**Read model.** `app/command.py` (`GET /api/v2/projects/{pid}/command`) has six agent roles over the existing task kinds:
+Tender Intelligence, Company Intelligence, Commercial, Technical, Examiner and Compiler. It provides:
+- states: processing, queued, waiting for dependencies, needs you, needs specialist review, interrupted, completed and not
+  needed;
+- real timings: queue time, run time and earlier attempts;
+- actual outcomes and findings;
+- the narrative of recorded events;
+- decisions by ownership: customer decision, information needed, professional review and Studio recovery, consolidated
+  and prioritised;
+- deliverables: the actual documents with revision, status, preview, download and edit links.
+
+**Event contract (extended, no schema change).**
+- `Task.payload._log` holds every reported phase with its real time.
+- `Task.payload._attempts` holds every attempt's start, end and outcome.
+
+**Defects corrected, each with a regression test in `tests/test_zux07_command.py`:**
+1. Bomet eligibility. An empty, unread or BoQ-only register never says "met". The states are shared by Studio, Your
+   Office and the examiner.
+2. A BoQ-only tender is not reported as read.
+3. Provider credit exhaustion:
+   - not retried automatically;
+   - customer wording, with the raw error kept in diagnostics;
+   - completed extraction batches kept;
+   - recovery reads only the unfinished documents.
+4. The Technical Agent restart loop (thousands of failed tasks while the QS engine was down).
+5. The intake marker for a workspace with nothing left to apply.
+6. Office stepper ✓ contrast (3.4:1, now paired tokens).
+
+**Source recovery.** The main tender, or an addendum, added to a read tender creates a new tender version of the **same
+project**, through the addendum code:
+- the customer's answers carry over;
+- a completed pricing run of the identical bill (same SHA-256) carries over, so it is not priced twice;
+- the technical revision carries over and must be re-checked;
+- the earlier workspace and its work are kept;
+- an identical file is refused.
+
+**Instructions.** Pause, resume and compile run when asked explicitly. Everything else is recorded and Studio says it does
+not act on free text. Studio never pretends to have acted.
+
+**Approvals.** Inline approval calls the same `qs.approve` and `technical_studio.approve`, with the same safeguards. Final
+execution and release stay in Your Office.
+
+**Results.** SQLite 218 passed, 1 skipped; PostgreSQL 218 passed, 1 skipped; QS 67 passed; independent assurance 114 OK;
+synthetic construction lab PASS 22/22. The theme and contrast regression (extended to the UX07 destinations and intake)
+passes. The reproducible walkthrough (`scripts/ux07_walkthrough.py`) covered 30 screens: Studio dark and light, desktop
+and mobile, Your Office light. It found 0 contrast failures and produced a recording.
+
+**Known limitations.**
+- A bill priced by the customer, the customer's own technical proposal and other supporting documents have no Studio
+  reader. They are declined with a pointer to the Your Office workspace that holds them; nothing new was built.
+- Carried-over approvals are not carried: a new tender version is reviewed afresh.
+- R-01, the intermittent PostgreSQL assembly issue, remains open.
