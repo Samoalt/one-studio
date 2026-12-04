@@ -939,3 +939,51 @@ and mobile, Your Office light. It found 0 contrast failures and produced a recor
   reader. They are declined with a pointer to the Your Office workspace that holds them; nothing new was built.
 - Carried-over approvals are not carried: a new tender version is reviewed afresh.
 - R-01, the intermittent PostgreSQL assembly issue, remains open.
+
+## 28. COM09 – Autonomous Commercial Intelligence (the Commercial Agent over the existing engines)
+
+The QS engine, rate books, the Price Library / Price Index and the Market Agent now run as one autonomous Commercial Agent
+workflow. It adds no second index, no second pricing engine and no parallel orchestration. The full matrix, policy and
+limitations are in `COM09_INTEGRATION_MATRIX.md`.
+
+**Coordinator.** `app/commercial.py` is one resumable worker step (`commercial_intel`), enqueued after QS pricing and
+resumed by the worker's idle tick (`commercial.tick`, every 20 s). It never depends on the browser. The order of the
+work:
+- payable unpriced lines only (prescribed and fixed amounts untouched);
+- tiers A > B (approved company rates) > C (validated Price Index) > D (research);
+- strict automatic-application rules;
+- bounded, deduplicated research batches through the QS-service Market Agent;
+- idempotent ingestion with evidence and provenance;
+- one provisional QS revision per application (never approved);
+- reconciliation;
+- one refresh of the technical costs and the draft.
+
+Every unresolved line carries a category and its reason.
+
+**Policy.**
+- Research is off by default. Owners and admins authorise it per tender with token, web-search, USD and batch limits (`POST /api/v2/projects/{pid}/commercial`).
+- An unknown cost is never shown as zero.
+- A funding failure stops paid work, keeps the results and is not retried.
+
+**Large-BoQ reliability.** Pricing runs in a separate process (`services/qs-boq/app/offload.py`, `QS_PRICING_PROCESSES`).
+- Root cause: GIL-bound pricing starved uvicorn's worker health-check reply, so the supervisor killed the worker.
+- The 180 s health-check override is no longer needed.
+
+**Price Library corrections.**
+- The median is formed within one price basis only.
+- Retrieval date is no longer treated as publication date.
+- Failed page checks are rejected.
+- Ingestion is deduplicated.
+- Observation region is no longer set from the rate region.
+
+**Studio.**
+- The Commercial Agent shows five specialist operations with real times: BoQ Intelligence, Rate-book matching, Price Index retrieval, Market Rate Agent and Commercial reconciliation.
+- The Market Rate Agent appears in the thinking strip only while a search is genuinely running.
+- Its events appear in the narrative.
+- New decisions: authorise research, review proposed prices, supplier quotations.
+- A consolidated outcome panel shows coverage before and after, the index and research contributions, the value change, categories, reconciliation, tokens, searches, cost and remaining budget, with the §12 actions.
+
+**Also corrected.** A bill the QS engine refuses to read is no longer reported to the Technical Agent as "QS engine not reachable".
+
+**Tests.** `tests/test_zcom09_commercial.py` (6) and `services/qs-boq/tests/test_offload_market_com09.py` (3) use a
+deterministic research fixture: no web, no OpenAI, no cost.

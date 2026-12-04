@@ -204,13 +204,49 @@ def suggest(kept):
 
 
 # ------------------------------------------------------------------------------------------------ runner
+FUNDING = re.compile(r"insufficient_quota|exceeded your current quota|billing|payment required|\b402\b|invalid_api_key|"
+                     r"incorrect api key|\b401\b", re.I)
+STALE_SECONDS = int(os.environ.get("MARKET_STALE_SECONDS", "900"))  # a run with no progress for this long has died
+
+
+def _fixture_response(ln, siblings, path):
+    """Deterministic research fixture (MARKET_PROVIDER=fixture, for tests and demonstrations - never production): the
+    first rule whose regex matches the line's search hint gives the candidates the 'search' returns, as a Responses API
+    answer with web_search_call sources and token usage, so every code-side check runs exactly as for a live search."""
+    rules = json.load(open(path)).get("rules") or []
+    members = [ln] + list(siblings)
+    hint = " | ".join(f"{m['item_id']} {m.get('search_hint') or ''}" for m in members)
+    rule = next((r for r in rules if re.search(r.get("match", "$^"), hint, re.I)), None) or {"candidates": []}
+    if rule.get("error"):
+        raise RuntimeError(rule["error"])
+    cands = []
+    for c in rule.get("candidates") or []:
+        c = dict(c)
+        c.setdefault("variant", ln["item_id"])
+        cands.append(c)
+    t = rule.get("tokens") or {"input": 4000, "output": 600, "web_searches": 2}
+    out = [{"type": "web_search_call", "action": {"query": hint[:80], "sources": [{"url": c["url"], "title": c.get("product", "")}
+                                                                                 for c in cands if c.get("url")]}}
+           for _ in range(int(t.get("web_searches") or 0))] or [{"type": "web_search_call", "action": {"sources": []}}]
+    clean = [{k: v for k, v in c.items() if not k.startswith("_")} for c in cands]
+    out.append({"type": "message", "content": [{"type": "output_text", "text": json.dumps({"candidates": clean, "search_notes": "fixture"})}]})
+    return {"output": out, "usage": {"input_tokens": t.get("input", 0), "output_tokens": t.get("output", 0)},
+            "_page_checks": {c["url"]: c.get("_page_check") for c in cands if c.get("url")}}
+
+
 class MarketRunner:
-    def __init__(self, job_dir, model=None, item_ids=None, include_statuses=None, max_lines=20, families=None):
+    def __init__(self, job_dir, model=None, item_ids=None, include_statuses=None, max_lines=20, families=None,
+                 max_tokens=None, max_web_searches=None):
         self.job = Job(job_dir)
         self.model = model or os.environ.get("MARKET_AGENT_MODEL") or os.environ.get("AGENT_MODEL") or "gpt-5.4"
         self.effort = os.environ.get("MARKET_REASONING_EFFORT") or os.environ.get("AGENT_REASONING_EFFORT")
         self.base = os.environ.get("AGENT_BASE_URL") or "https://api.openai.com/v1"
         self.budget = int(os.environ.get("MARKET_MAX_TOKENS_PER_RUN", "1500000"))
+        if max_tokens:  # the workspace's research policy can only lower the server's ceiling, never raise it
+            self.budget = min(self.budget, int(max_tokens))
+        self.max_searches = int(max_web_searches) if max_web_searches else None
+        self.provider = os.environ.get("MARKET_PROVIDER", "openai")
+        self.fixture = os.environ.get("MARKET_FIXTURE")
         self.verify = os.environ.get("MARKET_VERIFY_PAGES", "1") == "1"
         self.country = os.environ.get("MARKET_COUNTRY", "KE")
         self.city = os.environ.get("MARKET_CITY", "Nairobi")
@@ -221,7 +257,9 @@ class MarketRunner:
 
     def status(self, **kw):
         st = self.job.load("market_run.json", {})
-        st.update(kw, model=self.model, updated=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        st.update(kw, model=self.model if self.provider != "fixture" else "fixture", provider=self.provider,
+                  location={"country": self.country, "city": self.city}, budget={"tokens": self.budget, "web_searches": self.max_searches},
+                  updated=time.strftime("%Y-%m-%dT%H:%M:%S"))
         self.job.save("market_run.json", st)
         return st
 
@@ -244,11 +282,18 @@ class MarketRunner:
         failed = 0
         for k, ln in enumerate(lines, 1):
             if self.tokens["input"] + self.tokens["output"] >= self.budget:
-                return self.status(state="stopped", error=f"Token budget reached ({self.budget:,})", tokens=self.tokens)
+                return self.status(state="stopped", reason="budget", error=f"Token budget reached ({self.budget:,})", tokens=self.tokens)
+            if self.max_searches is not None and self.tokens["web_searches"] >= self.max_searches:
+                return self.status(state="stopped", reason="budget", error=f"Web-search limit reached ({self.max_searches:,})", tokens=self.tokens)
             try:
                 res = self.search(ln, self._siblings(ln))
                 outcome = f"{len(res['candidates'])} prices" + (f", rate {res['suggested']['rate']:,.2f}" if res["suggested"] else "")
             except Exception as e:  # noqa: BLE001
+                if FUNDING.search(str(e)):
+                    # COM09: exhausted credit or a rejected key is not cured by trying the next line - stop, keep what is done
+                    return self.status(state="stopped", reason="provider_unavailable", done=k - 1, tokens=self.tokens,
+                                       error="The research provider refused the request (account credit or access): research stopped; "
+                                             "completed lines are kept")
                 traceback.print_exc()
                 failed += 1
                 res, outcome = None, f"error: {e}"
@@ -262,6 +307,8 @@ class MarketRunner:
         return self.status(state="error" if failed and failed == len(lines) else "partial" if failed else "finished", error="Market search failures; see run log" if failed else None, tokens=self.tokens)
 
     def _ask(self, ln, structured=True, siblings=()):
+        if self.provider == "fixture":
+            return _fixture_response(ln, siblings, self.fixture)
         prompt = {"item_id": ln["item_id"], "bill": ln.get("bill"), "description": ln.get("description"),
                   "search_hint": ln.get("search_hint"), "unit": ln["unit"], "quantity": ln["qty"],
                   "specification_attributes": ln.get("spec"), "why_routed": ln.get("routed_reason"),
@@ -306,7 +353,12 @@ class MarketRunner:
             cands = [c for c in out.get("candidates") or []
                      if (c.get("variant") or ln["item_id"]) == mem["item_id"] or (c.get("variant") not in ids and mem is ln)]
             kept, dropped = assess(cands, srcs, self.job.report.get("policy") or {})
-            if self.verify:
+            if self.provider == "fixture":
+                for c in kept:
+                    c["page_check"] = (resp.get("_page_checks") or {}).get(c["url"])
+                    if c["page_check"] is False:
+                        c["warnings"].append("price not found in the page text; check the link")
+            elif self.verify:
                 for c in kept:
                     c["page_check"] = verify_page(c["url"], c["price"])
                     if c["page_check"] is False:
@@ -325,12 +377,15 @@ class MarketRunner:
 
 
 def start(job_dir, **kw):
-    if not os.environ.get("OPENAI_API_KEY"):
+    fixture = os.environ.get("MARKET_PROVIDER") == "fixture"
+    if fixture and not os.environ.get("MARKET_FIXTURE"):
+        return {"state": "error", "error": "MARKET_PROVIDER=fixture needs MARKET_FIXTURE"}
+    if not fixture and not os.environ.get("OPENAI_API_KEY"):
         return {"state": "error", "error": "OPENAI_API_KEY is not set on the server (the market agent uses OpenAI web search)"}
     r = MarketRunner(job_dir, **kw)
     prev = r.job.load("market_run.json", {}) or {}
     if prev.get("state") in ("queued", "running") and prev.get("updated") and \
-            time.time() - time.mktime(time.strptime(prev["updated"], "%Y-%m-%dT%H:%M:%S")) < 20 * 60:
+            time.time() - time.mktime(time.strptime(prev["updated"], "%Y-%m-%dT%H:%M:%S")) < STALE_SECONDS:
         return dict(prev, state="error", error="A market search is already running for this job")
     if not r.lines():
         return {"state": "error", "error": "No lines to search: run the QS agent first (it routes product lines), or pick lines"}

@@ -61,6 +61,10 @@ def _boq(s, job_id: int, fetch: bool = True) -> tuple[list[dict], dict]:
     if not run or not run.service_id:
         try:
             st = qs.structural_boq(s, s.get(Job, job_id), fetch=fetch)
+        except qs.QsUnavailable as e:
+            raise RuntimeError("The QS engine is not reachable: the saved proposal is kept; try again shortly") from e
+        except ValueError as e:  # the engine answered and refused the document: not an outage, and retrying will not help
+            raise RuntimeError(f"The bill of quantities could not be read ({str(e).removeprefix('QS engine: ')}): the saved proposal is kept") from e
         except Exception as e:  # noqa: BLE001
             raise RuntimeError("The QS engine is not reachable: the saved proposal is kept; try again shortly") from e
         if not st:
@@ -70,6 +74,10 @@ def _boq(s, job_id: int, fetch: bool = True) -> tuple[list[dict], dict]:
     else:
         try:
             items = qs.items(run.service_id)
+        except qs.QsUnavailable as e:
+            raise RuntimeError("The QS engine is not reachable: the saved proposal is kept; try again shortly") from e
+        except ValueError as e:  # the engine answered and refused the document: not an outage, and retrying will not help
+            raise RuntimeError(f"The bill of quantities could not be read ({str(e).removeprefix('QS engine: ')}): the saved proposal is kept") from e
         except Exception as e:  # noqa: BLE001
             raise RuntimeError("The QS engine is not reachable: the saved proposal is kept; try again shortly") from e
     out = []

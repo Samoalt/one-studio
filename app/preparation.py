@@ -232,7 +232,8 @@ def stage_complete(s, job_id: int, stage: str) -> bool:
     return True
 
 
-SINGLE = {"ingest_company": ("company_id",), "ingest_tender": ("tender_id",), "prepare_initial": (), "prepare_rerun": (), "recompile": ()}
+SINGLE = {"ingest_company": ("company_id",), "ingest_tender": ("tender_id",), "prepare_initial": (), "prepare_rerun": (), "recompile": (),
+          "commercial_intel": ()}
 
 
 def enqueue(s, kind: str, job_id: int | None, payload: dict | None = None) -> int:

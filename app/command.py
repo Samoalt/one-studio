@@ -30,7 +30,7 @@ AGENTS = [  # key, name, glyph, task kinds, AutoCompile steps, what it waits for
      ("tender", "requirements"), "the tender documents"),
     ("company", "Company Intelligence", "◎", ("ingest_company", "recompile", "prepare_followup"), ("company", "evidence", "forms"),
      "company documents or details"),
-    ("commercial", "Commercial", "▦", ("qs_price",), ("pricing",), "the tender to be read and the bill of quantities found"),
+    ("commercial", "Commercial", "▦", ("qs_price", "commercial_intel"), ("pricing",), "the tender to be read and the bill of quantities found"),
     ("technical", "Technical", "▧", ("technical_propose",), ("technical",), "the bill of quantities: the work packages come from it"),
     ("examiner", "Examiner", "◇", (), ("examiner",), "the prescribed forms to be prepared"),
     ("compiler", "Compiler", "▱", ("submission_compile",), ("submission",), "the prescribed forms to be prepared"),
@@ -49,6 +49,8 @@ TELL = {
     "ingest_company": [(r"^Reading document", "I'm reading your company documents"), (r"^Extracting", "I'm extracting facts from your company records")],
     "recompile": [(r".", "I'm filling your tender forms from your company records")],
     "prepare_followup": [(r".", "I'm completing the forms with your answers")],
+    "commercial_intel": [(r"^Reading the unresolved", "I'm checking the Price Index for the outstanding items"),
+                         (r"^Applying", "I'm applying prices from existing intelligence"), (r"^Researching", "I'm researching market prices")],
     "qs_price": [(r"^Sending", "I'm sending your bill of quantities to the pricing engine"),
                  (r"^QS engine", "I'm matching your BoQ items against construction rates"), (r"^Saving", "I'm saving the priced bill")],
     "technical_propose": [(r"sequenc|overall", "I'm calculating the programme's dependencies"), (r"document|section", "I'm writing your technical documents"),
@@ -58,7 +60,7 @@ TELL = {
     "market_read": [(r".", "I'm reading the published tender notice")], "market_adopt": [(r".", "I'm taking in the tender's documents")],
 }
 START = {"ingest_tender": "I'm reading your tender documents", "ingest_company": "I'm learning about your company",
-         "qs_price": "I'm preparing to price your bill of quantities", "technical_propose": "I'm organising your construction work packages",
+         "qs_price": "I'm preparing to price your bill of quantities", "commercial_intel": "I'm working on the unresolved prices", "technical_propose": "I'm organising your construction work packages",
          "submission_compile": "I'm putting your working draft together", "prepare_initial": "I'm identifying what the tender asks for",
          "prepare_rerun": "I'm re-reading the tender's requirements", "recompile": "I'm filling your tender forms",
          "prepare_followup": "I'm completing the forms with your answers", "market_read": "I'm reading the published tender",
@@ -185,6 +187,8 @@ def _facts(s, p, j, t, c) -> dict:
             review=sum(1 for f in fnd if f.get("severity") == "review"), firm_pct=summ.get("firm_value_pct"),
             additions=[dict(name=a.get("name"), amount=a.get("amount")) for a in summ.get("additions") or []],
             error=(run.error or "")[:200], previous_job=run.job_id != j.id)
+        from . import commercial as com
+        out["commercial"]["pipeline"] = com.view(s, j)
     tr = s.query(TechnicalRevision).filter_by(job_id=j.id).order_by(TechnicalRevision.revision.desc()).first()
     if tr:
         res, model = tr.result or {}, tr.model or {}
@@ -228,6 +232,34 @@ def _facts(s, p, j, t, c) -> dict:
     if rev and rev.status not in ("compiled",) and (not done or rev.id != done.id):
         out["compiling"] = dict(revision=rev.id, status=rev.status, error=(rev.error or "")[:200])
     return out
+
+
+def _subops(cm: dict, pl: dict, price_tasks: list, now) -> list[dict]:
+    """The Commercial Agent's specialist operations (presentation categories over the existing services), each with the
+    real times recorded for it and the figures its execution produced."""
+    c, ph = pl.get("counts") or {}, pl.get("phases") or {}
+
+    def span(p):
+        st, en = _parse((p or {}).get("started_at")), _parse((p or {}).get("finished_at"))
+        return dict(started_at=_iso(st), seconds=int(((en or now) - st).total_seconds()) if st else None, running=bool(st and not en))
+    t = price_tasks[0] if price_tasks else None
+    eng = _timing(t, now) if t else {}
+    eng_span = dict(started_at=eng.get("started_at"), seconds=eng.get("run_seconds"), running=bool(t and t.status == "running"))
+    live = pl.get("live")
+    rs = span(ph.get("research"))
+    if live:
+        rs = dict(started_at=live["started_at"], seconds=int((now - _parse(live["started_at"])).total_seconds()), running=True)
+    return [
+        dict(name="BoQ Intelligence", detail=f"{c.get('payable') or '—'} payable line(s) read from the bills", **eng_span),
+        dict(name="Rate-book matching", detail=f"{c.get('initial_priced') or 0} priced from the rate book ({c.get('closest') or 0} by closest match)", **eng_span),
+        dict(name="Price Index retrieval", detail=f"{(ph.get('index') or {}).get('found', 0)} item(s) with compatible existing prices; "
+                                                  f"{c.get('index_applied') or 0} applied", **span(ph.get("index"))),
+        dict(name="Market Rate Agent", detail=(f"{c.get('groups') or 0} distinct specification(s) researched; {c.get('observations') or 0} observation(s) saved"
+                                               if c.get("groups") else "not started: " + (pl.get("pause_reason") or "no product gap needed research")), **rs),
+        dict(name="Commercial reconciliation", detail=("complete" if (pl.get("reconciliation") or {}).get("complete") and not (pl.get("reconciliation") or {}).get("blocking")
+                                                       else f"{len((pl.get('reconciliation') or {}).get('blocking') or []) or 'some'} item(s) open for the QS") if pl.get("reconciliation") else "after the prices are settled",
+             **span(ph.get("reconcile"))),
+    ]
 
 
 def _agent(key, tasks, steps, facts, now) -> dict:
@@ -280,6 +312,25 @@ def _agent(key, tasks, steps, facts, now) -> dict:
                                            cm["blocking"] and "Reconciliation: " + ", ".join(x.replace("_", " ") for x in cm["blocking"][:3]),
                                            cm["additions"] and "Reserves: " + ", ".join(f"{a['name']} KES {a['amount']:,.2f}" for a in cm["additions"] if a.get("amount") is not None),
                                            cm["previous_job"] and "Carried over from the earlier tender version (same bill): not priced twice"] if x]
+        pl = cm.get("pipeline")
+        if pl:
+            out["subops"] = _subops(cm, pl, [t for t in mine if t.kind == "qs_price"], now)
+            c = pl.get("counts") or {}
+            out["findings"] = [x for x in [
+                c.get("index_applied") and f"{c['index_applied']} line(s) priced from existing price intelligence",
+                c.get("groups") and f"{c['groups']} distinct product specification(s) researched",
+                c.get("observations") and f"{c['observations']} supplier price observation(s) saved to the Price Index",
+                c.get("research_applied") and f"{c['research_applied']} provisional rate(s) applied from research",
+                c.get("proposals") and f"{c['proposals']} price(s) proposed for your review",
+                c.get("quotations") and f"{c['quotations']} item(s) need a supplier quotation",
+                pl.get("pause_reason") and f"Paused: {pl['pause_reason']}"] if x] + out["findings"][:3]
+            if pl.get("live"):  # the Market Rate Agent is genuinely at work in the QS service: real start time of its search
+                lv = pl["live"]
+                out.update(state="processing", market=True, task_id=None, recover=False,
+                           operation=f"Researching {lv.get('leads') or 'the'} distinct product specification(s) for {lv.get('lines') or 'the'} line(s)",
+                           timing=dict(queued_at=lv["started_at"], started_at=lv["started_at"], finished_at=None, queue_seconds=0,
+                                       previous_attempts=[], run_seconds=None))
+                return out
     elif key == "technical" and f.get("technical"):
         tc = f["technical"]
         out.update(metric=f"{tc['working_days']} working days" if tc["working_days"] else None,
@@ -412,6 +463,10 @@ def narrative(s, p, j, tasks, facts) -> list[dict]:
             add(run.approved_at, "You", f"You approved the priced bill (run {run.id})", "", "you")
         for tr in s.query(TechnicalRevision).filter_by(job_id=j.id, origin="approval"):
             add(tr.created_at, "You", f"You approved the technical proposal (revision {tr.revision})", "", "you")
+    pl = ((facts or {}).get("commercial") or {}).get("pipeline") or {}
+    for e in pl.get("events") or []:
+        add(e.get("at"), "You" if e.get("kind") == "you" else NAME["commercial"], e.get("text", ""), "",
+            {"live": "ok", "fail": "fail", "pending": "pending", "you": "you"}.get(e.get("kind"), "ok"))
     for key, st in (p.steps or {}).items():
         if st.get("status") == "needs_you" and st.get("at"):
             need = (st.get("needs") or [""])[0]
@@ -522,6 +577,26 @@ def decisions(s, p, j, tasks, agents, facts) -> list[dict]:
             elif low.strip() == "draft the technical proposal":
                 add("review", "operation", "Start the Technical Agent", st.get("detail", "")[:240], NAME["technical"],
                     dict(type="office", path=f"/jobs/{p.job_id}/technical" if p.job_id else "/office", label="Technical workspace"), key="tech_start")
+    pl = (facts.get("commercial") or {}).get("pipeline") if facts.get("commercial") else None
+    if pl and p.job_id:
+        cats = pl.get("by_category") or {}
+        need = cats.get("not_authorised", 0) + cats.get("budget_exhausted", 0) + cats.get("research_needed", 0)
+        if need and pl.get("state") != "researching":
+            add("review", "operation", "Authorise market research" if not (pl.get("policy") or {}).get("authorised") else "Authorise additional research",
+                f"{need} product line(s) have no usable price in the Price Index. The Market Rate Agent can research them within the limits you set"
+                + (f" (spent so far: {pl['spent']['web_searches']} web searches, {pl['spent']['tokens']:,} tokens)" if pl.get("spent", {}).get("tokens") else "")
+                + ". Nothing found is applied without meeting the evidence rules.", NAME["commercial"],
+                dict(type="authorise", policy=pl.get("policy") or {}, spent=pl.get("spent") or {}), key="authorise_research")
+        props = (pl.get("counts") or {}).get("proposals") or 0
+        if props:
+            add("review", "review", f"Review {props} proposed price(s)", "Prices the evidence supports but not strongly enough to apply "
+                "automatically (uncertain identity, VAT basis, supply-only, another market). A quantity surveyor's decision.",
+                NAME["commercial"], dict(type="office", path=f"/jobs/{p.job_id}/qs/market", label="Review proposed prices"), key="review_proposals")
+        q = cats.get("quotation_required", 0)
+        if q:
+            add("evidence", "release", f"{q} item(s) need a supplier quotation", "No published price was found for them; a supplier's "
+                "quotation (or a QS rate) completes the bill.", NAME["commercial"],
+                dict(type="office", path=f"/jobs/{p.job_id}/qs", label="Enter quotations"), key="quotations")
     # D - Studio's own processing issues: recovery, never the customer's fault
     for a in agents:
         if a["state"] == "failed" and a.get("task_id"):
@@ -654,7 +729,8 @@ def view(s, org: int, pid: int) -> dict:
                      scope=p.scope, job_id=p.job_id, tender_status=t.status if t else None, updated_at=_iso(p.updated_at)),
         now=now.isoformat(), progress=dict(done=done, total=len(STEPS), status=p.status),
         strip=dict(active=len(live), since=min(starts).isoformat() if starts else None,
-                   agents=[dict(key=a["key"], name=a["name"], operation=a["operation"], started_at=a["timing"]["started_at"]) for a in live if a.get("timing")]),
+                   agents=[dict(key=a["key"], name="Market Rate Agent" if a.get("market") else a["name"], operation=a["operation"],
+                                 started_at=a["timing"]["started_at"]) for a in live if a.get("timing")]),
         agents=agents, narrative=narrative(s, p, j, tasks, facts), decisions=decisions(s, p, j, tasks, agents, facts),
         deliverables=deliverables(s, p, j, facts), draft=draft, release=release, facts=facts,
         mode=dict(processing=bool([a for a in agents if a["state"] in ("processing", "queued")]), outcome=bool(d)),

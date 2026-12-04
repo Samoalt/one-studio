@@ -391,6 +391,63 @@ def command_centre(request: Request, pid: int):
             raise HTTPException(404)
 
 
+@router.get("/api/v2/projects/{pid}/commercial")
+def commercial_view(request: Request, pid: int):
+    """COM09: the Commercial Agent's ledger - coverage, contributions, expenditure, and every unresolved line with its reason."""
+    from . import commercial
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            raise HTTPException(409, "The preparation workspace is not open yet")
+        v = commercial.view(s, j)
+        jid = j.id
+    return {"commercial": v, "lines": commercial.lines(jid)}
+
+
+@router.post("/api/v2/projects/{pid}/commercial")
+def commercial_policy(request: Request, pid: int, action: str = Form(...), max_tokens: int = Form(0), max_web_searches: int = Form(0),
+                      max_usd: str = Form(""), batch: int = Form(0)):
+    """COM09 research policy for this workspace: authorise automatic market research within limits, pause or resume.
+    Owners and admins only - it authorises paid work. The step resumes on the worker; nothing waits for the browser."""
+    from . import commercial, preparation
+    org, actor, role = _org(request)
+    if role not in ("owner", "admin"):
+        raise HTTPException(403, "Only an owner or admin can authorise paid research")
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            raise HTTPException(409, "The preparation workspace is not open yet")
+        jid = j.id
+    ch = {}
+    if action == "authorise":
+        ch = dict(authorised=True, paused=False)
+        if max_tokens:
+            ch["max_tokens"] = max(1000, max_tokens)
+        if max_web_searches:
+            ch["max_web_searches"] = max(1, max_web_searches)
+        if batch:
+            ch["batch"] = max(1, min(batch, 20))
+        if max_usd.strip():
+            try:
+                ch["max_usd"] = max(0.0, float(max_usd))
+            except ValueError:
+                raise HTTPException(422, "The expenditure limit must be a number (USD)")
+    elif action == "pause":
+        ch = dict(paused=True)
+    elif action == "resume":
+        ch = dict(paused=False)
+    elif action == "withdraw":
+        ch = dict(authorised=False)
+    else:
+        raise HTTPException(422, "Unknown action")
+    pol = commercial.set_policy(jid, ch, actor)
+    if action in ("authorise", "resume"):
+        with session_scope() as s:
+            preparation.enqueue(s, "commercial_intel", jid, {})
+    return {"policy": {k: pol.get(k) for k in ("authorised", "paused", "max_tokens", "max_web_searches", "max_usd", "batch")}}
+
+
 @router.post("/api/v2/projects/{pid}/approve/{what}")
 def approve_output(request: Request, pid: int, what: str, run_id: int = Form(0), revision: int = Form(0), note: str = Form("")):
     """Inline approval from Studio through the very same service calls as Your Office (qs.approve, technical approve):

@@ -175,7 +175,10 @@ def suggestion(matches: list) -> dict | None:
     if not matches:
         return None
     top = matches[0][0]
-    group = [o for sc, o in matches if sc >= top - 0.1]
+    # COM09 audit: one median only over prices on the same basis as the best match - a supply-only price and a supplied-
+    # and-fixed price are different things and never averaged together
+    basis0 = matches[0][1].price_basis
+    group = [o for sc, o in matches if sc >= top - 0.1 and o.price_basis == basis0 and getattr(o, "validation", "") != "rejected"]
     prices = [o.price for o in group]
     spread = max(prices) / min(prices) if min(prices) > 0 else None
     return {"price": round(statistics.median(prices), 2), "n": len(prices), "low": min(prices), "high": max(prices),
@@ -286,52 +289,12 @@ def research(job_id: int, org_id: int, user: str | None, item_ids: list[str] | N
 
 
 def poll(search_id: int, org_id: int) -> dict:
-    """Check a running search; when the Market Agent has finished, every usable price joins the Price Library."""
-    with session_scope() as s:
-        ms = s.get(MarketSearch, search_id)
-        if ms.state != "running":
-            return {"state": ms.state}
-        sid, groups, job_id = ms.service_id, ms.groups, ms.job_id
-        job = s.get(Job, job_id)
-        region = qs.latest_run(s, job_id, completed=True).region if qs.latest_run(s, job_id, completed=True) else None
-        tender_id = job.tender_id
-    st = qs._call("GET", f"/v1/boq/{sid}/market", timeout=60).json()
-    run = st.get("run") or {}
-    state = run.get("state")
-    if state in ("queued", "running"):
-        with session_scope() as s:
-            s.get(MarketSearch, search_id).tokens = run.get("tokens") or {}
-        return {"state": "running", "done": run.get("done"), "total": run.get("total")}
-    lines = {ln["item_id"]: ln for ln in open_lines(sid)[0]}
-    added = 0
-    with session_scope() as s:
-        for res in st.get("lines") or []:
-            ln = lines.get(res.get("item_id"))
-            if not ln:
-                continue
-            for c in res.get("candidates") or []:
-                if not c.get("usable") or not c.get("unit_price"):
-                    continue
-                ev = EvidenceRef(org_id=None, kind="web_page", title=(c.get("url_title") or c.get("product") or "")[:500] or None,
-                                 url=(c.get("url") or "")[:1000] or None, supplier=(c.get("supplier") or "")[:300] or None,
-                                 as_of=(c.get("as_of") or "")[:10] or None,
-                                 excerpt=f"{c.get('product')} — {c.get('currency', 'KES')} {c.get('price')} ({c.get('sold_as') or 'each'})")
-                s.add(ev)
-                s.flush()
-                s.add(PriceObservation(
-                    scope="shared", org_id=None, source="web", description=c.get("product") or ln["description"],
-                    hint=ln["search_hint"][:300], key=norm_key(ln["search_hint"]), spec=ln.get("spec") or {}, unit=ln["unit"],
-                    price=float(c["unit_price"]), price_as_given=c.get("price"), vat_as_given=c.get("vat"),
-                    price_basis="supply_and_fix" if c.get("price_basis") == "supply_and_fix" else "supply",
-                    region=(region or "")[:80] or None, supplier=(c.get("supplier") or "")[:300] or None,
-                    observed_on=(c.get("as_of") or date.today().isoformat())[:10],
-                    category=(ln.get("bill") or "")[:300] or None, tender_id=tender_id, job_id=job_id, item_id=ln["item_id"][:20],
-                    evidence_id=ev.id))
-                added += 1
-        ms = s.get(MarketSearch, search_id)
-        ms.state = "failed" if state == "error" else "done"
-        ms.ingested, ms.tokens, ms.error = added, run.get("tokens") or {}, run.get("error")
-    return {"state": "done", "ingested": added}
+    """Check a search; when the Market Agent has finished, its results join the Price Library through the Commercial
+    Agent's single ingestion path (validated / unverified, deduplicated, with provenance; rejected candidates kept as
+    research history). Ingestion also happens server-side without anyone polling (commercial.tick)."""
+    from . import commercial
+    r = commercial.collect(search_id)
+    return {k: r[k] for k in ("state", "ingested", "done", "total") if k in r}
 
 
 # ------------------------------------------------------------------ cost of market searches
@@ -365,7 +328,7 @@ def workspace_cost(job_id: int) -> dict:
 
 # ------------------------------------------------------------------ accept → the bill (QS decision)
 
-def accept(job_id: int, org_id: int, choices: dict, user: str | None) -> int:
+def accept(job_id: int, org_id: int, choices: dict, user: str | None, force: bool = True, action: str = "market") -> int:
     """choices: item_id -> "obs:<id>" (one price) or "median:<id>,<id>…" (the suggested median). Each goes on the bill
     as a 'market' line through the engine; supply-only prices get the organisation's fixing uplift there."""
     with session_scope() as s:
@@ -397,10 +360,10 @@ def accept(job_id: int, org_id: int, choices: dict, user: str | None) -> int:
         if not prices:
             raise ValueError("Choose a price for at least one line")
         base = dict(prev_id=run.id, sid=run.service_id, rb=run.rate_book_id, region=run.region, doc=run.document_id)
-    ans = qs._call("POST", f"/v1/boq/{base['sid']}/market-prices", timeout=600, json={"prices": prices, "force": True}).json()
+    ans = qs._call("POST", f"/v1/boq/{base['sid']}/market-prices", timeout=600, json={"prices": prices, "force": force}).json()
     with session_scope() as s:
         new = QsRun(job_id=job_id, previous_id=base["prev_id"], rate_book_id=base["rb"], region=base["region"],
-                    document_id=base["doc"], action="market", overrides={p["item_id"]: p["price"] for p in prices}, created_by=user)
+                    document_id=base["doc"], action=action, overrides={p["item_id"]: p["price"] for p in prices}, created_by=user)
         qs._apply(new, ans)
         s.add(new)
         s.flush()

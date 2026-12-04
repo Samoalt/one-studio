@@ -62,6 +62,8 @@ services:
       BOQ_API_KEY: ${BOQ_API_KEY:-}
       AGENT_PROVIDER: none                     # the QS agent stays off; the Market Agent runs when ONE STUDIO asks
       MARKET_MAX_TOKENS_PER_RUN: ${MARKET_MAX_TOKENS_PER_RUN:-600000}
+      QS_PRICING_PROCESSES: ${QS_PRICING_PROCESSES:-1}  # COM09: pricing runs in its own process so large bills never starve the
+                                               # worker health check; a longer --timeout-worker-healthcheck is no longer needed
     volumes:
       - qs_jobs:/data/boq-jobs
       - qs_knowledge:/data/qs-knowledge

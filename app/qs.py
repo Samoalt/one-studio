@@ -275,7 +275,12 @@ def price_task(task, progress=None) -> dict:
     if progress:
         progress("Saving the priced bill")
     with session_scope() as s:
-        _apply(s.get(QsRun, run_id), ans)
+        run = s.get(QsRun, run_id)
+        _apply(run, ans)
+        # COM09: the Commercial Agent takes over the unresolved lines (existing intelligence first; research only when the
+        # workspace authorises it) - in Studio and Your Office alike, on the worker, without a browser
+        from .preparation import enqueue
+        enqueue(s, "commercial_intel", run.job_id, {})
     return {"total": ans["summary"].get("total")}
 
 

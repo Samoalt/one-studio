@@ -26,7 +26,9 @@ def qs_engine():
         sk.bind(("127.0.0.1", 0))
         port = sk.getsockname()[1]
     tmp = tempfile.mkdtemp()
-    env = dict(os.environ, JOBS_DIR=f"{tmp}/jobs", KNOWLEDGE_DIR=f"{tmp}/k", RATE_LIBRARY_DIR=f"{tmp}/r", AGENT_PROVIDER="none")
+    # COM09: the Market Agent answers from a deterministic research fixture (no web, no OpenAI) that tests write
+    env = dict(os.environ, JOBS_DIR=f"{tmp}/jobs", KNOWLEDGE_DIR=f"{tmp}/k", RATE_LIBRARY_DIR=f"{tmp}/r", AGENT_PROVIDER="none",
+               MARKET_PROVIDER="fixture", MARKET_FIXTURE=f"{tmp}/market_fixture.json", QS_PRICING_PROCESSES="1")
     for k in ("DATABASE_URL", "STORAGE_DIR", "OPENAI_API_KEY"):
         env.pop(k, None)
     p = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
@@ -43,6 +45,6 @@ def qs_engine():
         raise RuntimeError("QS engine did not start: " + p.stderr.read().decode()[-800:])
     old = settings.boq_service_url
     object.__setattr__(settings, "boq_service_url", url)
-    yield {"url": url, "jobs_dir": f"{tmp}/jobs"}
+    yield {"url": url, "jobs_dir": f"{tmp}/jobs", "fixture": f"{tmp}/market_fixture.json"}
     object.__setattr__(settings, "boq_service_url", old)
     p.kill()

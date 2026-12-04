@@ -38,6 +38,7 @@ def _handlers():
         "recompile": lambda t, p: preparation.recompile(t.job_id, t.id, p),
         "prepare_followup": lambda t, p: preparation.prepare_followup(t.job_id, t.id, p, (t.payload or {}).get("keys")),
         "qs_price": lambda t, p: qs.price_task(t, p),
+        "commercial_intel": lambda t, p: __import__("app.commercial", fromlist=["step"]).step(t, p),
         "technical_propose": lambda t, p: _technical(t, p),
         "submission_compile": lambda t, p: _submission(t, p),
         "market_sync": lambda t, p: _market_sync(t, p),
@@ -231,8 +232,15 @@ def main():
             log.info("waiting for database: %s", e)
             time.sleep(2)
     log.info("worker %s started", WORKER_ID)
-    last_market = 0.0
+    last_market = last_com = 0.0
     while True:
+        if time.time() - last_com > 20:  # COM09: collect stopped market searches and resume their pipelines - no browser needed
+            last_com = time.time()
+            try:
+                from . import commercial
+                commercial.tick()
+            except Exception as e:  # noqa: BLE001
+                log.warning("commercial tick failed: %s", e)
         t = claim_next()
         if t:
             log.info("running task %s %s", t.id, t.kind)

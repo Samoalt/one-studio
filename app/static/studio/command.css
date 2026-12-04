@@ -129,3 +129,11 @@ a.btn:hover{background:var(--surface-muted)}
 
 /* the office-wide agent dock is the Command Centre's own content here: never a second floating copy over it */
 body:has(.cc-shell) #agent-root{display:none}
+
+/* COM09: the Commercial Agent's outcome and its specialist operations */
+.cc-com{margin-bottom:12px}.cc-com h2{font-size:19px;margin:2px 0 4px}
+.cc-cats{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.cc-subops{display:grid;gap:4px;margin:8px 0}
+.cc-subop{display:grid;grid-template-columns:18px 190px 1fr auto;gap:8px;align-items:baseline;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
+.cc-subop small{color:var(--ink-muted)}
+@media (max-width:760px){.cc-subop{grid-template-columns:18px 1fr auto}.cc-subop small{grid-column:2/-1}}

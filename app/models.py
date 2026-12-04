@@ -484,6 +484,13 @@ class PriceObservation(Base):
     evidence_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # COM09: how far the price may be trusted. validated = every check passed (price found on the page, KES, VAT basis and
+    # pack stated, specification exact or close); unverified = usable evidence a QS must look at (never applied
+    # automatically). Rejected research results are kept in the search's history, not here.
+    validation: Mapped[str] = mapped_column(String(20), default="unverified")
+    # COM09 provenance: currency and price as given, pack quantity, page check, publication-date basis (published | retrieved),
+    # retrieval date, the search, model and provider, the market location searched, the delivery basis
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class MarketSearch(Base):
@@ -502,6 +509,9 @@ class MarketSearch(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # COM09: the Commercial Agent's batch (pipeline, base run, limits sent), the rejected candidates kept as research history,
+    # duplicates skipped and when the results were ingested (ingestion happens once)
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class EvidenceLink(Base):

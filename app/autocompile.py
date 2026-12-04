@@ -275,6 +275,18 @@ def _later_steps(s, p, j, t, c, mark, later):
     elif run and run.status == "completed":
         appr = qsmod.approved_run(s, j.id)
         txt = f"Priced: {qsmod.format_kes(run.total)}" if str(qsmod.format_kes(run.total)).startswith("KES") else f"Priced: KES {qsmod.format_kes(run.total)}" if run.total is not None else "Priced"
+        from . import commercial as com
+        led = com.ledger(j)
+        if com.needs_start(s, j) and not (appr and appr.id == run.id):
+            # COM09: after the engine's pricing, the Commercial Agent works the unresolved lines (existing intelligence first,
+            # then authorised research) - one resumable step on the existing task system
+            later.append(lambda jid=j.id: _enqueue_commercial(jid))
+            mark("pricing", "running", txt + ". Checking existing price intelligence for the unresolved lines.")
+            return _rest(s, p, j, t, c, mark, later, forms_ready, auto)
+        if led.get("state") in com.OPEN_STATES or [x for x in _job_tasks(s, j.id, "commercial_intel") if x.status in ACTIVE]:
+            mark("pricing", "running", txt + ". " + ("Researching market prices for the remaining product lines." if led.get("state") == "researching"
+                                                     else "Applying existing price intelligence."))
+            return _rest(s, p, j, t, c, mark, later, forms_ready, auto)
         if appr and appr.id == run.id:
             mark("pricing", "done", txt + " · approved.")
         else:
@@ -300,6 +312,20 @@ def _later_steps(s, p, j, t, c, mark, later):
                              qsmod.start_pricing(jid, rid, reg, did, "AutoCompile", pol))
                 why = "your choice" if chosen == reg and chosen else (hint or {}).get("basis")
                 mark("pricing", "running", f"Pricing with {rb.name}" + (f", {reg} rates ({why}); change the region in the pricing workspace to override" if reg else "") + ".")
+    return _rest(s, p, j, t, c, mark, later, forms_ready, auto)
+
+
+def _enqueue_commercial(jid: int) -> None:
+    from . import preparation as prep
+    with session_scope() as s:
+        prep.enqueue(s, "commercial_intel", jid, {})
+
+
+def _rest(s, p, j, t, c, mark, later, forms_ready, auto):
+    from . import qs as qsmod  # noqa: F401
+    from . import submission as sub
+    from . import technical_studio as ts
+    boq = [x for x in (t.sections or []) if x.get("section_type") == "boq"]
     # technical
     wants_tech = p.scope in ("complete", "technical")
     tech_needed = any(x.get("section_type") in ("technical", "programme", "methodology") for x in (t.sections or [])) or bool(boq)
@@ -342,6 +368,9 @@ def _later_steps(s, p, j, t, c, mark, later):
         revs = s.query(SubmissionRevision).filter_by(job_id=j.id, org_id=p.org_id).order_by(SubmissionRevision.id.desc()).all()
         busy = [x for x in _job_tasks(s, j.id, "submission_compile") if x.status in ACTIVE]
         others = s.query(Task).filter(Task.job_id == j.id, Task.kind != "submission_compile", Task.status.in_(ACTIVE)).count()
+        from . import commercial as com
+        if com.in_progress(s, j):  # COM09: one draft refresh per coherent commercial revision, not one per research batch
+            others += 1
         if busy:
             mark("submission", "running", (busy[0].progress or "Composing the cover, contents, forms, evidence and schedules")[:240])
         elif revs and revs[0].status == "compiled":
