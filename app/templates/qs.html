@@ -91,31 +91,33 @@ rb.addEventListener('change',fill);fill()})();</script>
   <div class="search" style="max-width:260px">{{ ic('search','sm') }}<input type="text" id="qf" placeholder="Search description or item"></div>
   <span class="small muted">Order: {% if order == 'stake' %}<b>money at stake</b> · <a href="?status={{status}}&order=bill#workbook">bill order</a>{% else %}<b>bill order</b> · <a href="?status={{status}}&order=stake#workbook">money at stake</a>{% endif %}</span>
 </div>
-<form method="post" action="/jobs/{{job.id}}/qs/reprice" id="wbform">
+<form id="wbform" onsubmit="event.preventDefault();wbSave()">
+<div class="err" id="wberr" role="alert" hidden style="margin:12px 16px 0"></div>
+<div class="warn" id="wbrestored" hidden style="margin:12px 16px 0"></div>
 <div class="sheet-wrap" style="margin:12px 16px;max-height:70vh">
 <table class="sheet" id="wb"><thead><tr><th class="gut"><input type="checkbox" id="allck" title="Select all"></th><th>Item</th><th style="min-width:320px">Description</th><th>Unit</th><th class="r">Qty</th><th class="r">Book rate</th><th class="r">Market / basis</th><th class="r" style="min-width:120px">Bid rate</th><th class="r">Amount</th><th>Status</th></tr></thead><tbody>
 {% set ns = namespace(bill=None) %}
 {% for it in lines %}{% set np = it.row_class in ('descriptive','instruction') or it.status == 'descriptive' %}
 {% if order != 'stake' and it.group != ns.bill %}{% set ns.bill = it.group %}<tr class="bill" data-bill="{{ it.group }}"><td class="gut"></td><td colspan="7">{{ it.group }}</td><td class="r m" data-billtotal="{{ it.group }}"></td><td></td></tr>{% endif %}
 <tr data-id="{{ it.id }}" data-bill="{{ it.group }}" data-qty="{{ it.qty or 0 }}" data-amount="{{ it.amount or 0 }}" data-text="{{ ((it.resolved or it.text) ~ ' ' ~ it.id)|lower }}" class="{{ 'np' if np or (it.kind in ('fixed','percent') and not it.amount) }}">
-  <td class="gut">{% if it.kind not in ('fixed','percent') and not np %}<input type="checkbox" name="item_ids" value="{{ it.id }}" class="ck">{% endif %}</td>
+  <td class="gut">{% if it.kind not in ('fixed','percent') and not np %}<input type="checkbox" value="{{ it.id }}" class="ck" aria-label="Select {{ it.id }}">{% endif %}</td>
   <td class="m small">{{ it.ref or '' }}<div class="tag">{{ it.id }}</div></td>
   <td><div>{{ (it.resolved or it.text)[:220] }}</div><div class="small muted">{{ (it.headings or [])[1:]|join(' › ') }} · page {{ it.page }}</div></td>
   <td>{{ it.unit or '' }}</td><td class="r m">{{ '{:,.2f}'.format(it.qty) if it.qty is not none else '' }}</td>
   <td class="r m">{% if it.match %}<button type="button" class="cellbtn" onclick='showBook({{ {"code": it.match.code, "description": it.match.description, "unit": it.match.unit, "rate": it.match.rate, "source": it.match.source, "converted": it.match.converted, "alternatives": it.alternatives[:3], "rb": latest.rate_book_id}|tojson }})'>{{ '{:,.2f}'.format(it.match.rate) if it.match.rate is not none else '—' }}</button>{% elif it.alternatives %}<button type="button" class="cellbtn" style="color:var(--review-fg)" onclick='showBook({{ {"code": it.alternatives[0].code, "description": it.alternatives[0].description, "unit": it.alternatives[0].unit, "rate": it.alternatives[0].rate, "alternatives": it.alternatives[:3], "rb": latest.rate_book_id, "closest": true}|tojson }})'>~{{ '{:,.2f}'.format(it.alternatives[0].rate) }}</button>{% else %}<span class="muted">—</span>{% endif %}</td>
   <td class="r small">{% if it.status == 'market' %}<button type="button" class="cellbtn" onclick='showBasis({{ {"why": it.why or it.basis} |tojson }})'>market</button>{% elif it.kind == 'fixed' %}<span class="muted">printed</span>{% elif it.kind == 'percent' %}<span class="muted">policy %</span>{% elif it.status in ('built_up','scaled','derived','converted') %}<button type="button" class="cellbtn" onclick='showBasis({{ {"why": it.why or it.basis, "components": it.components}|tojson }})'>{{ it.status.replace('_',' ') }}</button>{% else %}<span class="muted">—</span>{% endif %}</td>
-  <td class="r {{ 'in' if it.kind not in ('fixed','percent') and not np }}">{% if np %}<span class="small muted">not payable</span>{% elif it.kind not in ('fixed','percent') %}<input name="rate_{{ it.id }}" inputmode="decimal" placeholder="{{ '{:,.2f}'.format(it.rate) if it.rate is not none else 'Rate needed' }}" data-orig="{{ it.rate if it.rate is not none else '' }}" class="rate">{% else %}<span class="m">{{ it.display_rate or ('{:,.2f}'.format(it.rate) if it.rate is not none else '') }}</span>{% endif %}</td>
+  <td class="r {{ 'in' if it.kind not in ('fixed','percent') and not np }}">{% if np %}<span class="small muted">not payable</span>{% elif it.kind not in ('fixed','percent') %}<input data-id="{{ it.id }}" aria-label="Bid rate for {{ it.id }}" inputmode="decimal" placeholder="{{ '{:,.2f}'.format(it.rate) if it.rate is not none else 'Rate needed' }}" data-orig="{{ it.rate if it.rate is not none else '' }}" class="rate">{% else %}<span class="m">{{ it.display_rate or ('{:,.2f}'.format(it.rate) if it.rate is not none else '') }}</span>{% endif %}</td>
   <td class="r m amt">{{ '{:,.2f}'.format(it.amount) if it.amount is not none else '' }}{% if it.amount is none and it.kind not in ('fixed','percent') and not np %}<span style="color:var(--fail-fg)">unpriced</span>{% endif %}</td>
   <td><span class="status q-{{groups.get(it.status,'muted')}}">{{ it.status.replace('_',' ') }}</span></td>
 </tr>{% else %}<tr><td colspan="10" class="muted">No lines in this view.</td></tr>{% endfor %}
 <tr class="sub"><td class="gut"></td><td colspan="7">Total of the lines shown{% if status %} (filtered){% endif %}</td><td class="r m" id="wbtotal"></td><td></td></tr>
 </tbody></table></div>
 <div class="toolbar" style="padding:0 16px 16px">
-  <button>{{ ic('refresh','sm') }} Save rates and re-price</button>
+  <button id="wbsave">{{ ic('refresh','sm') }} Save rates and re-price</button>
   <span class="small muted"><b id="nchanged">0</b> changed · amounts recalculate as you type; saving re-prices through the QS engine (deterministic) and keeps every earlier run.</span>
   <span class="grow"></span>
   <input type="text" id="bulkrate" placeholder="Rate for selected" style="width:150px;min-height:34px"><button type="button" class="btn secondary sm" onclick="bulk()">Apply to selected</button>
-  <button type="submit" formaction="/jobs/{{job.id}}/qs/market/research" class="btn sage sm" title="Research market prices for the selected lines only">{{ ic('search','sm') }} Market Agent: research selected</button>
+  <button type="button" id="wbresearch" class="btn sage sm" onclick="wbResearch()" title="Research market prices for the selected lines only (sends their identifiers, not the workbook)">{{ ic('search','sm') }} Market Agent: research selected</button>
 </div>
 </form></div>
 <dialog id="dlg" class="card" style="width:min(560px,92vw);padding:22px;border-radius:16px"><div id="dlgb"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn secondary sm" onclick="this.closest('dialog').close()">Close</button></div></dialog>
@@ -136,12 +138,35 @@ function filt(){const q=document.getElementById('qf').value.toLowerCase(),b=docu
  document.querySelectorAll('#wb tr.bill').forEach(r=>r.style.display=(!b||r.dataset.bill===b)?'':'none');recalc();}
 document.getElementById('qf').addEventListener('input',filt);document.getElementById('billf').addEventListener('change',filt);
 document.getElementById('allck').addEventListener('change',e=>rows.forEach(r=>{const c=r.querySelector('.ck');if(c&&r.style.display!=='none')c.checked=e.target.checked;}));
-window.bulk=function(){const v=document.getElementById('bulkrate').value;if(num(v)===null)return alert('Type a rate first');rows.forEach(r=>{const c=r.querySelector('.ck');if(c&&c.checked){r.querySelector('input.rate').value=v;}});recalc();};
+window.bulk=function(){const v=document.getElementById('bulkrate').value;if(num(v)===null)return showErr('Type the rate to apply to the selected lines first.');rows.forEach(r=>{const c=r.querySelector('.ck');if(c&&c.checked){r.querySelector('input.rate').value=v;}});recalc();store();};
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 window.showBook=function(m){document.getElementById('dlgb').innerHTML='<div class="eyebrow">'+(m.closest?'Closest rate-book entry (needs QS judgement)':'Rate-book entry used')+'</div><h3 style="margin:6px 0">'+esc(m.code)+' · '+esc(m.description)+'</h3><div class="kvs" style="grid-template-columns:1fr 1fr"><div><span>Rate</span><b class="mono">'+fmt(m.rate||0)+' / '+esc(m.unit)+'</b></div><div><span>Source</span><b>'+esc(m.source||'rate book')+'</b></div></div>'+(m.converted?'<p class="small">Converted: '+esc(JSON.stringify(m.converted))+'</p>':'')+(m.alternatives&&m.alternatives.length?'<h4 style="margin:14px 0 6px">Other candidates</h4>'+m.alternatives.map(a=>'<div class="small">'+esc(a.code)+' · '+esc(a.description)+' · <b class="mono">'+fmt(a.rate)+'</b>/'+esc(a.unit)+' · match '+Math.round(a.score||0)+'%</div>').join(''):'')+'<p style="margin-top:14px"><a class="btn secondary sm" href="/rate-books/'+m.rb+'?q='+encodeURIComponent(m.code)+'">Open in the rate book</a></p>';document.getElementById('dlg').showModal();};
 window.showBasis=function(m){document.getElementById('dlgb').innerHTML='<div class="eyebrow">How this rate was set</div>'+(m.why||[]).map(w=>'<p class="small" style="margin:6px 0">'+esc(w)+'</p>').join('')+((m.components||[]).length?'<h4 style="margin:12px 0 6px">Rate composition</h4>'+m.components.map(c=>'<div class="small mono">'+esc(c.code)+' '+esc(c.description)+' · '+c.qty+' '+esc(c.unit)+' × '+fmt(c.rate||0)+'</div>').join(''):'');document.getElementById('dlg').showModal();};
+/* COM09.1: only what changed is sent (as JSON) - a bill of thousands of lines saves like a small one. Unsaved rates are kept
+   in this browser until they are saved, so a failed request or a reload never loses them. */
+const KEY='wb:{{ job.id }}', RUN={{ latest.id }};
+const store=()=>{try{const r={};rows.forEach(x=>{const i=x.querySelector('input.rate');if(i&&i.value.trim()!=='')r[i.dataset.id]=i.value.trim();});
+  if(Object.keys(r).length)sessionStorage.setItem(KEY,JSON.stringify({run:RUN,rates:r}));else sessionStorage.removeItem(KEY);}catch(e){}};
+document.getElementById('wb').addEventListener('input',e=>{if(e.target.classList.contains('rate'))store();});
+const showErr=(msg,items)=>{const b=document.getElementById('wberr');b.hidden=false;b.innerHTML='<div><b>Not saved.</b> '+esc(msg)+(items&&items.length?'<ul class="small" style="margin:6px 0">'+items.slice(0,12).map(x=>'<li><b>'+esc(x.item)+'</b>: '+esc(x.error)+'</li>').join('')+'</ul>':'')+'<div class="small">Your changes are still on this page (and kept in this browser if you reload).</div></div>';
+ document.querySelectorAll('#wb tr.bad').forEach(r=>r.classList.remove('bad'));(items||[]).forEach(x=>{const r=document.querySelector('#wb tr[data-id="'+CSS.escape(x.item)+'"]');if(r)r.classList.add('bad');});b.scrollIntoView({block:'nearest'});};
+async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(data),credentials:'same-origin'});
+ let j=null;try{j=await r.json();}catch(e){}if(!r.ok){const d=j&&j.detail;throw {msg:typeof d==='string'?d:(r.status===413?'Too many changes in one save: save one bill at a time.':'The request failed ('+r.status+'). Try again.'),items:(j&&j.errors)||[]};}return j||{};}
+window.wbSave=async function(){const rates={};rows.forEach(x=>{const i=x.querySelector('input.rate');if(i&&i.value.trim()!=='')rates[i.dataset.id]=i.value.trim();});
+ if(!Object.keys(rates).length){showErr('Nothing to save: type a rate or apply a rate to the selected lines first.');return;}
+ const btn=document.getElementById('wbsave');btn.disabled=true;btn.textContent='Saving '+Object.keys(rates).length+' change(s)…';store();
+ try{const j=await post('/jobs/{{ job.id }}/qs/reprice.json',{run_id:RUN,rates});sessionStorage.removeItem(KEY);location.href='/jobs/{{ job.id }}/qs?msg='+encodeURIComponent(j.message)+'#workbook';}
+ catch(e){showErr(e.msg||String(e),e.items);btn.disabled=false;btn.textContent='Save rates and re-price';}};
+window.wbResearch=async function(){const ids=rows.filter(r=>{const c=r.querySelector('.ck');return c&&c.checked;}).map(r=>r.dataset.id);
+ if(!ids.length){showErr('Select the lines to research first (the tick boxes on the left).');return;}store();
+ const btn=document.getElementById('wbresearch');btn.disabled=true;
+ try{const j=await post('/jobs/{{ job.id }}/qs/market/research.json',{item_ids:ids});location.href=j.next+'?msg='+encodeURIComponent(j.message);}
+ catch(e){showErr(e.msg||String(e));btn.disabled=false;}};
+try{const kept=JSON.parse(sessionStorage.getItem(KEY)||'null');if(kept&&kept.rates){let n=0;rows.forEach(x=>{const i=x.querySelector('input.rate');if(i&&kept.rates[i.dataset.id]!==undefined){i.value=kept.rates[i.dataset.id];n++;}});
+ if(n){const w=document.getElementById('wbrestored');w.hidden=false;w.innerHTML='<div><b>'+n+' unsaved rate(s) restored</b> from this browser'+(kept.run!==RUN?' (entered on an earlier run of this bill — check them before saving)':'')+'. <button type="button" class="btn ghost sm" onclick="sessionStorage.removeItem(\'{{ "wb:" ~ job.id }}\');location.reload()">Discard them</button></div>';}}}catch(e){}
 recalc();})();
 </script>
+<style>#wb tr.bad td{background:var(--fail-bg)}#wb tr.bad input.rate{border-color:var(--fail-fg)}#wberr[hidden],#wbrestored[hidden],#mkerr[hidden]{display:none!important}#wberr>div,#wbrestored>div{flex:1}</style>
 {% endif %}
 
 {% if runs %}<div class="card"><h2 style="margin-top:0">Run history</h2><table><tr><th>Run</th><th>When</th><th>By</th><th>Action</th><th>Status</th><th style="text-align:right">Total</th><th></th></tr>

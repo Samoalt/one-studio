@@ -356,7 +356,9 @@ def test_studio_presents_the_commercial_agent_operations_decisions_and_policy_en
         v = command.view(s, org, pid)
         s.delete(ms)
     com = next(a for a in v["agents"] if a["key"] == "commercial")
-    assert com["state"] == "processing" and "3 distinct product specification" in com["operation"]
+    mk = next(a for a in v["agents"] if a["key"] == "market")     # COM09.1: the Market Rate Agent's own card
+    assert mk["state"] == "processing" and mk["market_state"] == "researching" and mk["timing"]["started_at"]
+    assert com["state"] == "waiting" and "Market Rate Agent" in com["waiting_for"]   # the coordinator waits for its batch
     assert [a["name"] for a in v["strip"]["agents"]] == ["Market Rate Agent"]
     # the policy endpoint: read the ledger; authorise within limits; the worker (not the browser) resumes the step
     with session_scope() as s:

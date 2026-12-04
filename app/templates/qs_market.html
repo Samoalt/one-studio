@@ -25,13 +25,10 @@ Prices found once are reused on every matching line and every future tender. Onl
 </div>
 
 {% if lines %}
-<form method="post" action="/jobs/{{job.id}}/qs/market/accept"><div class="card">
+<form id="mkaccept" onsubmit="event.preventDefault();mkAccept()"><div class="card"><div class="err" id="mkerr" role="alert" hidden style="display:none"></div>
 <table><tr><th title="Tick lines to search the market for them specifically">Search</th><th>Item</th><th>Line</th><th>Unit</th><th style="text-align:right">Qty</th><th style="text-align:right">At stake</th><th>Library prices (best first)</th><th>Put on the bill</th></tr>
 {% for p in lines %}{% set ln = p.line %}<tr>
-<td><input type="checkbox" name="item_ids" value="{{ln.item_id}}" form="pick" <p class="small"><b>Market search so far:</b> {{cost.searches}} search{{'es' if cost.searches != 1}} · {{ '{:,}'.format(cost.tokens) }} tokens · {{cost.web_searches}} web look-ups
-{% if cost.kes is not none %}· <b>≈ KES {{ '{:,.0f}'.format(cost.kes) }}</b>{% elif cost.usd is not none %}· <b>≈ USD {{ '%.2f'|format(cost.usd) }}</b>{% else %}<span class="muted">· cost not shown: set MARKET_PRICE_* and USD_TO_KES in .env from OpenAI's pricing</span>{% endif %}
-{% if cost.forms_usd %} · forms preparation AI: USD {{ '%.2f'|format(cost.forms_usd) }}{% endif %}</p>
-{% if busy %}disabled{% endif %}></td>
+<td><input type="checkbox" class="pick" value="{{ln.item_id}}" aria-label="Search {{ln.item_id}}" {% if busy %}disabled{% endif %}></td>
 <td class="tag">{{ln.item_id}}{% if p.kind == 'work' %}<div><span class="q-muted" title="Mostly labour and method: needs a QS rate or a build-up">work</span></div>{% endif %}</td>
 <td style="max-width:340px">{{ ln.search_hint }}<div class="small muted">{{ ln.bill }}{% if ln.spec %} · {% for k, v in ln.spec.items() %}{{k}} {{v|join('/')}} {% endfor %}{% endif %}</div></td>
 <td>{{ln.unit}}</td><td style="text-align:right">{{ln.qty}}</td><td style="text-align:right" class="small">{{ '{:,.0f}'.format(p.stake) if p.stake else '—' }}</td>
@@ -39,17 +36,24 @@ Prices found once are reused on every matching line and every future tender. Onl
 {% if p.kind == 'work' and p.matches|selectattr('source','equalto','web')|list %}<div class="small" style="color:var(--review-fg)">Web prices here are for a material, not the finished work.</div>{% endif %}{% for m in p.matches %}<div>KES {{ '{:,.2f}'.format(m.price) }}/{{m.unit}} · {{ m.supplier or ('your rate' if m.scope=='private' else 'web') }}
   <span class="muted">· {{ {'web':'web','supplier_catalogue':'catalogue','supplier_quote':'quote','contractor_rate':'own price list','approved_tender_rate':'approved earlier'}[m.source] }} · {{m.observed_on}}{% if m.basis=='supply' %} · supply only{% endif %}</span>
   {% if m.url %}<a href="{{m.url}}" target="_blank" rel="noopener">↗</a>{% endif %}</div>{% else %}<span class="muted">nothing yet</span>{% endfor %}</td>
-<td style="min-width:200px">{% if p.matches %}<select name="choice_{{ln.item_id}}"><option value="">— keep as is —</option>
+<td style="min-width:200px">{% if p.matches %}<select class="choice" data-id="{{ln.item_id}}" aria-label="Price for {{ln.item_id}}"><option value="">— keep as is —</option>
   {% if p.suggested and p.suggested.n > 1 %}<option value="median:{{ p.suggested.ids|join(',') }}">median KES {{ '{:,.2f}'.format(p.suggested.price) }} ({{p.suggested.n}} prices){% if not p.suggested.agree %} — prices differ {{p.suggested.spread}}×{% endif %}</option>{% endif %}
   {% for m in p.matches %}<option value="obs:{{m.id}}">KES {{ '{:,.2f}'.format(m.price) }} · {{ m.supplier or ('your rate' if m.scope=='private' else 'web') }}</option>{% endfor %}</select>{% endif %}</td>
 </tr>{% endfor %}</table>
 <div class="row" style="margin-top:10px"><button>Put the chosen prices on the bill</button>
-<button class="secondary" form="pick" <p class="small"><b>Market search so far:</b> {{cost.searches}} search{{'es' if cost.searches != 1}} · {{ '{:,}'.format(cost.tokens) }} tokens · {{cost.web_searches}} web look-ups
-{% if cost.kes is not none %}· <b>≈ KES {{ '{:,.0f}'.format(cost.kes) }}</b>{% elif cost.usd is not none %}· <b>≈ USD {{ '%.2f'|format(cost.usd) }}</b>{% else %}<span class="muted">· cost not shown: set MARKET_PRICE_* and USD_TO_KES in .env from OpenAI's pricing</span>{% endif %}
-{% if cost.forms_usd %} · forms preparation AI: USD {{ '%.2f'|format(cost.forms_usd) }}{% endif %}</p>
-{% if busy %}disabled{% endif %}>Search the market for the ticked lines</button><span class="small muted">Creates a new pricing run with these lines as <i>market</i>; the QS still approves the run before it becomes the tender price.</span></div>
+<button type="button" class="secondary" onclick="mkResearch()" {% if busy %}disabled{% endif %}>Search the market for the ticked lines</button><span class="small muted">Creates a new pricing run with these lines as <i>market</i>; the QS still approves the run before it becomes the tender price.</span></div>
 </div></form>
-<form id="pick" method="post" action="/jobs/{{job.id}}/qs/market/research"></form>{% endif %}
+{% endif %}
+<script>/* COM09.1: only the chosen prices / the ticked lines are sent (JSON), never one field per open line */
+(function(){const E=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(data),credentials:'same-origin'});let j=null;try{j=await r.json();}catch(e){}
+ if(!r.ok)throw (j&&typeof j.detail==='string'?j.detail:'The request failed ('+r.status+'). Try again.');return j;}
+const err=m=>{const b=E('mkerr');if(!b)return;b.hidden=false;b.style.display='';b.innerHTML='<div><b>Not done.</b> '+esc(m)+' <span class="small">Your choices are still on this page.</span></div>';b.scrollIntoView({block:'nearest'});};
+window.mkAccept=async function(){const ch={};document.querySelectorAll('select.choice').forEach(x=>{if(x.value)ch[x.dataset.id]=x.value;});
+ if(!Object.keys(ch).length)return err('Choose a price for at least one line.');try{const j=await post('/jobs/{{job.id}}/qs/market/accept.json',{choices:ch});location.href=j.next+'?msg='+encodeURIComponent(j.message);}catch(e){err(e);}};
+window.mkResearch=async function(){const ids=[...document.querySelectorAll('input.pick:checked')].map(x=>x.value);
+ if(!ids.length)return err('Tick the lines to search first.');try{const j=await post('/jobs/{{job.id}}/qs/market/research.json',{item_ids:ids});location.href=j.next+'?msg='+encodeURIComponent(j.message);}catch(e){err(e);}};})();
+</script>
 
 {% if data.searches %}<div class="card"><h2 style="margin-top:0">Searches</h2><table><tr><th>#</th><th>When</th><th>By</th><th>Searched</th><th>Lines covered</th><th>Prices kept</th><th>Tokens</th><th>Web look-ups</th><th>Cost</th><th>Status</th></tr>
 {% for m in data.searches %}<tr><td>{{m.id}}</td><td class="small">{{ m.created_at|local('%d %b %H:%M') }}</td><td class="small">{{m.created_by}}</td><td>{{m.lines}}</td><td>{{m.covers}}</td><td>{{m.ingested}}</td>

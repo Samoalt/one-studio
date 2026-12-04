@@ -275,7 +275,11 @@ def collect(search_id: int) -> dict:
     stale = state in ("queued", "running") and upd and (_now() - upd).total_seconds() > getattr(cfg, "market_stale_seconds", 900)
     if state in ("queued", "running") and not stale:
         with session_scope() as s:
-            s.get(MarketSearch, search_id).tokens = run.get("tokens") or {}
+            m = s.get(MarketSearch, search_id)
+            m.tokens = run.get("tokens") or {}
+            # COM09.1: the agent's own progress as last reported, so Studio shows it without calling the service
+            m.meta = dict(m.meta or {}, progress=dict(done=run.get("done"), total=run.get("total"), state=state,
+                                                      current=run.get("current") or run.get("item"), at=_iso()))
         return {"state": "running", "done": run.get("done"), "total": run.get("total")}
     return ingest(search_id, st, interrupted=bool(stale))
 
@@ -807,6 +811,101 @@ def view(s, job: Job) -> dict | None:
                            leads=st.get("leads"), lines=st.get("lines"), tokens=live.tokens or {}, pipeline=bool(st.get("pipeline")))
     out["categories"] = {k: dict(label=CATEGORIES.get(k, k), n=v) for k, v in (led.get("by_category") or {}).items()}
     return out
+
+
+# ------------------------------------------------------------------ COM09.1: the Market Rate Agent as Studio shows it
+RESEARCH_CATS = ("research_needed", "not_authorised", "budget_exhausted", "research_running", "research_applied", "research_proposed",
+                 "quotation_required", "research_failed")
+MARKET_STATES = {
+    "idle": "Idle", "awaiting_authorisation": "Awaiting your authorisation", "queued": "Queued", "researching": "Researching",
+    "paused": "Paused", "interrupted": "Interrupted", "budget_exhausted": "Budget exhausted", "completed": "Completed",
+}
+
+
+def market_view(s, job: Job) -> dict:
+    """The Market Rate Agent: a presentation of the research the Commercial Agent coordinates (its policy, ledger, batches
+    and the QS service's searches) - never a second agent or a second execution path. Always present for a workspace,
+    so research can be authorised before it is needed and its outcome stays visible after it finishes."""
+    led = ledger(job)
+    pol = policy(s, job)
+    cats = led.get("by_category") or {}
+    lines_ = led.get("lines") or {}
+    if lines_:  # the live categories (the summary is refreshed only when a pass finishes)
+        cats = {}
+        for v in lines_.values():
+            cats[v.get("category")] = cats.get(v.get("category"), 0) + 1
+    counts = led.get("counts") or {}
+    searches = s.query(MarketSearch).filter_by(job_id=job.id).order_by(MarketSearch.id).all()
+    live = next((m for m in searches if m.state == "running"), None)
+    tok = {"input": 0, "output": 0, "web_searches": 0}
+    for m in searches:  # every search of this tender (the agent's batches and any the QS started in Your Office)
+        for k in tok:
+            tok[k] += ((m.tokens or {}).get(k) or 0)
+    spent_all = dict(pricelib.search_cost(tok), input=tok["input"], output=tok["output"])
+    spent = _spent(s, led) if led else dict(pricelib.search_cost({"input": 0, "output": 0, "web_searches": 0}), input=0, output=0)
+    batches = [s.get(MarketSearch, x) for x in led.get("batches") or []]
+    batches = [m for m in batches if m]
+    sids = [m.id for m in searches]
+    obs = verified = 0
+    if sids:  # the observations this tender's research saved (each keeps its search in its provenance)
+        for o in s.query(PriceObservation).filter(PriceObservation.source == "web", PriceObservation.job_id == job.id).all():
+            if (o.meta or {}).get("search_id") in sids:
+                obs += 1
+                verified += o.validation == "validated"
+    eligible = sum(cats.get(k, 0) for k in RESEARCH_CATS)
+    waiting = cats.get("research_needed", 0) + cats.get("not_authorised", 0)
+    task = s.query(Task).filter(Task.job_id == job.id, Task.kind == "commercial_intel", Task.status.in_(["pending", "running"])).first()
+    over = _over_budget(pol, spent) if led else None
+    interrupted = bool(batches and batches[-1].state == "interrupted" and not live and not task)
+    if live:
+        state, reason = "researching", None
+    elif pol.get("paused") and pol.get("authorised"):
+        state, reason = "paused", "Paused by you: the current batch finishes, no new batch starts"
+    elif cats.get("budget_exhausted") or (over and pol.get("authorised") and waiting):
+        state, reason = "budget_exhausted", over or led.get("pause_reason")
+    elif interrupted:
+        state, reason = "interrupted", "The last research batch stopped before finishing (the pricing service restarted); its unfinished lines are queued again"
+    elif task and pol.get("authorised") and waiting:
+        state, reason = "queued", "Authorised: the next research batch starts on the worker"
+    elif waiting and not pol.get("authorised"):
+        state, reason = "awaiting_authorisation", (f"{waiting} product line(s) have no usable price in the Price Index: "
+                                                   "research can proceed once you authorise it")
+    elif led.get("state") == "paused" and led.get("pause_reason"):
+        state, reason = "paused", led.get("pause_reason")
+    elif batches or counts.get("groups"):
+        state, reason = "completed", None
+    else:
+        state, reason = "idle", ("Waiting for the bill to be priced: research is only for the product lines the rate book and "
+                                 "the Price Index cannot price" if not led else "No product line needs external research")
+    prog = None
+    if live:
+        pm = (live.meta or {}).get("progress") or {}
+        prog = dict(done=pm.get("done") or 0, total=pm.get("total") or (live.meta or {}).get("leads") or len(live.groups or {}) or None,
+                    current=pm.get("current"), reported_at=pm.get("at"))
+    stage = {"researching": "Searching supplier prices on the web for this batch" + (f" ({prog['done']} of {prog['total']} specification(s) done)"
+                                                                                       if prog and prog.get("total") else ""),
+             "queued": "Preparing the next batch: deduplicating the product specifications",
+             "completed": "Research complete: evidence saved to the Price Index and assessed under the evidence rules"}.get(state, reason or "")
+    rb = dict(tokens=(int(pol["max_tokens"]) - spent["tokens"]) if pol.get("max_tokens") else None,
+              web_searches=(int(pol["max_web_searches"]) - spent["web_searches"]) if pol.get("max_web_searches") else None,
+              usd=(float(pol["max_usd"]) - spent["usd"]) if pol.get("max_usd") not in (None, "") and spent.get("usd") is not None else None)
+    events = [e for e in (led.get("events") or []) if re.search(r"research|supplier|web|market|observation|batch|budget|authori", e.get("text", ""), re.I)]
+    return dict(
+        state=state, label=MARKET_STATES[state], reason=reason, stage=stage, progress=prog,
+        live=dict(search=live.id, started_at=live.created_at.replace(tzinfo=live.created_at.tzinfo or timezone.utc).isoformat(),
+                  pipeline=bool((live.meta or {}).get("pipeline")), leads=(live.meta or {}).get("leads") or len(live.groups or {}),
+                  lines=(live.meta or {}).get("lines") or sum(len(v) for v in (live.groups or {}).values())) if live else None,
+        metrics=dict(eligible=eligible, waiting=waiting, specifications=counts.get("groups") or 0,
+                     index_matches=(counts.get("index_applied") or 0) + cats.get("existing_proposal", 0),
+                     observations=obs, verified=verified, applied=cats.get("research_applied", 0), proposed=cats.get("research_proposed", 0),
+                     quotations=cats.get("quotation_required", 0), batches=len(batches), searches=len(searches)),
+        spent=dict(tokens=spent_all["tokens"], web_searches=spent_all["web_searches"], usd=spent_all.get("usd"), kes=spent_all.get("kes")),
+        spent_authorised=dict(tokens=spent["tokens"], web_searches=spent["web_searches"], usd=spent.get("usd")),
+        cost_known=spent_all.get("usd") is not None, remaining_budget=rb,
+        policy={k: pol.get(k) for k in ("authorised", "paused", "max_usd", "max_tokens", "max_web_searches", "batch")},
+        can_authorise=state in ("awaiting_authorisation", "budget_exhausted", "completed", "paused", "interrupted") and bool(waiting or state == "paused"),
+        last_search=dict(id=searches[-1].id, state=searches[-1].state, at=searches[-1].created_at.isoformat()) if searches else None,
+        events=events[-30:])
 
 
 def lines(job_id: int) -> list[dict]:

@@ -1028,3 +1028,23 @@ company's Studio workspaces.
 **Tests and walkthrough.**
 - Tests: `tests/test_zux09_decisions.py` (12 tests, deterministic synthetic fixtures, no AI).
 - Browser walkthrough: `scripts/ux09_walkthrough.py`.
+
+## 30. COM09.1 – Market Intelligence visibility and the large-BoQ workbook
+
+**Market Rate Agent.** It is now a permanently visible seventh agent in Studio. It is a presentation of the research the
+Commercial Agent coordinates (`commercial.market_view`), with no second backend agent and no paid execution of its own.
+- Every state is shown: idle, awaiting authorisation, queued, researching, paused, interrupted, budget exhausted, completed.
+- Its metrics, spend and remaining budget are taken from the actual records.
+- It appears in the thinking strip only while a search runs.
+- Authorisation is a prominent Workspace decision.
+- Owner/admin permissions, budget limits, evidence rules and provisional pricing are unchanged.
+
+**Large BoQ.** The "Too many fields (1,000)" failure came from the Office workbook posting one form field per line; the
+Deluxe bill has 2,541 lines.
+- Save, research-selected and accept-prices now send only the changed rates, selected identifiers or chosen prices, as validated JSON.
+- Each save is one atomic pricing revision; an outdated run is refused.
+- Unsaved rates are kept in the browser.
+- Errors are shown in the page; a failed Office form post is answered with guidance instead of raw JSON.
+- Tested on a synthetic bill of over 3,000 payable lines with the real QS engine.
+
+See `COM09_1_MARKET_VISIBILITY_LARGE_BOQ.md` for the root cause, the operation audit and the evidence.

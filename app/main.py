@@ -90,6 +90,40 @@ def back(url):
     return RedirectResponse(url, status_code=303)
 
 
+# COM09.1: an Office form post that fails (too large, refused, not found...) is answered inside the Office with what to do
+# next, never with a raw JSON body. API and fetch requests keep their JSON errors.
+from starlette.exceptions import HTTPException as _StarletteHTTPException  # noqa: E402
+from fastapi.exception_handlers import http_exception_handler as _default_http  # noqa: E402
+
+FORM_ERROR_GUIDANCE = [
+    (r"too many fields|maximum number of fields|too many files|part exceeded",
+     "This page sent more values in one request than Studio accepts. Large workbooks now save only the rates you changed: "
+     "go back, check your changes are still shown (they are kept in this browser) and save again. If it happens again, save "
+     "one bill at a time."),
+    (r"not reachable|unavailable", "A Studio service is restarting. Your changes are kept: go back and try again in a minute."),
+]
+
+
+@app.exception_handler(_StarletteHTTPException)
+async def _form_errors(request: Request, exc: _StarletteHTTPException):
+    ctype = request.headers.get("content-type", "")
+    accept = request.headers.get("accept", "")
+    is_form = request.method == "POST" and ("application/x-www-form-urlencoded" in ctype or "multipart/form-data" in ctype)
+    if not is_form or request.url.path.startswith("/api/") or "text/html" not in accept or exc.status_code in (401,):
+        return await _default_http(request, exc)
+    import re as _re
+    detail = str(exc.detail or "The request could not be completed")
+    guide = next((g for rx, g in FORM_ERROR_GUIDANCE if _re.search(rx, detail, _re.I)), "Go back to the page: your entries are still there. "
+                 "Correct what the message says and try again.")
+    try:
+        r = page(request, "office/request_error.html", detail=detail, guide=guide, status=exc.status_code,
+                 referer=request.headers.get("referer") or "/")
+        r.status_code = exc.status_code
+        return r
+    except Exception:  # noqa: BLE001 - the error page must never fail itself
+        return HTMLResponse(f"<p>{detail}</p><p>{guide}</p><p><a href='javascript:history.back()'>Go back</a></p>", status_code=exc.status_code)
+
+
 def _running(s, **filters):
     q = s.query(Task).filter(Task.status.in_(["pending", "running"]))
     if "job_id" in filters:
@@ -721,6 +755,124 @@ async def qs_reprice(request: Request, jid: int):
     except (ValueError, qs.QsUnavailable) as e:
         return back(f"/jobs/{jid}/qs?err=" + quote(str(e)))
     return back(f"/jobs/{jid}/qs?msg=" + quote(f"Saved {len(overrides)} QS decision(s); the BoQ was re-priced"))
+
+
+# ---------------------------------------------------------------- COM09.1: large workbooks send only what changed
+WORKBOOK_MAX_CHANGES = 20000   # far above any real bill; a body beyond it is refused with guidance, not truncated
+WORKBOOK_MAX_BYTES = 4_000_000
+
+
+async def _workbook_json(request: Request) -> dict:
+    if request.state.role == "viewer":
+        raise HTTPException(403, "Viewers cannot change pricing")
+    raw = await request.body()
+    if len(raw) > WORKBOOK_MAX_BYTES:
+        raise HTTPException(413, "Too many changes in one save: save in parts (for example one bill at a time)")
+    try:
+        body = json.loads(raw or b"{}")
+    except ValueError:
+        raise HTTPException(422, "The workbook sent an unreadable request: reload the page; your unsaved rates are kept in this browser") from None
+    if not isinstance(body, dict):
+        raise HTTPException(422, "The workbook sent an unreadable request")
+    return body
+
+
+def _editable_lines(jid: int) -> tuple[dict, int]:
+    with session_scope() as s:
+        latest = qs.latest_run(s, jid, completed=True)
+        if not latest:
+            raise HTTPException(409, "Price the BoQ first")
+        sid, rid = latest.service_id, latest.id
+    lines = qs.items(sid)
+    return {it["id"]: it for it in lines if it.get("kind") not in ("fixed", "percent")
+            and it.get("row_class") not in ("descriptive", "instruction") and it.get("status") != "descriptive"}, rid
+
+
+@app.post("/jobs/{jid}/qs/reprice.json")
+async def qs_reprice_json(request: Request, jid: int):
+    """Save rates and re-price with only the changed lines (validated JSON), as one pricing revision: the whole
+    workbook is never sent, so a bill of any size saves (the earlier form post sent one field per line and a
+    2,541-line bill exceeded the server's 1,000-field limit). Fixed and percentage amounts cannot be changed here."""
+    import math
+    body = await _workbook_json(request)
+    rates, alts = body.get("rates") or {}, body.get("alternatives") or {}
+    if not isinstance(rates, dict) or not isinstance(alts, dict):
+        raise HTTPException(422, "Rates must be sent as item → rate")
+    if len(rates) + len(alts) > WORKBOOK_MAX_CHANGES:
+        raise HTTPException(413, f"Too many changes in one save ({len(rates) + len(alts)}): save in parts")
+    if not rates and not alts:
+        raise HTTPException(422, "Nothing to save: type a rate or choose an alternative first")
+    try:
+        editable, run_id = _editable_lines(jid)
+    except qs.QsUnavailable as e:
+        raise HTTPException(503, f"The QS engine is not reachable: your changes are kept in this browser; try again shortly ({e})") from e
+    if body.get("run_id") and int(body["run_id"]) != run_id:
+        raise HTTPException(409, f"The bill was re-priced since you opened it (now run {run_id}): reload to see the latest rates; "
+                                 "your unsaved changes are kept in this browser and re-applied")
+    bad, overrides = [], {}
+    for iid, v in rates.items():
+        try:
+            x = float(str(v).replace(",", "").strip())
+        except ValueError:
+            bad.append(dict(item=iid, error=f"'{str(v)[:30]}' is not a rate"))
+            continue
+        if iid not in editable:
+            bad.append(dict(item=iid, error="not an editable payable line of the latest run (fixed, percentage or not in the bill)"))
+        elif not math.isfinite(x) or x < 0 or x > 1e11:
+            bad.append(dict(item=iid, error="a rate must be a positive amount"))
+        else:
+            overrides[iid] = x
+    for iid, code in alts.items():
+        if iid in overrides:
+            continue
+        if iid not in editable or not isinstance(code, str) or not code.strip() or len(code) > 80:
+            bad.append(dict(item=iid, error="not a valid rate-book alternative for this line"))
+        else:
+            overrides[iid] = {"code": code.strip(), "factor": 1}
+    if bad:  # atomic: nothing is saved unless every change is valid
+        return JSONResponse({"detail": f"{len(bad)} change(s) could not be saved; nothing was saved. Correct the highlighted rate(s) and save again.",
+                             "errors": bad[:200]}, status_code=422)
+    try:
+        new_run = qs.reprice(jid, overrides, _user(request))
+    except qs.QsUnavailable as e:
+        raise HTTPException(503, f"The QS engine is not reachable: your changes are kept in this browser; try again shortly ({e})") from e
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    return {"saved": len(overrides), "run_id": new_run, "message": f"Saved {len(overrides)} QS decision(s); the BoQ was re-priced (run {new_run})"}
+
+
+@app.post("/jobs/{jid}/qs/market/research.json")
+async def qs_market_research_json(request: Request, jid: int):
+    """Market Agent on the selected lines only: their identifiers, never the workbook (bounded by the usual per-search cap)."""
+    body = await _workbook_json(request)
+    ids = [str(x)[:40] for x in (body.get("item_ids") or []) if str(x).strip()]
+    if len(ids) > WORKBOOK_MAX_CHANGES:
+        raise HTTPException(413, "Too many lines selected")
+    try:
+        pricelib.research(jid, request.state.org_id, _user(request), ids or None)
+    except qs.QsUnavailable as e:
+        raise HTTPException(503, f"The QS engine is not reachable: try again shortly ({e})") from e
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    return {"message": f"Market search started for {len(ids) or 'the open'} line(s): identical lines are searched once, within "
+                       f"{pricelib.MAX_RESEARCH} searches.", "next": f"/jobs/{jid}/qs/market"}
+
+
+@app.post("/jobs/{jid}/qs/market/accept.json")
+async def qs_market_accept_json(request: Request, jid: int):
+    """Put the chosen prices on the bill: only the lines with a choice are sent."""
+    body = await _workbook_json(request)
+    choices = {str(k)[:40]: str(v)[:4000] for k, v in (body.get("choices") or {}).items() if v}
+    if not choices:
+        raise HTTPException(422, "Choose a price for at least one line")
+    try:
+        pricelib.accept(jid, request.state.org_id, choices, _user(request))
+    except qs.QsUnavailable as e:
+        raise HTTPException(503, f"The QS engine is not reachable: your choices are kept on the page; try again shortly ({e})") from e
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    return {"message": f"{len(choices)} market price(s) put on the bill as 'market' lines; the BoQ was re-priced. Approve the run when the QS is satisfied.",
+            "next": f"/jobs/{jid}/qs"}
 
 
 @app.post("/jobs/{jid}/qs/approve")

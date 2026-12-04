@@ -28,6 +28,9 @@ def run(pdf_bytes, library_bytes, library_name, tender_name="tender.pdf", overri
     key = library_key(library_name, region)
     _, boq, summary = price_boq(pdf_bytes, rates, tender_name, overrides, kb=kb, library_key=key, company_rates=company)
     items = boq["items"]
+    if not items:  # a document with no readable bill lines is a clear refusal (422), not a crash while writing an empty workbook
+        raise ValueError("No bill of quantities lines were found in this document: check that it is the BoQ (item, description, "
+                         "quantity and unit columns) and that its text can be read")
     from .structure import authority, reconcile, structure
     struct = structure(boq, fitz.open(stream=pdf_bytes, filetype="pdf"))
     rec = reconcile(items, struct, rates_include_vat=kb.policy.get("rates_include_vat"))

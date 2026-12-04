@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Your request was not completed{% endblock %}
+{% block body %}
+<div class="card" role="alert" style="max-width:760px">
+  <div class="eyebrow">Not saved</div>
+  <h2 style="margin:6px 0">Your request was not completed</h2>
+  <div class="err">{{ detail }}</div>
+  <p>{{ guide }}</p>
+  <div class="row" style="gap:8px"><button class="btn" onclick="history.back()">Go back to the page</button>
+    <a class="btn ghost" href="{{ referer }}">Reload the page</a></div>
+</div>
+{% endblock %}

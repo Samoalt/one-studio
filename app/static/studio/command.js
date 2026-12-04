@@ -134,6 +134,7 @@ function ccTrio() {
 /* ------------------------------------------------------------------ the agents */
 function ccGrid(list) { return `<div class="cc-grid">${list.map(ccCard).join('')}</div>`; }
 function ccCard(a) {
+  if (a.key === 'market') return ccMarketCard(a);
   const tone = CC_TONE[a.state] || 'quiet', live = a.state === 'processing', sel = CC_AGENT === a.key ? ' selected' : '';
   const t = a.timing || {}, took = t.run_seconds != null && !live ? ` · took ${ccDur(t.run_seconds)}` : '';
   const prog = a.progress && a.progress.total ? `<div class="cc-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${a.progress.total}" aria-valuenow="${a.progress.done}"><i style="width:${Math.min(100, 100 * a.progress.done / a.progress.total)}%"></i></div><small class="muted">${a.progress.done} of ${a.progress.total}</small>` : '';
@@ -185,7 +186,7 @@ function ccAnswerControl(d) {
 function ccActionButton(d) {
   const a = d.action;
   if (a.type === 'upload') return `<button class="primary" onclick="ccIntake('${a.target}')">${a.target === 'main_tender' ? 'Add the main tender' : 'Add document'}</button>`;
-  if (a.type === 'authorise') return `<button class="primary" onclick="ccAuthorise()">${d.title.startsWith('Authorise additional') ? 'Authorise more research' : 'Authorise research'}</button>`;
+  if (a.type === 'authorise') return a.resume ? `<button class="primary" onclick="ccResearch('resume')">Resume research</button>` : `<button class="primary" onclick="ccAuthorise()">${d.title.startsWith('Authorise additional') ? 'Authorise more research' : 'Authorise research'}</button>`;
   if (a.type === 'approve') return `<button class="primary" onclick="ccReview('${a.what}')">Review${a.blocked ? '' : ' and approve'}</button>`;
   if (a.type === 'retry') return a.enabled ? `<button onclick="ccRetry(${a.task})">${esc(a.label)}</button>` : '<small class="muted">Studio restarts this automatically.</small>';
   if (a.type === 'office') return `<button onclick="office('${a.path}')">${esc(a.label || 'Open')} ↗</button>`;
@@ -307,7 +308,7 @@ function ccCommercial(compact) {
   return `<section class="card cc-com">${head}${stats}${detail}${why}${acts}</section>`;
 }
 function ccAuthorise() {
-  const pl = (CC.facts.commercial || {}).pipeline || {}, pol = pl.policy || {}, sp = pl.spent || {};
+  const pl = (CC.facts.commercial || {}).pipeline || CC.facts.market || {}, pol = (CC.facts.market || {}).policy || pl.policy || {}, sp = (CC.facts.market || {}).spent || pl.spent || {};
   modal(`<h2>Authorise market research</h2><p class="muted">The Market Rate Agent searches supplier prices on the web for the product lines the Price Index cannot answer, in bounded batches, within these limits. Every price it finds is kept with its evidence for future tenders; only prices that meet every evidence rule are applied, provisionally, for your review. ${pl.cost_known ? '' : 'Provider prices are not configured, so expenditure is counted in tokens and searches, not money.'}</p><div class="cc-kvt"><div><span>Spent so far</span><b>${(sp.tokens || 0).toLocaleString()} tokens · ${sp.web_searches || 0} searches${sp.usd != null ? ' · USD ' + Number(sp.usd).toFixed(2) : ''}</b></div></div><div class="field"><label for="rsTok">Token limit (total for this tender)</label><input id="rsTok" type="number" min="1000" value="${pol.max_tokens || 400000}"></div><div class="field"><label for="rsWeb">Web-search limit</label><input id="rsWeb" type="number" min="1" value="${pol.max_web_searches || 80}"></div><div class="field"><label for="rsUsd">Expenditure limit (USD, optional)</label><input id="rsUsd" type="number" min="0" step="0.5" value="${pol.max_usd ?? ''}"></div><div class="field"><label for="rsBatch">Specifications per batch</label><input id="rsBatch" type="number" min="1" max="20" value="${pol.batch || 8}"></div><div class="row"><button onclick="closeModal()">Cancel</button><span class="spacer"></span>${pol.authorised ? '<button onclick="ccResearch(\'withdraw\')">Withdraw authority</button>' : ''}<button class="primary" onclick="ccResearch('authorise')">Authorise and start</button></div>`);
 }
 async function ccResearch(action) {
@@ -321,4 +322,24 @@ async function ccUnresolved() {
     r.lines.filter(x => !['existing_price', 'research_applied'].includes(x.category)).forEach(x => (by[x.label] = by[x.label] || []).push(x));
     modal(`<h2>Unresolved and proposed items</h2><p class="muted">Why each payable line is not yet priced from verified evidence. Nothing is priced by guesswork.</p>${Object.entries(by).map(([k, v]) => `<h3 class="cc-sub">${esc(k)} <span class="cc-count quiet">${v.length}</span></h3>${v.slice(0, 40).map(x => `<div class="cc-step"><b>${esc(x.item_id)}</b> <small class="muted">${esc(x.why || '')}</small></div>`).join('')}${v.length > 40 ? `<p class="muted">and ${v.length - 40} more in the QS workspace</p>` : ''}`).join('') || '<p class="muted">Nothing outstanding.</p>'}<div class="row"><span class="spacer"></span><button onclick="office('/jobs/${CC.project.job_id}/qs')">Open the QS workspace ↗</button><button onclick="closeModal()">Close</button></div>`);
   } catch (e) { fail(e); }
+}
+
+/* ------------------------------------------------------------------ COM09.1: the Market Rate Agent (a view of the research the Commercial Agent coordinates) */
+function ccMarketCard(a) {
+  const mv = a.market || {}, m = mv.metrics || {}, sp = mv.spent || {}, rb = mv.remaining_budget || {}, pol = mv.policy || {}, st = mv.state || 'idle';
+  const tone = { researching: 'live', queued: 'live', awaiting_authorisation: 'attn', paused: 'attn', budget_exhausted: 'attn', interrupted: 'err', completed: 'ok', idle: 'quiet' }[st];
+  const live = st === 'researching', sel = CC_AGENT === a.key ? ' selected' : '', t = a.timing || {}, jid = CC.project.job_id;
+  const admin = !ME || !ME.user || ['owner', 'admin'].includes(ME.user.role);
+  const prog = a.progress && a.progress.total ? `<div class="cc-bar" role="progressbar" aria-label="Research progress" aria-valuemin="0" aria-valuemax="${a.progress.total}" aria-valuenow="${a.progress.done}"><i style="width:${Math.min(100, 100 * a.progress.done / a.progress.total)}%"></i></div><small class="muted">${a.progress.done} of ${a.progress.total} specification(s) in this batch${mv.progress && mv.progress.current ? ' · now: ' + esc(mv.progress.current) : ''}</small>` : '';
+  const cost = mv.cost_known ? `USD ${Number(sp.usd || 0).toFixed(2)}${sp.kes != null ? ' (≈ KES ' + Math.round(sp.kes).toLocaleString() + ')' : ''}` : (sp.tokens ? 'not known — provider prices not configured' : 'none');
+  const budget = [rb.web_searches != null ? rb.web_searches + ' searches' : null, rb.tokens != null ? rb.tokens.toLocaleString() + ' tokens' : null, rb.usd != null ? 'USD ' + rb.usd.toFixed(2) : pol.max_usd ? 'USD limit set (cost not measurable)' : null].filter(Boolean).join(' · ') || (pol.authorised ? 'no limit set' : 'set when you authorise');
+  const kpi = (n, l) => `<div><strong>${n == null ? '—' : n}</strong><small>${l}</small></div>`;
+  const acts = [];
+  if (mv.can_authorise && st !== 'paused' && admin) acts.push(`<button class="primary" onclick="event.stopPropagation();ccAuthorise()">${pol.authorised ? 'Authorise additional research' : 'Authorise market research'}</button>`);
+  if (st === 'paused' && pol.paused && admin) acts.push(`<button class="primary" onclick="event.stopPropagation();ccResearch('resume')">Resume research</button>`);
+  if ((live || st === 'queued') && admin) acts.push(`<button onclick="event.stopPropagation();ccResearch('pause')">Pause after this batch</button>`);
+  if (m.observations || m.index_matches) acts.push(`<button onclick="event.stopPropagation();office('/price-index')">Inspect evidence ↗</button>`);
+  if (m.proposed || (CC.facts.commercial && CC.facts.commercial.pipeline && (CC.facts.commercial.pipeline.counts || {}).proposals)) acts.push(`<button onclick="event.stopPropagation();office('/jobs/${jid}/qs/market')">Review proposed prices ↗</button>`);
+  if (mv.can_authorise && !admin) acts.push('<small class="muted">An owner or admin authorises paid research.</small>');
+  return `<article tabindex="0" role="button" aria-expanded="${CC_AGENT === a.key}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();ccAgent('market')}" onclick="ccAgent('market')" class="card cc-agent cc-market ${tone}${sel}"><div class="row"><span class="cc-glyph" aria-hidden="true">${a.glyph}</span><h3>Market Rate Agent</h3><span class="spacer"></span>${live ? '<span class="cc-orb" aria-hidden="true"></span>' : ''}<small class="muted">coordinated by the Commercial Agent</small></div><div class="row cc-st"><span class="${tone === 'quiet' ? 'quiet' : tone}">● ${esc(mv.label || 'Idle')}</span><span class="spacer"></span>${live ? `<span class="cc-elapsed big" data-since="${t.started_at || ''}">—</span>` : ''}</div>${live ? `<div class="cc-thinking">${esc(mv.stage || '')}</div>${ccWave()}${prog}` : `<p class="${st === 'awaiting_authorisation' || st === 'budget_exhausted' ? '' : 'muted'}">${esc(mv.stage || mv.reason || '')}</p>`}<div class="cc-stats cc-mstats">${kpi(m.eligible, 'Eligible product lines')}${kpi(m.specifications, 'Distinct specifications researched')}${kpi(m.index_matches, 'Answered from the Price Index')}${kpi(m.observations, 'Supplier observations')}${kpi(m.verified, 'Verified observations')}${kpi(m.applied, 'Provisional rates applied')}${kpi(m.quotations, 'Quotations still needed')}</div><div class="cc-kvt cc-mspend"><div><span>Tokens · web searches</span><b>${(sp.tokens || 0).toLocaleString()} · ${sp.web_searches || 0}</b></div><div><span>Known expenditure</span><b>${esc(cost)}</b></div><div><span>Remaining budget</span><b>${esc(budget)}</b></div><div><span>Research authorised</span><b>${pol.authorised ? (pol.paused ? 'Yes · paused' : 'Yes') : 'No'}</b></div></div>${acts.length ? `<div class="controls">${acts.join('')}</div>` : ''}</article>`;
 }

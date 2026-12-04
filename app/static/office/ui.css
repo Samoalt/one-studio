@@ -170,7 +170,7 @@ html.embedded .trio .rail{top:16px}
 .sheet tr.np td{color:var(--ink-muted);font-style:italic}
 .sheet tr.changed td{background:var(--review-bg)}
 .sheet td.in{padding:0}
-.sheet td.in input{width:100%;min-width:92px;height:36px;border:0;border-radius:0;background:transparent;padding:0 10px;font-family:var(--font-mono);font-size:13px;text-align:right;color:var(--studio-teal-text);font-weight:600;min-height:36px}
+.sheet td.in input{width:100%;min-width:92px;height:36px;border:1px solid var(--line-control);border-radius:4px;background:transparent;padding:0 10px;font-family:var(--font-mono);font-size:13px;text-align:right;color:var(--studio-teal-text);font-weight:600;min-height:36px}
 .sheet td.in input:placeholder-shown{background:var(--review-bg)}
 .sheet td.in input:focus{outline:2px solid var(--studio-teal);outline-offset:-2px;background:var(--autobonds-bg)}
 .sheet button.cellbtn{background:none;border:0;padding:0;min-height:0;color:var(--studio-teal-text);font-family:var(--font-mono);font-weight:600;font-size:13px;cursor:pointer;text-decoration:underline dotted}

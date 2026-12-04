@@ -38,7 +38,7 @@ def test_command_centre_agents_narrative_decisions_and_deliverables_follow_the_r
         pid = _project("Command centre journey", "Command Centre Builders Ltd", [("tender_files", ("tender.txt", f.read(), "text/plain"))])
     first = client.get(f"/api/v2/projects/{pid}/command").json()
     names = [a["name"] for a in first["agents"]]
-    assert names == ["Tender Intelligence", "Company Intelligence", "Commercial", "Technical", "Examiner", "Compiler"]
+    assert names == ["Tender Intelligence", "Company Intelligence", "Commercial", "Market Rate", "Technical", "Examiner", "Compiler"]  # COM09.1
     tender = first["agents"][0]
     assert tender["state"] in ("queued", "processing") and tender["timing"]["queued_at"]          # a real task, a real time
     v = _settle(pid, until=lambda v: v["agents"][0]["state"] == "completed")

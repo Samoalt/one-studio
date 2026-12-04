@@ -31,6 +31,9 @@ AGENTS = [  # key, name, glyph, task kinds, AutoCompile steps, what it waits for
     ("company", "Company Intelligence", "◎", ("ingest_company", "recompile", "prepare_followup"), ("company", "evidence", "forms"),
      "company documents or details"),
     ("commercial", "Commercial", "▦", ("qs_price", "commercial_intel"), ("pricing",), "the tender to be read and the bill of quantities found"),
+    # COM09.1: the Market Rate Agent - the research the Commercial Agent coordinates, shown as its own agent (no tasks of
+    # its own: its state is the research policy, ledger and the QS service's searches; see commercial.market_view)
+    ("market", "Market Rate", "◈", (), (), "the bill to be priced: research is only for what the rate book and the Price Index cannot price"),
     ("technical", "Technical", "▧", ("technical_propose",), ("technical",), "the bill of quantities: the work packages come from it"),
     ("examiner", "Examiner", "◇", (), ("examiner",), "the prescribed forms to be prepared"),
     ("compiler", "Compiler", "▱", ("submission_compile",), ("submission",), "the prescribed forms to be prepared"),
@@ -167,9 +170,11 @@ def _facts(s, p, j, t, c) -> dict:
     company = dict(facts=nfacts, documents=len(cdocs), unread=sum(1 for d in cdocs if d.status != "facts_extracted"),
                    domains=sum(1 for d in cov["domains"] if d["state"] != "missing"), domain_total=len(cov["domains"]),
                    conflicting=conflicting)
-    out = dict(tender=tender, company=company, commercial=None, technical=None, draft=None, examiner=None, stage=j.stage if j else None)
+    out = dict(tender=tender, company=company, commercial=None, technical=None, draft=None, examiner=None, market=None, stage=j.stage if j else None)
     if not j:
         return out
+    from . import commercial as _com
+    out["market"] = _com.market_view(s, j)
     from . import qs as qsmod
     run = qsmod.latest_run(s, j.id)
     if run:
@@ -262,7 +267,40 @@ def _subops(cm: dict, pl: dict, price_tasks: list, now) -> list[dict]:
     ]
 
 
+MARKET_CARD_STATE = {"researching": "processing", "queued": "queued", "awaiting_authorisation": "needs_customer", "paused": "needs_customer",
+                     "budget_exhausted": "needs_customer", "interrupted": "failed", "completed": "completed", "idle": "waiting"}
+
+
+def _market_agent(facts, now) -> dict:
+    """The Market Rate Agent's card: always shown, from the research's actual state (never a second execution path)."""
+    mv = (facts or {}).get("market") or dict(state="idle", label="Idle", reason="The preparation workspace is not open yet", metrics={},
+                                             spent={}, policy={}, remaining_budget={}, events=[], stage="")
+    m = mv.get("metrics") or {}
+    out = dict(key="market", name=NAME["market"], glyph="◈", state=MARKET_CARD_STATE[mv["state"]], market_state=mv["state"],
+               market_label=mv["label"], operation=mv.get("stage") or mv.get("reason") or "", waiting_for=mv.get("reason") or "",
+               progress=None, task_id=None, recover=False, provider=False, timing=None, events=len(mv.get("events") or []),
+               metric=(f"{m.get('observations', 0)} observation(s)" if m.get("observations") else
+                       f"{m.get('waiting', 0)} line(s) to research" if m.get("waiting") else None),
+               metric_label=(f"{m.get('verified', 0)} verified · {m.get('specifications', 0)} specification(s) researched"
+                             if m.get("observations") else f"{m.get('eligible', 0)} eligible product line(s)" if m.get("eligible") else ""),
+               outcome=mv.get("reason") or "", findings=[], wide=True, market=mv, needs=[])
+    lv = mv.get("live")
+    if lv:
+        p = mv.get("progress") or {}
+        out.update(timing=dict(queued_at=lv["started_at"], started_at=lv["started_at"], finished_at=None, queue_seconds=0,
+                               previous_attempts=[], run_seconds=None),
+                   progress=dict(done=p.get("done") or 0, total=p["total"]) if p.get("total") else None)
+    out["findings"] = [x for x in [
+        m.get("index_matches") and f"{m['index_matches']} line(s) answered from the existing Price Index (no research)",
+        m.get("applied") and f"{m['applied']} provisional rate(s) applied from research (not approved)",
+        m.get("proposed") and f"{m['proposed']} researched price(s) proposed for your review",
+        m.get("quotations") and f"{m['quotations']} item(s) need a supplier quotation"] if x]
+    return out
+
+
 def _agent(key, tasks, steps, facts, now) -> dict:
+    if key == "market":
+        return _market_agent(facts, now)
     name = NAME[key]
     glyph, kinds, skeys, waits_for = next((a[2], a[3], a[4], a[5]) for a in AGENTS if a[0] == key)
     mine = [t for t in tasks if t.kind in kinds] if key != "examiner" else [t for t in tasks if t.kind == "submission_compile"]
@@ -324,12 +362,11 @@ def _agent(key, tasks, steps, facts, now) -> dict:
                 c.get("proposals") and f"{c['proposals']} price(s) proposed for your review",
                 c.get("quotations") and f"{c['quotations']} item(s) need a supplier quotation",
                 pl.get("pause_reason") and f"Paused: {pl['pause_reason']}"] if x] + out["findings"][:3]
-            if pl.get("live"):  # the Market Rate Agent is genuinely at work in the QS service: real start time of its search
-                lv = pl["live"]
-                out.update(state="processing", market=True, task_id=None, recover=False,
-                           operation=f"Researching {lv.get('leads') or 'the'} distinct product specification(s) for {lv.get('lines') or 'the'} line(s)",
-                           timing=dict(queued_at=lv["started_at"], started_at=lv["started_at"], finished_at=None, queue_seconds=0,
-                                       previous_attempts=[], run_seconds=None))
+            if pl.get("live") and not any(t.status in ACTIVE for t in mine):
+                # the Market Rate Agent is at work (its own card and the thinking strip show it); the Commercial Agent,
+                # its coordinator, resumes pricing and reconciliation when the batch is in
+                out.update(state="waiting", task_id=None, recover=False, waiting_for="the Market Rate Agent's research batch: "
+                           "I apply, reconcile and refresh the outputs once its evidence is in")
                 return out
     elif key == "technical" and f.get("technical"):
         tc = f["technical"]
@@ -465,7 +502,9 @@ def narrative(s, p, j, tasks, facts) -> list[dict]:
             add(tr.created_at, "You", f"You approved the technical proposal (revision {tr.revision})", "", "you")
     pl = ((facts or {}).get("commercial") or {}).get("pipeline") or {}
     for e in pl.get("events") or []:
-        add(e.get("at"), "You" if e.get("kind") == "you" else NAME["commercial"], e.get("text", ""), "",
+        who = "You" if e.get("kind") == "you" else NAME["market"] if re.search(r"research|supplier|web search|observation|batch", e.get("text", ""), re.I) \
+            else NAME["commercial"]
+        add(e.get("at"), who, e.get("text", ""), "",
             {"live": "ok", "fail": "fail", "pending": "pending", "you": "you"}.get(e.get("kind"), "ok"))
     for key, st in (p.steps or {}).items():
         if st.get("status") == "needs_you" and st.get("at"):
@@ -589,15 +628,21 @@ def decisions(s, p, j, tasks, agents, facts) -> list[dict]:
                 add("review", "operation", "Start the Technical Agent", st.get("detail", ""), NAME["technical"],
                     dict(type="office", path=f"/jobs/{p.job_id}/technical" if p.job_id else "/office", label="Technical workspace"), key="tech_start")
     pl = (facts.get("commercial") or {}).get("pipeline") if facts.get("commercial") else None
+    mv = facts.get("market") or {}
+    if mv.get("can_authorise") and mv.get("state") in ("awaiting_authorisation", "budget_exhausted", "paused", "interrupted") and p.job_id:
+        # COM09.1: a customer decision in the prominent attention area - not buried under professional review
+        need = (mv.get("metrics") or {}).get("waiting") or 0
+        sp = mv.get("spent") or {}
+        resume = mv["state"] == "paused" and (mv.get("policy") or {}).get("paused")
+        add("decision", "operation", "Resume market research" if resume else "Authorise market research" if not (mv.get("policy") or {}).get("authorised")
+            else "Authorise additional market research",
+            (mv.get("reason") or (f"{need} product line(s) have no usable price in the Price Index" if need else "")).rstrip(".") +
+            ". The Market Rate Agent researches them in bounded batches within the limits you set" +
+            (f" (spent so far: {sp.get('web_searches', 0)} web searches, {sp.get('tokens', 0):,} tokens)" if sp.get("tokens") else "") +
+            "; nothing it finds is applied unless it meets every evidence rule, and applied prices stay provisional.", "Market Rate Agent",
+            dict(type="authorise", policy=mv.get("policy") or {}, spent=sp, resume=bool(resume)), key="authorise_research")
     if pl and p.job_id:
         cats = pl.get("by_category") or {}
-        need = cats.get("not_authorised", 0) + cats.get("budget_exhausted", 0) + cats.get("research_needed", 0)
-        if need and pl.get("state") != "researching":
-            add("review", "operation", "Authorise market research" if not (pl.get("policy") or {}).get("authorised") else "Authorise additional research",
-                f"{need} product line(s) have no usable price in the Price Index. The Market Rate Agent can research them within the limits you set"
-                + (f" (spent so far: {pl['spent']['web_searches']} web searches, {pl['spent']['tokens']:,} tokens)" if pl.get("spent", {}).get("tokens") else "")
-                + ". Nothing found is applied without meeting the evidence rules.", NAME["commercial"],
-                dict(type="authorise", policy=pl.get("policy") or {}, spent=pl.get("spent") or {}), key="authorise_research")
         props = (pl.get("counts") or {}).get("proposals") or 0
         if props:
             add("review", "review", f"Review {props} proposed price(s)", "Prices the evidence supports but not strongly enough to apply "
@@ -740,7 +785,7 @@ def view(s, org: int, pid: int) -> dict:
                      scope=p.scope, job_id=p.job_id, tender_status=t.status if t else None, updated_at=_iso(p.updated_at)),
         now=now.isoformat(), progress=dict(done=done, total=len(STEPS), status=p.status),
         strip=dict(active=len(live), since=min(starts).isoformat() if starts else None,
-                   agents=[dict(key=a["key"], name="Market Rate Agent" if a.get("market") else a["name"], operation=a["operation"],
+                   agents=[dict(key=a["key"], name="Market Rate Agent" if a["key"] == "market" else a["name"], operation=a["operation"],
                                  started_at=a["timing"]["started_at"]) for a in live if a.get("timing")]),
         agents=agents, narrative=narrative(s, p, j, tasks, facts), decisions=decisions(s, p, j, tasks, agents, facts),
         deliverables=deliverables(s, p, j, facts), draft=draft, release=release, facts=facts,
