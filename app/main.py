@@ -513,7 +513,8 @@ async def submit_answers(jid: int, request: Request):
                 answers[qid] = v.strip() if isinstance(v, str) else v
         if form.get(f"promote_{qid}"):
             promote.add(qid)
-    preparation.submit_responses(jid, answers, promote)
+    preparation.submit_responses(jid, answers, promote, details=preparation.office_confirmations(
+        answers, bool(form.get("confirm_declarations")), getattr(request.state, "user_email", None)))
     return back(f"/jobs/{jid}")
 
 

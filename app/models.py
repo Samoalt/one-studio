@@ -304,6 +304,10 @@ class Question(Base):
     promotable: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(20), default="unanswered")  # unanswered|proposed|confirmed|invalidated
     revision: Mapped[int] = mapped_column(Integer, default=0)
+    # UX09: decision metadata kept with the question - duplicate_of / aliases (one answer serves every wording of the same
+    # question), deferred_until (asked only once its requirement is established). The typed contract itself is derived
+    # from the catalogue (app/decisions.py), so historical questions read the same way.
+    meta: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)
 
 
 class QuestionDependency(Base):
@@ -326,6 +330,10 @@ class Response(Base):
     revision: Mapped[int] = mapped_column(Integer, default=1)
     promote_to_profile: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # UX09: the structured answer behind `value` (value stays the plain, backwards-compatible form every existing reader
+    # uses): typed declarations with their details, per-person commitments, project selections with their use, equipment
+    # commitment rows, the explicit confirmation of a legal declaration (who, when, the words confirmed)
+    detail: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)
 
 
 class Task(Base):

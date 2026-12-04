@@ -99,7 +99,7 @@
 {% endfor %}
 {% if job.stage == 'B' and not busy %}<p class="muted small">Studio prepared everything it could. These answers complete the remaining fields; only affected fields are re-run.</p>{% endif %}
 {% if busy %}<p class="muted">Studio is preparing — this page refreshes automatically.</p>{% else %}
-<button>{{ 'Start preparation' if job.stage=='A' else 'Save answers and update tender' }}</button>{% endif %}
+<label class="small" style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" name="confirm_declarations" value="1"> I confirm the declarations answered here on behalf of the bidder (legal declarations are recorded as unconfirmed without this)</label><button>{{ 'Start preparation' if job.stage=='A' else 'Save answers and update tender' }}</button>{% endif %}
 </form>
 {% if routed %}<div class="card" style="margin-top:16px"><h2 style="margin-top:0">Handled outside the forms</h2>
 <table>{% for fm in routed %}<tr><td><b>{{fm.code}}</b> — {{fm.title}}</td><td class="small muted">pp {{fm.page_start}}–{{fm.page_end}}</td><td class="small">{% if fm.routed_to=='evidence' %}Attach from your documents{% elif fm.routed_to=='qs' %}Priced by the QS service{% else %}Tender security workflow (AutoBonds){% endif %}</td></tr>{% endfor %}</table></div>{% endif %}

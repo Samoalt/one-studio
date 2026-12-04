@@ -528,15 +528,26 @@ def decisions(s, p, j, tasks, agents, facts) -> list[dict]:
         seen.add(k)
         out.append(dict(key=k, kind=kind, priority=priority, title=title, why=why, agent=agent, action=action))
 
-    # A - decisions only the customer can make (open questions, inline)
+    # A - decisions only the customer can make (UX09: typed decisions, answered inline with structured controls). A
+    # question that does not apply, duplicates another or cannot be answered meaningfully yet is not listed.
     if j:
+        from . import decisions as dec
         resp = prep.latest_responses(s, j.id)
+        tf = prep.tender_facts(s, j.tender_id)
+        nominated = any(k.startswith("key_personnel:") for k in resp) or s.query(Question).filter(
+            Question.job_id == j.id, Question.question_key.like("key_personnel:%"), Question.suggested.isnot(None)).count() > 0
         for q in s.query(Question).filter(Question.job_id == j.id, Question.status.in_(["unanswered", "proposed"])).order_by(Question.stage, Question.order):
-            if not prep.condition_met(q.condition, resp):
+            ok, _why = dec.gate(q.question_key, q, resp, tf, nominated)
+            if not ok:
                 continue
-            add("decision", "operation" if q.stage == "A" else "release", q.text,
-                (q.help_text or ("The prescribed forms are prepared once you answer." if q.stage == "A" else "Needed for the forms of your final tender."))[:240],
-                NAME["company"], dict(type="answer", question=q.id, answer_type=q.answer_type, options=q.options or [], suggested=q.suggested),
+            sp = dec.spec(q.question_key)
+            full = q.help_text or ("The prescribed forms are prepared once you answer." if q.stage == "A" else "Needed for the forms of your final tender.")
+            add("decision", "operation" if q.stage == "A" or sp.get("blocking") == "processing" else "release", q.text,
+                full, NAME.get({"Technical": "technical", "Commercial": "commercial", "Tender Intelligence": "tender",
+                                "Examiner": "examiner"}.get(sp.get("agent"), "company"), NAME["company"]),
+                dict(type="decision", key=q.question_key, question=q.id, response=sp["response"], legal=bool(sp.get("legal")),
+                     answer_type=q.answer_type, options=q.options or [], suggested=q.suggested,
+                     state="recommended" if q.suggested is not None else "outstanding"),
                 key=f"q{q.id}")
     # the needs AutoCompile reported, routed to the action that resolves them
     for skey, st in (p.steps or {}).items():
@@ -563,19 +574,19 @@ def decisions(s, p, j, tasks, agents, facts) -> list[dict]:
                     NAME["technical"], dict(type="approve", what="technical", revision=tc["revision"], blocked=bool(tc["blocking"])),
                     key="approve_technical")
             elif "region" in low:
-                add("decision", "operation", "Confirm the pricing region", st.get("detail", "")[:240], NAME["commercial"],
+                add("decision", "operation", "Confirm the pricing region", st.get("detail", ""), NAME["commercial"],
                     dict(type="office", path=f"/jobs/{p.job_id}/qs" if p.job_id else "/office", label="Choose the region"), key="region")
             elif "rate book" in low:
                 add("evidence", "operation", "Add a rate book", "Studio prices the bill of quantities from your rate book.", NAME["commercial"],
                     dict(type="office", path="/rate-books", label="Rate books"), key="ratebook")
             elif "company document" in low:
-                add("evidence", "optional", "Add company documents or details", st.get("detail", "")[:240], NAME["company"],
+                add("evidence", "optional", "Add company documents or details", st.get("detail", ""), NAME["company"],
                     dict(type="upload", target="company_evidence"), key="company_docs")
             elif "price the boq" in low and "again" not in low:
-                add("review", "operation", "Start pricing the bill of quantities", st.get("detail", "")[:240], NAME["commercial"],
+                add("review", "operation", "Start pricing the bill of quantities", st.get("detail", ""), NAME["commercial"],
                     dict(type="office", path=f"/jobs/{p.job_id}/qs" if p.job_id else "/office", label="Pricing workspace"), key="price")
             elif low.strip() == "draft the technical proposal":
-                add("review", "operation", "Start the Technical Agent", st.get("detail", "")[:240], NAME["technical"],
+                add("review", "operation", "Start the Technical Agent", st.get("detail", ""), NAME["technical"],
                     dict(type="office", path=f"/jobs/{p.job_id}/technical" if p.job_id else "/office", label="Technical workspace"), key="tech_start")
     pl = (facts.get("commercial") or {}).get("pipeline") if facts.get("commercial") else None
     if pl and p.job_id:

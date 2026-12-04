@@ -12,10 +12,11 @@
   <form method="post" action="/jobs/{{ job.id }}/questions/answer"><input type="hidden" name="back" value="/jobs/{{ job.id }}/questions?show={{ show }}">
   {% for g, rows in groups.items() %}<div class="panel"><div class="panel-head"><h3>{{ g }}</h3></div><div class="panel-body">
     {% for r in rows %}{% set q = r.q %}<div id="q{{ q.id }}" style="padding:10px 0;border-bottom:1px dashed var(--line)">
-      <div style="font-weight:600">{{ q.text }}</div>{% if q.help_text %}<div class="small muted" style="white-space:pre-line">{{ q.help_text[:400] }}</div>{% endif %}
+      <div style="font-weight:600">{{ q.text }}</div>{% if q.help_text %}<div class="small muted" style="white-space:pre-line">{% if q.help_text|length > 400 %}<details><summary>{{ q.help_text[:300] }}…</summary>{{ q.help_text }}</details>{% else %}{{ q.help_text }}{% endif %}</div>{% endif %}
       {% if q.decision_authority == 'explicit_authorisation' %}<div class="small" style="color:var(--review-fg)">A commitment by the company — Studio never answers this for you.</div>{% endif %}
       {% if r.r %}<div class="small" style="margin-top:6px">Answered: <b>{{ r.r.value }}</b> <span class="muted">({{ r.r.respondent }}, revision {{ r.r.revision }})</span></div>{% endif %}
       {% set x = {'q': q} %}{% include "office/_question_input.html" %}</div>{% endfor %}</div></div>{% endfor %}
+  {% if me.role != 'viewer' %}<label class="small" style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" name="confirm_declarations" value="1"> I confirm the declarations answered here on behalf of the bidder (legal declarations are recorded as unconfirmed without this)</label>{% endif %}
   {% if me.role != 'viewer' %}<div class="row" style="position:sticky;bottom:12px"><button>Save answers</button><span class="small muted">Saving refreshes only the forms and decisions that depend on these answers.</span></div>{% endif %}
   </form>
   {% else %}<div class="panel"><div class="empty"><b>Nothing to answer</b>Studio has what it needs from you for now. Established answers and successful checks are not shown.</div></div>{% endif %}

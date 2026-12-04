@@ -361,7 +361,7 @@ def test_studio_presents_the_commercial_agent_operations_decisions_and_policy_en
     # the policy endpoint: read the ledger; authorise within limits; the worker (not the browser) resumes the step
     with session_scope() as s:
         own = s.query(Project).filter_by(org_id=org).count()
-    r = client.get(f"/api/v2/projects/{pid}/commercial")
+    r = client.get(f"/api/v2/projects/{pid}/commercial/agent")
     assert own
     assert r.status_code == 200 and r.json()["commercial"]["state"] == "paused"
     assert any(x["category"] == "not_authorised" for x in r.json()["lines"])

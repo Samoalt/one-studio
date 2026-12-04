@@ -6,7 +6,7 @@ Stage B  intelligent questionnaire -> follow-up pass re-resolves only dependent 
 Stage C  final review: register, approvals, exports
 """
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from . import llm
 from .catalogue import APPLICABILITY, DECISIONS, STAGE_A_ALWAYS
@@ -211,9 +211,9 @@ def generate_stage_a(job_id: int) -> None:
             _add_question(s, job_id, "lots", "A", DECISIONS["lots"], options=[(l, l) for l in lots],
                           refs=[f"tender_fact:{tf['lots'].id}"])
         mand = tf.get("mandatory_requirements")
-        _add_question(s, job_id, "eligibility_confirmed", "A", DECISIONS["eligibility_confirmed"],
-                      help_text=("Mandatory requirements: " + mand.value) if mand else "The tender's mandatory requirements were not extracted; review the tender document.",
-                      refs=[f"tender_fact:{mand.id}"] if mand else [])
+        if mand:  # UX09: never ask whether unidentified mandatory criteria are satisfied
+            _add_question(s, job_id, "eligibility_confirmed", "A", DECISIONS["eligibility_confirmed"],
+                          help_text="Mandatory requirements: " + mand.value, refs=[f"tender_fact:{mand.id}"])
         sv = tf.get("site_visit_required") or tf.get("pre_bid_meeting") or tf.get("site_visit_date")
         if sv:
             _add_question(s, job_id, "site_visit", "A", DECISIONS["site_visit"], help_text=f"Tender: {sv.value} (page {sv.page})",
@@ -250,9 +250,16 @@ def enqueue(s, kind: str, job_id: int | None, payload: dict | None = None) -> in
     return t.id
 
 
-def submit_responses(job_id: int, answers: dict[int, object], promote: set[int] | None = None, respondent="customer") -> dict:
-    """Store answers in the Tender Response Master and trigger their consequences."""
+def submit_responses(job_id: int, answers: dict[int, object], promote: set[int] | None = None, respondent="customer",
+                     details: dict[int, dict] | None = None) -> dict:
+    """Store answers in the Tender Response Master and trigger their consequences.
+
+    UX09: details carries the structured answer behind each plain value (Response.detail) - typed declarations,
+    per-person commitments, project selections, equipment rows, the explicit confirmation of a legal declaration. An
+    answer that repeats the current value and detail is not a new revision. One answer also serves the question's
+    aliases (the same question worded differently on another form)."""
     promote = promote or set()
+    details = details or {}
     with session_scope() as s:
         job = s.get(Job, job_id)
         existing = latest_responses(s, job_id)
@@ -261,15 +268,20 @@ def submit_responses(job_id: int, answers: dict[int, object], promote: set[int] 
             q = s.get(Question, int(qid))
             if q is None or q.job_id != job_id or value in (None, "", []):
                 continue
-            prev = existing.get(q.question_key)
-            if prev is not None and prev.value == value:
-                continue
-            s.add(Response(job_id=job_id, question_id=q.id, question_key=q.question_key, value=value,
-                           respondent=respondent, revision=(prev.revision + 1) if prev else 1,
-                           promote_to_profile=q.id in promote and q.promotable))
-            q.status = "confirmed"
-            q.revision += 1
-            changed_keys.append(q.question_key)
+            detail = details.get(int(qid)) or details.get(qid) or {}
+            targets = [q] + [x for x in (s.query(Question).filter(Question.job_id == job_id, Question.question_key.in_(
+                list((q.meta or {}).get("aliases") or []))).all() if (q.meta or {}).get("aliases") else [])]
+            for tq in targets:
+                prev = existing.get(tq.question_key)
+                if prev is not None and prev.value == value and (prev.detail or {}).get("structured") == detail.get("structured") and \
+                        bool((prev.detail or {}).get("confirmation")) >= bool(detail.get("confirmation")):
+                    continue
+                s.add(Response(job_id=job_id, question_id=tq.id, question_key=tq.question_key, value=value,
+                               respondent=respondent, revision=(prev.revision + 1) if prev else 1,
+                               promote_to_profile=q.id in promote and q.promotable, detail=detail or {}))
+                tq.status = "confirmed"
+                tq.revision += 1
+                changed_keys.append(tq.question_key)
             if q.id in promote and q.promotable:
                 _promote(s, job, q, value)
         s.flush()
@@ -288,6 +300,10 @@ def submit_responses(job_id: int, answers: dict[int, object], promote: set[int] 
         if changed_keys:
             qids = [q.id for q in s.query(Question).filter(Question.job_id == job_id, Question.question_key.in_(changed_keys)).all()]
             field_ids = [d.field_id for d in s.query(QuestionDependency).filter(QuestionDependency.question_id.in_(qids)).all()]
+            # UX09: the fields a decision governs directly (its decision key) are outdated too, with or without a question link
+            field_ids += [f.id for f in s.query(Field).join(Form, Field.form_id == Form.id).filter(
+                Form.tender_id == job.tender_id, (Form.job_id.is_(None)) | (Form.job_id == job_id),
+                Field.decision_key.in_(changed_keys)).all()]
             for a in s.query(Answer).filter(Answer.job_id == job_id, Answer.field_id.in_(field_ids)).all():
                 if not a.customer_edited:
                     a.stale = True
@@ -295,6 +311,19 @@ def submit_responses(job_id: int, answers: dict[int, object], promote: set[int] 
             enqueue(s, "prepare_followup", job_id, {"keys": changed_keys})
             return {"next": "follow_up", "fields": len(field_ids)}
         return {"next": "no_change"}
+
+
+def office_confirmations(answers: dict, confirmed: bool, actor: str | None) -> dict:
+    """UX09: the explicit confirmation of the legal declarations answered in Your Office (the questionnaire's
+    'I confirm the declarations' box). Unconfirmed, a declaration is recorded but stays 'requires confirmation'."""
+    if not confirmed or not answers:
+        return {}
+    from .decisions import spec
+    with session_scope() as s:
+        keys = {q.id: q.question_key for q in s.query(Question).filter(Question.id.in_([int(x) for x in answers]))}
+    at = datetime.now(timezone.utc).isoformat()
+    return {qid: dict(confirmation=dict(by=actor or "customer", at=at, source="Your Office questionnaire"))
+            for qid in answers if spec(keys.get(int(qid), ""))["legal"]}
 
 
 def _promote(s, job: Job, q: Question, value) -> None:
@@ -441,13 +470,37 @@ def _equipment_label_attr(f: Field) -> str | None:
     return next((a for a, rx in EQUIPMENT_LABELS if re.search(rx, lab, re.I)), None)
 
 
-def _equipment_attr(f: Field, form: Form, facts) -> dict:
-    """One attribute of the equipment register entry matching this Equipment form's item (2.5)."""
+def _committed_equipment(job_id: int) -> tuple[list[dict] | None, int | None]:
+    """UX09: the customer's equipment commitment rows (structured) and the response id, if any."""
+    with session_scope() as s:
+        r = latest_responses(s, job_id).get("equipment_commitment")
+        st = _rd(r).get("structured") if r is not None else None
+        return ((st or {}).get("rows") if isinstance(st, dict) else None), (r.id if r is not None else None)
+
+
+def _equipment_attr(f: Field, form: Form, facts, job_id: int | None = None) -> dict:
+    """One attribute of the equipment register entry matching this Equipment form's item (2.5). UX09: with the
+    customer's equipment commitment, the quantity is the committed quantity and the ownership says how the item is
+    sourced (owned, hired, leased - or to be confirmed: a commitment to provide is never shown as ownership)."""
     item = re.sub(r"\s*\(required:.*\)$", "", form.instance_label or "")
     if not item:
         return dict(status="missing_evidence", value=None, refs=[], derivation=None,
                     reason="No equipment requirement identified for this form")
     attr = f.attribute_hint.split(".", 1)[1]
+    if job_id and attr in ("quantity", "ownership"):
+        rows, rid = _committed_equipment(job_id)
+        mine = [x for x in rows or [] if binding.same_equipment(x.get("item") or "", item)]
+        if mine:
+            from .catalogue import SOURCING
+            lab = dict(SOURCING, unconfirmed="To be confirmed")
+            v = str(sum(int(x.get("quantity") or 0) for x in mine)) if attr == "quantity" else \
+                " + ".join(f"{int(x.get('quantity') or 0)} {lab.get(x.get('sourcing'), 'To be confirmed').lower()}" for x in mine)
+            if attr == "ownership" and len(mine) == 1:
+                v = lab.get(mine[0].get("sourcing"), "To be confirmed")
+            unconfirmed = any(x.get("sourcing") == "unconfirmed" for x in mine)
+            return dict(status="proposed" if unconfirmed else "populated", value=v, refs=[f"response:{rid}"],
+                        derivation="Equipment commitment (Tender Response Master)" + (" - sourcing to be confirmed" if unconfirmed else ""),
+                        reason=None)
     rec = binding.equipment_record(facts, item)
     if rec is None:
         return dict(status="missing_evidence", value=None, refs=[], derivation=None,
@@ -486,7 +539,7 @@ def _resolve_company_fields(job: Job, form: Form, fields: list[Field], facts: li
             pre[f.id] = dict(status="not_applicable", value=None, refs=[], derivation=None, reason="The bidder is not a partnership")
             continue
         if hint.startswith("equipment."):
-            pre[f.id] = _equipment_attr(f, form, facts)
+            pre[f.id] = _equipment_attr(f, form, facts, job.id)
             continue
         if hint in ("company.building", "company.floor"):
             bc = binding.building_consistent(facts, hint.split(".", 1)[1])
@@ -766,6 +819,10 @@ def _resolve_decision_fields(job: Job, form: Form, fields: list[Field], response
                                     reason="Awaiting the proposed project team")
                 continue
             commit = responses.get("personnel_commitment")
+            from .decisions import commitment_text, construction_period, interpret
+            _cread = interpret("personnel_commitment", commit) if commit is not None else None
+            _cst = (_cread or {}).get("structured") or {}
+            _cons = construction_period(ctx.get("tf") or {}) if ctx.get("tf") else None
             rows = []
             for role, _req, _rule in (ctx.get("roles") or []):
                 k = f"key_personnel:{_role_slug(role)}"
@@ -780,10 +837,17 @@ def _resolve_decision_fields(job: Job, form: Form, fields: list[Field], response
                     continue
                 q = questions.get(k)
                 role = _role_of(q) if q else k.split(":", 1)[1].replace("_", " ").title()
-                dur, _, tim = str(commit.value).partition(";") if commit else ("", "", "")
+                if commit is not None and _cread and _cread.get("certain") is not False:
+                    # UX09: each person's own commitment (an individual override), else the bulk one - one answer, every person
+                    cm = (_cst.get("people") or {}).get(k) or _cst.get("default") or {}
+                    dur, tim = commitment_text(cm, _cons)
+                    sched = cm.get("time", {}).get("schedule") or dur
+                else:
+                    dur, _, tim = str(commit.value).partition(";") if commit else ("", "", "")
+                    sched = dur
                 rows.append({"Title of position": role, "Name of candidate": str(r.value),
                              "Duration of appointment": dur.strip(), "Time commitment for this position": tim.strip(),
-                             "Expected time schedule for this position": dur.strip()})
+                             "Expected time schedule for this position": sched.strip()})
             result[f.id] = dict(status="populated", value=rows, refs=[f"response:{r.id}" for r in team.values() if r is not None],
                                 derivation="Confirmed project team (Tender Response Master)" +
                                 ("; roles still to be named are listed with the name blank" if any(v is None for v in team.values()) else ""),
@@ -796,6 +860,13 @@ def _resolve_decision_fields(job: Job, form: Form, fields: list[Field], response
                                     reason="Awaiting selection of similar projects")
                 continue
             names = r.value if isinstance(r.value, list) else [str(r.value)]
+            sel = _rd(r).get("structured") if isinstance(_rd(r).get("structured"), dict) else None
+            if sel is not None:
+                # UX09: general experience (EXP-4.1) lists every selected project; specific (similar) experience only the
+                # projects selected as specific - one selection populates every repeated experience form
+                general = re.search(r"4\.1|general", f"{form.template_family or ''} {form.title or ''}", re.I) and \
+                    not re.search(r"specific|4\.2", f"{form.template_family or ''} {form.title or ''}", re.I)
+                names = list(dict.fromkeys((sel.get("specific") or []) + (sel.get("general") or []))) if general else (sel.get("specific") or [])
             rows, refs = binding.project_rows(facts, names, f.columns or [])
             by_name = {a["name"]: a for a in (ctx.get("assess") or {}).get("projects", [])}
             sim_col = next((c for c in f.columns or [] if re.search(r"similar", c, re.I)), None)
@@ -827,7 +898,9 @@ def _resolve_decision_fields(job: Job, form: Form, fields: list[Field], response
         if hint == "records:equipment":
             from .matching import equipment_rows
             r = responses.get("equipment_commitment")
-            rows, refs = equipment_rows(facts, ctx.get("crits") or [], f.columns or [])
+            committed = ((_rd(r).get("structured") or {}).get("rows") if r is not None and not getattr(r, "proposed", False)
+                         and isinstance(_rd(r).get("structured"), dict) else None)
+            rows, refs = equipment_rows(facts, ctx.get("crits") or [], f.columns or [], committed)
             if rows:
                 st = "populated" if r is not None and not getattr(r, "proposed", False) else "proposed"
                 result[f.id] = dict(status=st, value=rows, refs=([f"response:{r.id}"] if r is not None and st == "populated" else []) + refs,
@@ -873,6 +946,17 @@ def _resolve_decision_fields(job: Job, form: Form, fields: list[Field], response
                 continue
         if f.decision_key == "personnel_commitment":
             r = responses.get("personnel_commitment")
+            st = _rd(r).get("structured") if r is not None else None
+            if r is not None and isinstance(st, dict):
+                from .decisions import commitment_text, construction_period
+                rk = form.instance_key if (form.instance_key or "").startswith("key_personnel:") else \
+                    f"key_personnel:{_FIRST_ROLE.get('slug') or 'contractors_representative'}"
+                cm = (st.get("people") or {}).get(rk) or st.get("default") or {}
+                dur, tim = commitment_text(cm, construction_period(ctx.get("tf") or {}) if ctx.get("tf") else None)
+                v = tim if re.search(r"time commitment", f.label, re.I) else dur
+                result[f.id] = dict(status="populated", value=v, refs=[f"response:{r.id}"],
+                                    derivation=f"Confirmed commitment for {rk.split(':', 1)[1].replace('_', ' ')}", reason=None)
+                continue
             if r is not None:
                 dur, _, tim = str(r.value).partition(";")
                 v = tim.strip() if re.search(r"time commitment", f.label, re.I) else dur.strip()
@@ -1252,13 +1336,21 @@ class Proposed:
     Only resources and representation are proposed — never legal declarations, prices or other commercial offers."""
 
     proposed = True
+    respondent = "studio"
+    revision = 0
 
     def __init__(self, key, value, reason, detail=None):
         self.id = f"P:{key}"
         self.question_key = key
         self.value = value
         self.reason = reason
-        self.detail = detail or []
+        self.detail = detail or []  # the evidence behind the proposal (checks); never a structured answer
+
+
+def _rd(r) -> dict:
+    """A response's structured detail (UX09); a Studio proposal or a historical response has none."""
+    d = getattr(r, "detail", None)
+    return d if isinstance(d, dict) else {}
 
 
 def _closing_year(tf) -> int | None:
@@ -1348,11 +1440,12 @@ def build_proposals(facts, tf, crits, responses, tender_title: str, tender_id: i
         assess["people"][key] = {"role": role, "requirement": req, "candidates": ranked[:6]}
         if key in responses:
             continue
-        best = next((a for a in ranked if not is_taken(a["name"]) and a["not_met"] == 0 and a["met"] > 0), None) or \
-            next((a for a in ranked if not is_taken(a["name"]) and a["met"] > 0), None)
+        # UX09: only a candidate the role's own criteria support is recommended - never a witness, an auditor or an
+        # unrelated party named in the documents, nor a director without relevant credentials
+        best = next((a for a in ranked if not is_taken(a["name"]) and a.get("recommendable")), None)
         if best:
             taken.add(best["name"])
-            props[key] = Proposed(key, best["name"], f"{role}: {matching.summary(best)}", best["checks"])
+            props[key] = Proposed(key, best["name"], f"{role}: {best['category_label']}. {matching.summary(best)}", best["checks"])
     if any(k.startswith("key_personnel:") for k in list(props) + list(responses)) and "personnel_commitment" not in responses:
         props["personnel_commitment"] = Proposed("personnel_commitment", "Full contract duration; Full time",
                                                  "Standard commitment for key staff: confirm each person's availability")
@@ -1366,22 +1459,20 @@ def build_proposals(facts, tf, crits, responses, tender_title: str, tender_id: i
             "Ranked against the tender's specific-experience criteria: " +
             "; ".join(f"{a['name'][:60]} — {matching.summary(a)}" for a in pick))
     if "authorised_representative" not in responses:
-        directors = [n for n, p in _persons(facts).items() if re.search(r"director|managing|ceo|chair", str(p.get("role", "")), re.I)]
+        directors = [n for n, p in _persons(facts).items() if re.search(r"director|managing|ceo|chair", str(p.get("role", "")), re.I)
+                     and matching.person_class(p) != "external"]
         if directors:
             props["authorised_representative"] = Proposed("authorised_representative", directors[0],
                                                           "Listed as a director: confirm they are authorised to sign this tender")
     if "signatory_residence" not in responses:
+        # UX09: a person's residence comes only from that person's own records - the company's office address is never
+        # assumed to be where the signatory lives
         rep = responses.get("authorised_representative") or props.get("authorised_representative")
-        town = next((p.value for p in _person_facts(facts, rep.value) if p.attribute in ("residence", "town", "city")), None) if rep else None
-        hit = binding.company_attr(facts, "city")
-        country = binding.company_attr(facts, "country_of_registration")
-        if not hit and (addr := binding.company_attr(facts, "physical_address")):
-            last = re.sub(r"\b(kenya|republic of kenya)\b", "", addr[0].split(",")[-1], flags=re.I).strip(" .-")
-            hit = (last, addr[1]) if last and len(last) <= 30 and not re.search(r"\d|road|street|avenue|drive|box", last, re.I) else None
-        town = town or (hit[0] if hit else None)
-        if town:
-            props["signatory_residence"] = Proposed("signatory_residence", f"{town}, {country[0] if country else 'Kenya'}",
-                                                    "From the company's location: confirm where the signatory resides")
+        own = next((p for p in _person_facts(facts, rep.value) if p.attribute in ("residence", "residential_address", "home_town", "town_of_residence")),
+                   None) if rep else None
+        if own:
+            props["signatory_residence"] = Proposed("signatory_residence", own.value, f"From {rep.value}'s own records: confirm",
+                                                    [own.id])
     return props, assess
 
 
@@ -1527,7 +1618,7 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
     props, assess = build_proposals(facts, tf, crits, responses, tender_title, tid_)
     eff = {**props, **responses}  # a customer answer always outranks a proposal
     eff_q = _pseudo_questions(props, questions)
-    ctx = {"assess": assess, "crits": crits, "roles": required_roles(tf, crits, tid_)}
+    ctx = {"assess": assess, "crits": crits, "roles": required_roles(tf, crits, tid_), "tf": tf}
     # I02: the Form of Tender's price, words and discount come from the canonical tender commitments
     try:
         from . import commitments as _cm
@@ -1653,7 +1744,7 @@ def resolve_fields(job_id: int, field_ids: list[int] | None = None, task_id: int
             eq_attr = _equipment_label_attr(f) if (form.instance_key or "").startswith("equipment:") and form.instance_label and \
                 not (f.attribute_hint or "").startswith(("equipment.", "instance:", "records:")) else None
             if eq_attr:  # 2.0 L04: a tender's own equipment form, whatever its fields were classified as - the item's register entry
-                got_eq = _equipment_attr(type("F", (), {"attribute_hint": f"equipment.{eq_attr}"})(), form, facts)
+                got_eq = _equipment_attr(type("F", (), {"attribute_hint": f"equipment.{eq_attr}"})(), form, facts, job.id)
                 if got_eq["status"] != "missing_evidence" or f.id not in updates or updates[f.id].get("status") not in PREPARED:
                     updates[f.id] = got_eq
                     _t(traces, "company_master", f.id, got_eq)
@@ -2123,7 +2214,9 @@ def generate_questions(job_id: int) -> int:
         tender_title = tf["tender_title"].value if "tender_title" in tf else s.get(Tender, job.tender_id).title
         props, assess = build_proposals(facts, tf, crits, responses, tender_title, tid_)
         people = _persons(facts)
-        person_opts = [(n, f"{n} — {p.get('role', 'role not stated')}") for n, p in sorted(people.items())]
+        # UX09: witnesses, auditors and other external parties named in the documents are not personnel options
+        person_opts = [(n, f"{n} — {p.get('role', 'role not stated')}") for n, p in sorted(people.items())
+                       if matching.person_class(p) != "external"]
 
         pending = (
             s.query(Answer, Field).join(Field, Answer.field_id == Field.id)
@@ -2212,9 +2305,10 @@ def generate_questions(job_id: int) -> int:
                     pr = props.get(key)
                     suggested, reason = (pr.value, pr.reason) if pr else (None, "No candidate in the company profile meets this role's criteria")
                     cands = (assess["people"].get(key) or {}).get("candidates") or []
+                    cands = [a for a in cands if a.get("recommendable")]
                     if cands:
                         help_text = (help_text + "\n" if help_text else "") + "Candidates: " + " | ".join(
-                            f"{a['name']} — {matching.summary(a)}" for a in cands[:3])
+                            f"{a['name']} — {a['category_label']}: {matching.summary(a)}" for a in cands[:3])
                     options = person_opts
                 elif base == "authorised_representative":
                     options = person_opts
@@ -2245,13 +2339,13 @@ def generate_questions(job_id: int) -> int:
                         reason = "Proposed from tender requirements and owned inventory; confirm availability and any hire arrangements."
                 elif base == "experience_projects":
                     ranked = assess["projects"]
-                    options = [(a["name"], f"{a['name'][:80]} — " + (f"KES {a['value']:,.0f} — " if a["value"] else "") +
-                                matching.summary(a)[:120]) for a in ranked]
+                    options = [(a["name"], f"{a['name']} — " + (f"KES {a['value']:,.0f} — " if a["value"] else "") +
+                                matching.summary(a)) for a in ranked]
                     pr = props.get(key)
                     suggested, reason = (pr.value, pr.reason) if pr else (None, None)
                     crit = [c.requirement for c in crits if c.category == "experience"]
                     if crit:
-                        help_text = "Tender criteria: " + "; ".join(x[:160] for x in crit[:3])
+                        help_text = "Tender criteria: " + "; ".join(crit)
                 elif base == "personnel_commitment":
                     suggested, reason = "Full contract duration; Full time", "Standard commitment for key staff on site."
                 elif base == "signatory_residence" and key in props:
@@ -2289,6 +2383,8 @@ def generate_questions(job_id: int) -> int:
             for f in fields:
                 s.add(QuestionDependency(question_id=q.id, field_id=f.id))
             created += 1
+    from .decisions import suppress_duplicates
+    suppress_duplicates(job_id)  # UX09: one question per decision, however many forms word it
     return created
 
 
@@ -2480,6 +2576,13 @@ def prepare_followup(job_id: int, task_id: int | None = None, progress=None, key
             for f in form.fields:  # fields a decision governs even when no question depends on them yet
                 if f.decision_key in (keys or []) or ("bidder_structure" in (keys or []) and
                                                        (f.decision_key == "jv_partner" or JV_LINE.search(f.label or ""))):
+                    stale.append(f.id)
+                # UX09: the records a structured commitment feeds (the equipment forms per item, the personnel schedule)
+                elif "equipment_commitment" in (keys or []) and ((form.instance_key or "").startswith("equipment:") or
+                                                                 (f.attribute_hint or "") in ("records:equipment",) or
+                                                                 (f.attribute_hint or "").startswith("equipment.")):
+                    stale.append(f.id)
+                elif "personnel_commitment" in (keys or []) and (f.attribute_hint or "") == "records:team":
                     stale.append(f.id)
         # A confirmed or changed resource decision can change other proposals (one person per role, the
         # signatory's residence): re-run every answer still standing on a proposal.

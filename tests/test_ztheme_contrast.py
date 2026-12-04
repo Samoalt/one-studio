@@ -18,9 +18,9 @@ import time
 import pytest
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
-SHEETS = ["app/static/studio/studio.css", "app/static/studio/live.css", "app/static/studio/command.css", "app/static/office/ui.css", "app/static/style.css",
+SHEETS = ["app/static/studio/studio.css", "app/static/studio/live.css", "app/static/studio/command.css", "app/static/studio/decisions.css", "app/static/office/ui.css", "app/static/style.css",
           "app/static/viewer/viewer.css", "app/static/design/tokens.css"]
-SCRIPTS = ["app/static/studio/live.js", "app/static/studio/agent.js"]
+SCRIPTS = ["app/static/studio/live.js", "app/static/studio/agent.js", "app/static/studio/decisions.js"]
 TEMPLATES = "app/templates"
 # document content and purely decorative layers (not text containers)
 DOC = re.compile(r"\.paper|\.pg\b|\.tn-frame|\.mini|\.form-paper|\.specimen|\.dv-pg|\.dv-sheet|\.dv-rail|\.realpg|\.docgrid|\.thumb|"

@@ -391,7 +391,7 @@ def command_centre(request: Request, pid: int):
             raise HTTPException(404)
 
 
-@router.get("/api/v2/projects/{pid}/commercial")
+@router.get("/api/v2/projects/{pid}/commercial/agent")
 def commercial_view(request: Request, pid: int):
     """COM09: the Commercial Agent's ledger - coverage, contributions, expenditure, and every unresolved line with its reason."""
     from . import commercial
@@ -571,8 +571,109 @@ async def answer(request: Request, pid: int):
         jid = j.id
     answers = {int(k): v for k, v in (body.get("answers") or {}).items() if int(k) in valid and v not in (None, "")}
     if answers:
-        prep.submit_responses(jid, answers)
+        from .decisions import spec
+        with session_scope() as s:
+            keys = {q.id: q.question_key for q in s.query(Question).filter(Question.id.in_(list(answers)))}
+        legal = [qid for qid in answers if spec(keys.get(qid, ""))["legal"]]
+        confirmed = set(int(x) for x in body.get("confirmed") or []) | (set(answers) if body.get("confirm") is True else set())
+        if [q for q in legal if q not in confirmed]:
+            # UX09: a legal declaration is never recorded without the customer's explicit confirmation
+            raise HTTPException(422, "Legal declarations need explicit confirmation on behalf of the bidder")
+        from datetime import datetime, timezone
+        _, actor, _ = _org(request)
+        details = {qid: dict(confirmation=dict(by=actor, at=datetime.now(timezone.utc).isoformat())) for qid in legal}
+        prep.submit_responses(jid, answers, details=details)
     return ac.advance(pid)
+
+
+# ------------------------------------------------------------------ UX09 typed decisions
+def _decision_job(request, pid, write=False):
+    org, actor, role = _org(request)
+    if write:
+        _no_viewer(role)
+    with session_scope() as s:
+        p, j = _job(s, org, pid)
+        if not j:
+            raise HTTPException(409, "The workspace is not open yet")
+        return j.id, actor
+
+
+@router.get("/api/v2/projects/{pid}/decisions")
+def decisions_view(request: Request, pid: int):
+    """Every customer decision as a typed contract: options the tender permits, the recommendation and its evidence,
+    validation, dependencies, state, history and what happens after confirmation. Deterministic (no AI)."""
+    from . import decisions as dec
+    jid, _ = _decision_job(request, pid)
+    return dec.build(jid)
+
+
+@router.post("/api/v2/projects/{pid}/decisions/{key:path}/nominate")
+async def decision_nominate(request: Request, pid: int, key: str, name: str = Form(...), role: str = Form(""),
+                            qualifications: str = Form(""), years: str = Form(""), experience: str = Form(""),
+                            engagement: str = Form("not_stated"), files: list[UploadFile] = File(default=[])):
+    """A new person for a role: a provisional nomination linked to the Company Master; the CV (optional) is read by the
+    existing company ingestion. A name alone never establishes a qualification."""
+    from . import decisions as dec
+    jid, actor = _decision_job(request, pid, write=True)
+    data = [(f.filename, await f.read()) for f in files or [] if f and f.filename]
+    try:
+        c = dec.nominate(jid, key, actor, name=name, role=role, qualifications=qualifications, years=years, experience=experience,
+                         engagement=engagement, files=data)
+    except dec.Invalid as e:
+        raise HTTPException(422, str(e))
+    ac.advance(pid)
+    return c
+
+
+@router.post("/api/v2/projects/{pid}/decisions/{key:path}/evidence")
+async def decision_evidence(request: Request, pid: int, key: str, files: list[UploadFile] = File(...)):
+    """Evidence for a decision (a CV, a certificate, a completion certificate, a logbook or a lease) uploaded where the
+    decision is answered: it goes to the Company Vault and is read by the existing company ingestion."""
+    from . import preparation as prep
+    jid, _ = _decision_job(request, pid, write=True)
+    org, _, _ = _org(request)
+    with session_scope() as s:
+        p = _project(s, org, pid)
+        cid = p.company_id
+    n = 0
+    for f in files or []:
+        if f and f.filename:
+            store_upload("company", cid, f.filename, await f.read())
+            n += 1
+    if n:
+        with session_scope() as s:
+            prep.enqueue(s, "ingest_company", None, {"company_id": cid})
+    ac.advance(pid)
+    return {"stored": n, "key": key}
+
+
+@router.post("/api/v2/projects/{pid}/projects")
+async def decision_add_project(request: Request, pid: int, name: str = Form(...), client: str = Form(""), value: str = Form(""),
+                               completion: str = Form(""), scope: str = Form(""), role: str = Form(""),
+                               files: list[UploadFile] = File(default=[])):
+    from . import decisions as dec
+    jid, actor = _decision_job(request, pid, write=True)
+    data = [(f.filename, await f.read()) for f in files or [] if f and f.filename]
+    try:
+        c = dec.add_project(jid, actor, name=name, client=client, value=value, completion=completion, scope=scope, role=role, files=data)
+    except dec.Invalid as e:
+        raise HTTPException(422, str(e))
+    return c
+
+
+@router.post("/api/v2/projects/{pid}/decisions/{key:path}")
+async def decision_answer(request: Request, pid: int, key: str):
+    """Answer one typed decision ({value, details?, confirm?, later?}) or run a bulk action ({action}); returns the
+    decision as it now stands. Only the outputs that consume it are refreshed (the existing follow-up step)."""
+    from . import decisions as dec
+    jid, actor = _decision_job(request, pid, write=True)
+    body = await request.json()
+    try:
+        c = dec.bulk(jid, body["action"], body, actor) if body.get("action") else dec.answer(jid, key, body, actor)
+    except dec.Invalid as e:
+        raise HTTPException(422, str(e))
+    ac.advance(pid)
+    return c
 
 
 @router.get("/api/v2/projects/{pid}/requirements")

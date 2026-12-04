@@ -52,7 +52,9 @@ CONSUMERS = {
     "advance_payment": ["commercial schedules"],
     "authorised_signatory": ["Form of Tender", "declarations", "covering letter"],
     "personnel": ["PER-1", "PER-2", "technical proposal (organisation)", "CVs"],
-    "equipment": ["EQU forms", "technical proposal (resources)"],
+    "equipment": ["EQU forms", "technical proposal (resources)", "evidence requests", "examiner"],
+    "personnel_commitment": ["PER-1 schedule", "PER-2 CVs", "technical proposal (organisation)"],
+    "experience": ["EXP-4.1 general experience", "EXP-4.2 specific experience", "qualification assessment", "compliance index"],
     "bidder_structure": ["Form of Tender", "ELI-1.1 / ELI-1.2", "FIN forms (per JV member)", "power of attorney"],
 }
 
@@ -315,20 +317,46 @@ def build(s, job: Job, assessment: dict | None = None) -> list[dict]:
     from .requirements import read_tender
     roles = {re.sub(r"\W+", "_", (p.get("role") or "").lower()).strip("_"): p for p in read_tender(s, t.id).get("personnel") or []}
     answered = {k.split(":", 1)[1]: r for k, r in res.items() if k.startswith("key_personnel:")}
+    from .decisions import commitment_text, construction_period, interpret
+    pc = res.get("personnel_commitment")
+    pc_read = interpret("personnel_commitment", pc) if pc is not None else None
+    pc_st = (pc_read or {}).get("structured") or {}
+    cons = construction_period(tf)
     for slug in list(dict.fromkeys(list(roles) + list(answered))):
         if not slug:
             continue
         p, r = roles.get(slug), answered.get(slug)
+        provisional = bool(r and isinstance(r.detail, dict) and (r.detail or {}).get("nomination") == "new")
+        cm = (pc_st.get("people") or {}).get(f"key_personnel:{slug}") or pc_st.get("default") if pc is not None else None
+        appointment = dict(zip(("duration", "time"), commitment_text(cm, cons))) if cm else None
         add(f"personnel:{slug}", f"Key personnel: {(p or {}).get('role') or slug.replace('_', ' ')}",
-            dict(text=str(r.value), level=(p or {}).get("level")) if r else dict(text=None, level=(p or {}).get("level")),
-            ("confirmed" if r.respondent == "customer" else "proposed") if r else "unresolved",
+            dict(text=str(r.value), level=(p or {}).get("level"), commitment=appointment, provisional=provisional,
+                 construction_days=(cons or {}).get("days")) if r else dict(text=None, level=(p or {}).get("level")),
+            ("proposed" if provisional else "confirmed" if r.respondent != "studio" else "proposed") if r else "unresolved",
             ([dict(kind="response", ref=f"response:{r.id}", respondent=r.respondent)] if r else []) +
             ([dict(kind="tender_text", ref="requirement_register:personnel", page=p.get("page"))] if p else []),
             cid=f"commit:personnel:{slug}", requirements=req.get("personnel", []),
-            note=None if r else "Select the person for this role (or record that the position is to be recruited)")
+            note=("A new nomination: provisional until the CV and certificates are read" if provisional else None) if r else
+            "Select the person for this role (or record that the position is to be recruited)")
     hires = {re.sub(r"\W+", "_", (x.get("name") or "").lower()).strip("_"): x for x in ((tr.model or {}).get("proposed_resources") or [] if tr else [])}
     for k, r in [(k, r) for k, r in res.items() if k.startswith("equipment_commitment")]:
         slug = k.split(":", 1)[1] if ":" in k else "general"
+        rows = ((r.detail or {}).get("structured") or {}).get("rows") if isinstance(r.detail, dict) and isinstance((r.detail or {}).get("structured"), dict) else None
+        if rows:  # UX09: one commitment per item, with its quantity and sourcing (owned / hired / leased / unconfirmed)
+            by: dict = {}
+            for x in rows:
+                by.setdefault(re.sub(r"\W+", "_", (x.get("item") or "").lower()).strip("_"), []).append(x)
+            for islug, xs in by.items():
+                unconfirmed = any(x.get("sourcing") == "unconfirmed" for x in xs)
+                add(f"equipment:{islug}", f"Equipment: {xs[0].get('item')}",
+                    dict(quantity=sum(int(x.get("quantity") or 0) for x in xs), sourcing=[dict(quantity=x.get("quantity"), sourcing=x.get("sourcing"),
+                                                                                                 lots=x.get("lots") or []) for x in xs],
+                         text="; ".join(f"{x.get('quantity')} {x.get('sourcing')}" for x in xs)),
+                    "proposed" if unconfirmed else "confirmed", [dict(kind="response", ref=f"response:{r.id}", respondent=r.respondent)],
+                    cid=f"commit:equipment:{islug}", requirements=req.get("equipment", []),
+                    note="Sourcing to be confirmed: a commitment to provide is not ownership or confirmed availability" if unconfirmed else
+                    ("Hire or lease agreement to be evidenced" if any(x.get("sourcing") in ("hired", "leased") for x in xs) else None))
+            continue
         add(f"equipment:{slug}", f"Equipment: {slug.replace('_', ' ')}", dict(text=str(r.value)),
             "confirmed" if r.respondent == "customer" else "proposed", [dict(kind="response", ref=f"response:{r.id}", respondent=r.respondent)],
             cid=f"commit:equipment:{slug}", requirements=req.get("equipment", []))
@@ -339,6 +367,13 @@ def build(s, job: Job, assessment: dict | None = None) -> list[dict]:
             "proposed", [dict(kind="technical_revision", ref=f"technical:{tr.revision}", state=tr.state)], cid=f"commit:equipment:{slug}",
             deps=[f"technical:{tr.revision}"], requirements=req.get("equipment", []),
             note="Additional equipment the programme needs: a commitment to hire, confirm it")
+    ex = res.get("experience_projects")
+    if ex is not None:
+        st = (ex.detail or {}).get("structured") if isinstance(ex.detail, dict) else None
+        sel = st if isinstance(st, dict) else dict(specific=ex.value if isinstance(ex.value, list) else [str(ex.value)], general=[])
+        add("experience", "Experience projects presented", dict(specific=sel.get("specific") or [], general=sel.get("general") or []),
+            "confirmed" if ex.respondent != "studio" else "proposed", [dict(kind="response", ref=f"response:{ex.id}", respondent=ex.respondent)],
+            requirements=req.get("experience", []))
     return out
 
 

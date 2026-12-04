@@ -34,7 +34,7 @@ DECISIONS = {
     "bidder_structure": dict(
         stage="A", group="Participation and representation", order=10,
         text="How are you participating in this tender?", answer_type="selection",
-        options=[("sole", "Individual company / sole bidder"), ("joint_venture", "Joint venture"), ("other", "Other permitted arrangement")],
+        options=[("sole", "Independent (sole bidder)"), ("joint_venture", "Joint venture")],
         authority="explicit_authorisation", suggest=False,
     ),
     "lots": dict(
@@ -51,7 +51,7 @@ DECISIONS = {
     "site_visit": dict(
         stage="A", group="Eligibility", order=40,
         text="Has the company attended the required site visit or pre-bid meeting?", answer_type="selection",
-        options=[("yes", "Yes"), ("no", "No"), ("not_applicable", "Not applicable")],
+        options=[("yes", "Attended"), ("no", "Not attended")],
         authority="confirmation", suggest=False, promotable=False,
     ),
     "jv_partner": dict(
@@ -74,23 +74,24 @@ DECISIONS = {
     "conflict_of_interest": dict(
         stage="B", group="Eligibility and declarations", order=110,
         text="Does the company have any conflict of interest in relation to this procurement?", answer_type="selection",
-        options=[("no", "No"), ("yes", "Yes"), ("unsure", "Unsure")],
+        options=[("no", "No"), ("yes", "Yes — declare details")],
         authority="explicit_authorisation", suggest=False,
     ),
     "debarment": dict(
         stage="B", group="Eligibility and declarations", order=120,
         text="Is the company currently debarred or suspended from public procurement?", answer_type="selection",
-        options=[("no", "No"), ("yes", "Yes"), ("unsure", "Unsure")],
+        options=[("no", "No"), ("yes", "Yes")],
         authority="explicit_authorisation", suggest=False,
     ),
     "litigation": dict(
         stage="B", group="Eligibility and declarations", order=130,
-        text="Is the company involved in any current or past litigation that the tender asks you to declare?", answer_type="narrative",
+        text="Is the company involved in any current or past litigation that the tender asks you to declare?", answer_type="selection",
+        options=[("none", "No"), ("yes", "Yes — declare details")],
         authority="explicit_authorisation", suggest=False,
     ),
     "addenda_acknowledged": dict(
         stage="B", group="Eligibility and declarations", order=140,
-        text="List the addenda you have received and taken into account, or answer 'None received'.", answer_type="text",
+        text="Confirm the addenda you have received and taken into account", answer_type="multi_selection",
         authority="confirmation", suggest=False,
     ),
     "key_personnel": dict(
@@ -100,22 +101,24 @@ DECISIONS = {
     ),
     "equipment_commitment": dict(
         stage="B", group="Equipment and resources", order=300,
-        text="What equipment will you commit to this project?", answer_type="narrative",
+        text="Commit the equipment the tender requires", answer_type="narrative",
         authority="confirmation", suggest=True,
     ),
     "completion_period": dict(
         stage="B", group="Technical commitments", order=400,
-        text="What completion period do you offer?", answer_type="text",
+        text="Confirm the completion period you offer", answer_type="text",
         authority="explicit_authorisation", suggest=False,
     ),
     "subcontracting": dict(
         stage="B", group="Technical commitments", order=410,
-        text="Will any works be subcontracted? If yes, to whom and for what?", answer_type="narrative",
+        text="Will any works be subcontracted?", answer_type="selection",
+        options=[("none", "No"), ("yes", "Yes — state to whom and for what")],
         authority="confirmation", suggest=False,
     ),
     "current_workload": dict(
         stage="B", group="Technical commitments", order=420,
-        text="List your current contracts and the value of work outstanding on each.", answer_type="narrative",
+        text="Do you have current contract commitments to declare?", answer_type="selection",
+        options=[("none", "No current contracts"), ("yes", "Yes — list the contracts and the work outstanding")],
         authority="confirmation", suggest=False, promotable=True,
     ),
     "tender_price": dict(
@@ -125,27 +128,29 @@ DECISIONS = {
     ),
     "discount": dict(
         stage="B", group="Commercial offer", order=510,
-        text="Are you offering a discount? If so, state it and how it applies.", answer_type="text",
+        text="Are you offering a discount?", answer_type="selection",
+        options=[("none", "No discount"), ("yes", "Yes — state the discount")],
         authority="explicit_authorisation", suggest=False,
     ),
     "bid_validity": dict(
         stage="B", group="Commercial offer", order=520,
-        text="Confirm your tender validity period.", answer_type="text",
+        text="Confirm your tender validity period.", answer_type="number",
         authority="explicit_authorisation", suggest=True,
     ),
     "technical_deviations": dict(
         stage="B", group="Commercial offer", order=530,
-        text="Are you proposing any deviations from the technical specifications?", answer_type="narrative",
+        text="Are you proposing any deviations from the technical specifications?", answer_type="selection",
+        options=[("none", "No deviations"), ("yes", "Yes — describe the deviations")],
         authority="explicit_authorisation", suggest=False,
     ),
     "experience_projects": dict(
         stage="B", group="Experience", order=250,
-        text="Which past projects should be presented as specific (similar) experience?", answer_type="multi_selection",
+        text="Which past projects should be presented as experience?", answer_type="multi_selection",
         authority="confirmation", suggest=True,
     ),
     "personnel_commitment": dict(
         stage="B", group="Project team", order=260,
-        text="Confirm the proposed staff's commitment: duration of appointment and time commitment (e.g. 'Full contract duration; full time').",
+        text="Confirm the proposed staff's commitments: appointment duration and time commitment",
         answer_type="text", authority="confirmation", suggest=True,
     ),
     "independent_determination": dict(
@@ -164,8 +169,9 @@ DECISIONS = {
     ),
     "commissions": dict(
         stage="B", group="Commercial offer", order=540,
-        text="Have you paid, or will you pay, any commissions, gratuities or fees for this tender or contract? If none, answer 'none'.",
-        answer_type="narrative", authority="explicit_authorisation", suggest=False,
+        text="Have you paid, or will you pay, any commissions, gratuities or fees for this tender or contract?",
+        answer_type="selection", options=[("none", "No"), ("yes", "Yes — declare them")],
+        authority="explicit_authorisation", suggest=False,
     ),
     "discount_method": dict(
         stage="B", group="Commercial offer", order=515,
@@ -202,7 +208,7 @@ DECISIONS = {
     ),
     "financial_resources": dict(
         stage="B", group="Commercial offer", order=545,
-        text="Which financial resources will fund this contract (cash, credit lines, other) and how much of each?",
+        text="Which financial resources will fund this contract?",
         answer_type="narrative", authority="confirmation", suggest=True,
     ),
     "tender_security_route": dict(
@@ -220,7 +226,76 @@ DECISIONS = {
     ),
 }
 
-STAGE_A_ALWAYS = ["bidder_structure", "eligibility_confirmed"]
+STAGE_A_ALWAYS = ["bidder_structure"]  # UX09: eligibility is asked only when the mandatory requirements were identified
+
+# ------------------------------------------------------------------ UX09 typed decision contract
+# Every decision has a structured response type (the control Studio and Your Office show and the validation applied),
+# the agent responsible, its downstream consumers and its blocking class. answer_type above stays the legacy display type.
+RESPONSE_TYPES = ("boolean", "declaration", "single", "multi", "person_ranked", "projects", "number", "money", "date", "duration",
+                  "personnel_commitments", "equipment_commitments", "financing", "upload", "confirm_value", "approval", "text")
+TYPED = {
+    "preparation_mandate": dict(response="single", agent="Studio", consumers=["AutoCompile scope"], blocking="processing"),
+    "price_boq": dict(response="single", agent="Commercial", consumers=["QS pricing"], blocking="processing"),
+    "bidder_structure": dict(response="single", agent="Company Intelligence", blocking="processing",
+                             consumers=["Form of Tender", "ELI-1.1 / ELI-1.2", "JV forms", "power of attorney", "compliance index"]),
+    "lots": dict(response="multi", agent="Tender Intelligence", blocking="processing",
+                 consumers=["lot allocation of personnel and equipment", "bid securities per lot", "Form of Tender"]),
+    "eligibility_confirmed": dict(response="single", agent="Examiner", blocking="processing", consumers=["qualification assessment"]),
+    "site_visit": dict(response="single", agent="Company Intelligence", blocking="release",
+                       consumers=["site visit certificate", "compliance index"]),
+    "jv_partner": dict(response="text", agent="Company Intelligence", blocking="release", consumers=["JV forms", "Form of Tender"]),
+    "authorised_representative": dict(response="person_ranked", agent="Company Intelligence", blocking="release",
+                                      consumers=["Form of Tender", "declarations", "power of attorney", "covering letter"]),
+    "power_of_attorney": dict(response="single", agent="Company Intelligence", blocking="release", consumers=["power of attorney"]),
+    "conflict_of_interest": dict(response="declaration", agent="Company Intelligence", blocking="release", legal=True,
+                                 consumers=["self-declaration forms", "Form of Tender"]),
+    "debarment": dict(response="boolean", agent="Company Intelligence", blocking="release", legal=True, consumers=["self-declaration forms"]),
+    "litigation": dict(response="declaration", agent="Company Intelligence", blocking="release", legal=True,
+                       consumers=["litigation history form", "self-declaration forms"]),
+    "addenda_acknowledged": dict(response="multi", agent="Tender Intelligence", blocking="release", consumers=["Form of Tender"]),
+    "key_personnel": dict(response="person_ranked", agent="Technical", blocking="release",
+                          consumers=["personnel schedule (PER-1)", "CV forms (PER-2)", "technical resource plan", "methodology",
+                                     "qualification assessment", "examiner", "working draft"]),
+    "equipment_commitment": dict(response="equipment_commitments", agent="Technical", blocking="release",
+                                 consumers=["equipment forms (EQU)", "technical deployment plan", "resource allocation",
+                                            "evidence requests", "examiner"]),
+    "completion_period": dict(response="confirm_value", agent="Technical", blocking="release",
+                              consumers=["Form of Tender", "work programme", "covering letter"]),
+    "subcontracting": dict(response="declaration", agent="Technical", blocking="release", consumers=["subcontractor schedule"]),
+    "current_workload": dict(response="declaration", agent="Company Intelligence", blocking="release",
+                             consumers=["current commitments form", "financial capacity"]),
+    "tender_price": dict(response="money", agent="Commercial", blocking="release",
+                         consumers=["Form of Tender", "covering letter", "tender security request"]),
+    "discount": dict(response="declaration", agent="Commercial", blocking="release", legal=True, consumers=["Form of Tender"]),
+    "bid_validity": dict(response="confirm_value", agent="Tender Intelligence", blocking="release", legal=True,
+                         consumers=["Form of Tender", "tender security request"]),
+    "technical_deviations": dict(response="declaration", agent="Technical", blocking="release", legal=True,
+                                 consumers=["Form of Tender", "technical proposal"]),
+    "experience_projects": dict(response="projects", agent="Company Intelligence", blocking="release",
+                                consumers=["general experience (EXP-4.1)", "specific experience (EXP-4.2)", "supporting evidence",
+                                           "qualification assessment", "compliance index", "working draft"]),
+    "personnel_commitment": dict(response="personnel_commitments", agent="Technical", blocking="release",
+                                 consumers=["personnel schedule (PER-1)", "CV forms (PER-2)", "technical resource plan"]),
+    "independent_determination": dict(response="single", agent="Company Intelligence", blocking="release", legal=True,
+                                      consumers=["certificate of independent tender determination"]),
+    "state_owned": dict(response="single", agent="Company Intelligence", blocking="release", legal=True, consumers=["ELI forms"]),
+    "commissions": dict(response="declaration", agent="Commercial", blocking="release", legal=True, consumers=["Form of Tender"]),
+    "discount_method": dict(response="text", agent="Commercial", blocking="release", legal=True, consumers=["Form of Tender"]),
+    "non_performance": dict(response="declaration", agent="Company Intelligence", blocking="release", legal=True,
+                            consumers=["CON-2 history of non-performing contracts"]),
+    "no_corrupt_practice": dict(response="single", agent="Company Intelligence", blocking="release", legal=True,
+                                consumers=["SD2 self-declaration"]),
+    "code_of_ethics": dict(response="single", agent="Company Intelligence", blocking="release", legal=True, consumers=["self-declarations"]),
+    "signatory_residence": dict(response="text", agent="Company Intelligence", blocking="release",
+                                consumers=["sworn self-declarations"]),
+    "financial_resources": dict(response="financing", agent="Commercial", blocking="release",
+                                consumers=["financial resources form (FIN-3.2)", "qualification assessment"]),
+    "tender_security_route": dict(response="single", agent="Commercial", blocking="release", consumers=["tender security request"]),
+    "tender_security_reference": dict(response="text", agent="Commercial", blocking="release", consumers=["tender security"]),
+}
+FINANCING = [("own_funds", "Own funds"), ("existing_facility", "Existing credit facility"), ("proposed_facility", "Proposed facility")]
+SOURCING = [("owned", "Owned"), ("hired", "Hired"), ("leased", "Leased"), ("unconfirmed", "Sourcing unconfirmed")]
+TIME_COMMITMENT = [("full_time", "Full-time"), ("part_time", "Part-time"), ("custom", "Custom")]
 
 # Form applicability values understood by the platform and the decision they depend on.
 APPLICABILITY = {

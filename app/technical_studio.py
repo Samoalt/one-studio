@@ -212,8 +212,21 @@ def context(s, job_id: int, org_id: int, fetch: bool = False) -> dict:
         if "max_completion_period" in tf else read_completion_period(s, tender.id)
     equipment_rows = [dict(subject=r.get("subject"), quantities=r.get("quantities"), label=r["label"]) for r in a["rows"]
                       if r.get("category") == "equipment" and r.get("quantities")]
+    # UX09: the customer's structured commitments (equipment sourcing per item, each person's appointment and time
+    # commitment) are part of what an approved proposal rests on: changing them marks the technical approval for re-check
+    # without regenerating anything (no AI). Absent for workspaces without structured commitments (fingerprints unchanged).
+    commitments = {}
+    eq = responses.get("equipment_commitment")
+    eq_st = (eq.detail or {}).get("structured") if eq is not None and isinstance(eq.detail, dict) else None
+    if isinstance(eq_st, dict) and eq_st.get("rows"):
+        commitments["equipment"] = [dict(item=x.get("item"), quantity=x.get("quantity"), sourcing=x.get("sourcing"), lots=x.get("lots") or [])
+                                    for x in eq_st["rows"]]
+    pc = responses.get("personnel_commitment")
+    pc_st = (pc.detail or {}).get("structured") if pc is not None and isinstance(pc.detail, dict) else None
+    if isinstance(pc_st, dict):
+        commitments["personnel"] = dict(default=pc_st.get("default"), people=pc_st.get("people") or {})
     return dict(job_id=job_id, company=company.name, tender=tender.title, tender_id=tender.id, boq=boq, qs=qsinfo,
-                equipment_rows=equipment_rows,
+                equipment_rows=equipment_rows, **({"commitments": commitments} if commitments else {}),
                 approved_qs=qsinfo["approved"], completion_period=period, completion_source=period_src,
                 closing=str(a["closing"]) if a["closing"] else None, resources=resources, requirements=uniq,
                 required_documents=sorted(docs | {"methodology", "programme"}), source_warnings=warnings)

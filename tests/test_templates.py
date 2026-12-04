@@ -183,6 +183,8 @@ def test_template_flow():
         f"q_{qb['non_performance'].id}": "none",
         f"q_{qb['litigation'].id}": "no",
         f"q_{qb['current_workload'].id}": "None",
+        # UX09: the signatory's residence is the customer's answer - never assumed from the company's office address
+        f"q_{qb['signatory_residence'].id}": "Nairobi, Kenya",
     })
     run_pending()
     a = _answers(jid)

@@ -46,6 +46,7 @@ async function ccRefresh(first) {
     LIVE = { id: v.project.id, title: v.project.title, company: v.project.company, status: v.project.status, steps: [], needs: [], messages: v.messages, tender: { status: v.project.tender_status }, intake: {}, scope: v.project.scope };
     if (first || !CCR || Date.now() - CC_RT > 20000) ccReadiness();
     ccPaint(first);
+    if (typeof dxLoad === 'function') dxLoad(first);
   } catch (e) { if (first) $('ccMain').innerHTML = `<div class="warn">${esc(e.message)}</div>`; }
   const busy = CC && CC.mode.processing;
   POLL = setTimeout(() => ccRefresh(false), busy ? 3000 : 15000);
@@ -73,7 +74,7 @@ function ccSidePaint() {
   const p = CC.progress, feed = $('ccFeed'); if (!feed) return;
   $('ccCount').textContent = `${p.done} / ${p.total} steps`;
   $('ccProg').style.width = `${Math.round(100 * p.done / Math.max(1, p.total))}%`;
-  $('ccStatus').textContent = CC.mode.processing ? `${CC.strip.active || 'Agents'} ${CC.strip.active === 1 ? 'agent' : 'agents'} working · dependencies respected` : CC.draft.state === 'available' ? 'Working draft available · review required' : { needs_you: 'Waiting for you', paused: 'Paused', ready: 'Working draft ready' }[CC.project.status] || 'Up to date';
+  $('ccStatus').textContent = CC.mode.processing ? `${CC.strip.active ? CC.strip.active + (CC.strip.active === 1 ? ' agent' : ' agents') : 'Agents'} working · dependencies respected` : CC.draft.state === 'available' ? 'Working draft available · review required' : { needs_you: 'Waiting for you', paused: 'Paused', ready: 'Working draft ready' }[CC.project.status] || 'Up to date';
   const atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40, top = feed.scrollTop, n = CC.narrative.length;
   if (feed.dataset.n === String(n) && feed.dataset.last === (CC.narrative[n - 1] || {}).at) return;   // nothing new: never disturb the reader
   feed.innerHTML = n ? CC.narrative.map(e => `<div class="cc-event ${e.tone}"><time>${esc(e.agent)} · ${ccTime(e.at)}</time><h3>${esc(e.title)}</h3>${e.detail ? `<p>${esc(e.detail)}</p>` : ''}</div>`).join('') : '<p class="muted">Studio\'s agents report here as they work. Activity stays visible while you review the workspace.</p>';
@@ -162,16 +163,20 @@ function ccActivity() {
 /* ------------------------------------------------------------------ Decisions */
 function ccAllDecisions() {
   const out = CC.decisions.slice(), r = CCR || {};
-  (r.missing || []).forEach(m => { const k = 'req:' + m.label; if (!out.some(d => d.key === k)) out.push({ key: k, kind: 'evidence', priority: 'release', title: `${m.label}: ${m.text}`, why: (m.needs || []).map(n => n.what).join('; '), agent: 'Company Intelligence', action: { type: 'upload', target: 'company_evidence' } }); });
+  (r.missing || []).forEach(m => { const k = 'req:' + m.label; if (!out.some(d => d.key === k)) out.push({ key: k, kind: 'evidence', priority: 'release', title: `${m.label}: ${m.short || m.text}${m.short && m.short.length < (m.text || '').length ? '…' : ''}`, why: `${m.text}${(m.needs || []).length ? ' — ' + m.needs.map(n => n.what + (n.why ? ' (' + n.why + ')' : '')).join('; ') : ''}`, agent: 'Company Intelligence', action: { type: 'upload', target: 'company_evidence' } }); });
   return out;
 }
 function ccDecisions() {
   const all = ccAllDecisions(), groups = ['decision', 'evidence', 'review', 'system'];
   if (!all.length) return `<h2 class="cc-section">Decisions and outstanding information</h2><div class="card"><p class="muted">Nothing needs you right now. Studio lists here every decision, document, review or recovery it needs, as soon as it needs it.</p></div>`;
-  return `<h2 class="cc-section">Decisions and outstanding information</h2><p class="muted">Customer decisions and information requests are kept apart from professional reviews and from Studio's own processing issues, which are never yours to solve. Complete diagnostics stay in Your Office.</p>${groups.map(g => { const list = all.filter(d => d.kind === g); return list.length ? `<h3 class="cc-sub ${CC_KIND[g][1]}">${CC_KIND[g][0]} <span class="cc-count quiet">${list.length}</span></h3><div class="cc-actions">${list.map(ccDecisionCard).join('')}</div>` : ''; }).join('')}`;
+  const typed = typeof dxGroups === 'function' && CCD && CCD_PID === active.id;
+  return `<h2 class="cc-section">Decisions and outstanding information</h2><p class="muted">Customer decisions and information requests are kept apart from professional reviews and from Studio's own processing issues, which are never yours to solve. Complete diagnostics stay in Your Office.</p>${groups.map(g => { const list = all.filter(d => d.kind === g && !(typed && g === 'decision' && ccAsk(d))); const head = typed && g === 'decision' ? dxGroups() : ''; return list.length || head ? `<h3 class="cc-sub ${CC_KIND[g][1]}">${CC_KIND[g][0]} <span class="cc-count quiet">${list.length + (typed && g === 'decision' ? CCD.open : 0)}</span></h3>${head}${list.length ? `<div class="cc-actions">${list.map(ccDecisionCard).join('')}</div>` : ''}` : ''; }).join('')}`;
 }
-function ccPriority(d) { return `<div class="cc-priority"><div><b class="${CC_KIND[d.kind][1]}">${esc(d.title)}</b><small>${esc(CC_PRIO[d.priority] || '')}${d.why ? ' · ' + esc(d.why) : ''}</small>${d.action.type === 'answer' ? ccAnswerControl(d) : ''}</div>${d.action.type !== 'answer' ? ccActionButton(d) : ''}</div>`; }
-function ccDecisionCard(d) { return `<div class="card cc-action"><span class="eyebrow ${CC_KIND[d.kind][1]}">${CC_KIND[d.kind][0]} · ${esc(CC_PRIO[d.priority] || '')}</span><h3>${esc(d.title)}</h3><p>${esc(d.why || '')}</p><small class="muted">${esc(d.agent)}</small><div class="controls">${d.action.type === 'answer' ? ccAnswerControl(d) : ccActionButton(d)}</div></div>`; }
+const ccAsk = d => d.action.type === 'answer' || d.action.type === 'decision';
+function ccTyped(d) { const c = d.action.type === 'decision' && typeof dxFind === 'function' ? dxFind(d.action.key) : null; return c ? dxControl(c) : d.action.legal ? '<p class="muted"><small>Loading the declaration…</small></p>' : ccAnswerControl(d); }
+function ccWhy(d) { const w = d.why || ''; return w.length > 220 ? `<details class="dx-why"><summary>${esc(w.slice(0, 200))}…</summary><p>${esc(w)}</p></details>` : esc(w); }
+function ccPriority(d) { return `<div class="cc-priority"><div><b class="${CC_KIND[d.kind][1]}">${esc(d.title)}</b><small>${esc(CC_PRIO[d.priority] || '')}${d.why && !ccAsk(d) ? ' · ' : ''}</small>${d.why && !ccAsk(d) ? `<small>${ccWhy(d)}</small>` : ''}${ccAsk(d) ? ccTyped(d) : ''}</div>${!ccAsk(d) ? ccActionButton(d) : ''}</div>`; }
+function ccDecisionCard(d) { return `<div class="card cc-action"><span class="eyebrow ${CC_KIND[d.kind][1]}">${CC_KIND[d.kind][0]} · ${esc(CC_PRIO[d.priority] || '')}</span><h3>${esc(d.title)}</h3>${ccAsk(d) && d.action.type === 'decision' ? '' : `<p>${ccWhy(d)}</p>`}<small class="muted">${esc(d.agent)}</small><div class="controls dx-host">${ccAsk(d) ? ccTyped(d) : ccActionButton(d)}</div></div>`; }
 function ccAnswerControl(d) {
   const a = d.action, opts = (a.options || []).map(o => Array.isArray(o) ? { value: o[0], label: o[1] } : o), id = `ccq${a.question}`;
   const field = opts.length ? `<select id="${id}" aria-label="${esc(d.title)}"><option value="">Choose…</option>${opts.map(o => `<option value="${esc(o.value)}">${esc(o.label ?? o.value)}</option>`).join('')}</select>` : a.answer_type === 'narrative' ? `<textarea id="${id}" rows="2" aria-label="${esc(d.title)}" placeholder="${esc(a.suggested || '')}"></textarea>` : `<input id="${id}" aria-label="${esc(d.title)}" placeholder="${esc(a.suggested || '')}">`;
@@ -312,7 +317,7 @@ async function ccResearch(action) {
 }
 async function ccUnresolved() {
   try {
-    const r = await API.get(`/api/v2/projects/${active.id}/commercial`), by = {};
+    const r = await API.get(`/api/v2/projects/${active.id}/commercial/agent`), by = {};
     r.lines.filter(x => !['existing_price', 'research_applied'].includes(x.category)).forEach(x => (by[x.label] = by[x.label] || []).push(x));
     modal(`<h2>Unresolved and proposed items</h2><p class="muted">Why each payable line is not yet priced from verified evidence. Nothing is priced by guesswork.</p>${Object.entries(by).map(([k, v]) => `<h3 class="cc-sub">${esc(k)} <span class="cc-count quiet">${v.length}</span></h3>${v.slice(0, 40).map(x => `<div class="cc-step"><b>${esc(x.item_id)}</b> <small class="muted">${esc(x.why || '')}</small></div>`).join('')}${v.length > 40 ? `<p class="muted">and ${v.length - 40} more in the QS workspace</p>` : ''}`).join('') || '<p class="muted">Nothing outstanding.</p>'}<div class="row"><span class="spacer"></span><button onclick="office('/jobs/${CC.project.job_id}/qs')">Open the QS workspace ↗</button><button onclick="closeModal()">Close</button></div>`);
   } catch (e) { fail(e); }

@@ -52,11 +52,15 @@ def test_command_centre_agents_narrative_decisions_and_deliverables_follow_the_r
     com = next(a for a in v["agents"] if a["key"] == "commercial")
     assert com["state"] == "not_applicable", com
     # a customer decision rises as an inline question and leaves the list once answered
-    qs = [d for d in v["decisions"] if d["action"]["type"] == "answer"]
+    qs = [d for d in v["decisions"] if d["action"]["type"] in ("answer", "decision")]  # UX09: typed decisions
     assert qs and qs[0]["kind"] == "decision"
     ans = {str(d["action"]["question"]): (d["action"]["options"][0]["value"] if d["action"]["options"] and isinstance(d["action"]["options"][0], dict)
                                           else d["action"]["options"][0][0] if d["action"]["options"] else "No") for d in qs}
-    assert client.post(f"/api/v2/projects/{pid}/answers", json={"answers": ans}).status_code == 200
+    # a legal declaration among them is refused without the customer's explicit confirmation (UX09), then recorded with it
+    legal = [d for d in qs if d["action"].get("legal")]
+    if legal:
+        assert client.post(f"/api/v2/projects/{pid}/answers", json={"answers": ans}).status_code == 422
+    assert client.post(f"/api/v2/projects/{pid}/answers", json={"answers": ans, "confirm": True}).status_code == 200
     v = _settle(pid, 14, until=lambda v: v["draft"]["state"] == "available")
     assert not [d for d in v["decisions"] if d["action"].get("question") in map(int, ans)]
     assert any(e["agent"] == "You" and e["title"].startswith("You answered") for e in v["narrative"])  # history preserved
@@ -192,7 +196,12 @@ def test_provider_credit_exhaustion_is_not_retried_keeps_completed_batches_and_r
     assert calls["n"] - before == 1                                                              # one document, one batch
     v = client.get(f"/api/v2/projects/{pid}/command").json()
     ca = next(a for a in v["agents"] if a["key"] == "company")
-    assert ca["state"] != "failed" and ca["timing"]["previous_attempts"][0]["outcome"] == "provider_unavailable"
+    assert ca["state"] != "failed"
+    # UX09: the recovered evidence refreshes this workspace's snapshot - the company agent's next operation re-checks only
+    # the unresolved company fields (the recovered ingestion's attempts are recorded on its task, asserted above)
+    with session_scope() as s:
+        jid = s.get(Project, pid).job_id
+        assert s.query(Task).filter(Task.job_id == jid, Task.kind == "prepare_followup").count() >= 1
 
 
 def test_instructions_act_only_when_explicit_and_supported():
@@ -244,9 +253,9 @@ def test_a_failed_technical_agent_is_never_restarted_in_a_loop(monkeypatch):
     v = _settle(pid, 8, until=lambda v: v["project"]["job_id"])
     for _ in range(3):
         v = client.get(f"/api/v2/projects/{pid}/command").json()
-        qs = [d for d in v["decisions"] if d["action"]["type"] == "answer"]
+        qs = [d for d in v["decisions"] if d["action"]["type"] in ("answer", "decision")]
         if qs:
-            client.post(f"/api/v2/projects/{pid}/answers", json={"answers": {str(d["action"]["question"]): (d["action"]["options"][0]["value"] if d["action"]["options"] and isinstance(d["action"]["options"][0], dict) else "No") for d in qs}})
+            client.post(f"/api/v2/projects/{pid}/answers", json={"confirm": True, "answers": {str(d["action"]["question"]): (d["action"]["options"][0]["value"] if d["action"]["options"] and isinstance(d["action"]["options"][0], dict) else "No") for d in qs}})
         _settle(pid, 6)
     jid = v["project"]["job_id"]
     with session_scope() as s:

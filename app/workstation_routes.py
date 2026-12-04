@@ -400,7 +400,8 @@ async def question_answer(request: Request, jid: int):
             if v not in (None, "", []):
                 answers[q.id] = v.strip() if isinstance(v, str) else v
     if answers:
-        prep.submit_responses(jid, answers)
+        prep.submit_responses(jid, answers, details=prep.office_confirmations(answers, bool(form.get("confirm_declarations")),
+                                                                              getattr(request.state, "user_email", None)))
     back = form.get("back") or f"/jobs/{jid}/questions"
     if not str(back).startswith("/") or str(back).startswith("//"):
         back = f"/jobs/{jid}/questions"

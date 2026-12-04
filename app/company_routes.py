@@ -611,10 +611,25 @@ def apply_declarations(cid: int) -> int:
                 value = (dec.detail or "Yes") if dec.answer == "yes" else ("None" if q.answer_type in ("narrative", "text") else "no")
                 if q.answer_type == "selection":
                     value = dec.answer
+                from .decisions import spec as _spec
+                detail = None
+                if _spec(q.question_key)["response"] in ("declaration", "boolean"):
+                    # UX09: the company's own declaration, made explicitly by a person (who and when kept), in the typed form
+                    typed = _spec(q.question_key)["response"]
+                    opts = {o["value"] for o in q.options or []}
+                    if typed == "boolean":
+                        value, structured = ("yes" if dec.answer == "yes" else "no"), dec.answer == "yes"
+                    elif dec.answer == "no":
+                        value, structured = ("none" if "none" in opts or not opts else "no"), dict(choice="none", details=None)
+                    else:
+                        value, structured = (dec.detail or "Yes"), dict(choice="yes", details=dec.detail)
+                    detail = dict(structured=structured, response=typed, answered_by=dec.answered_by,
+                                  confirmation=dict(by=dec.answered_by, source=f"company declaration v{dec.version}",
+                                                    at=dec.answered_at.isoformat() if dec.answered_at else None))
                 prev = resp.get(q.question_key)
                 if prev is None or (prev.respondent == "declaration" and prev.value != value):
-                    plan.append((j.id, q.id, value))
-    for jid, qid, value in plan:
-        submit_responses(jid, {qid: value}, respondent="declaration")
+                    plan.append((j.id, q.id, value, detail))
+    for jid, qid, value, detail in plan:
+        submit_responses(jid, {qid: value}, respondent="declaration", details={qid: detail} if detail else None)
         done += 1
     return done

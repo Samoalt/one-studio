@@ -426,6 +426,17 @@ def after_task(task) -> None:
             ids = [x for (x,) in q.filter(Project.company_id == pl["company_id"])]
         else:
             ids = []
+    with session_scope() as s:
+        done = task.kind == "ingest_company" and (s.get(Task, task.id).status if task.id else None) == "completed"
+    if done and pl.get("company_id"):
+        # UX09: new company evidence (a CV for a nomination, a certificate, a lease) refreshes the Studio workspaces of that
+        # company: their snapshot moves to the latest Company Master and only the unresolved company fields are re-checked
+        from . import preparation as prep
+        with session_scope() as s:
+            stale = [j.id for p_, j in s.query(Project, Job).join(Job, Project.job_id == Job.id).filter(Project.company_id == pl["company_id"])
+                     if j.company_master_version < (s.get(Company, j.company_id).master_version or 0)]
+        for jid in stale:
+            prep.refresh_company_snapshot(jid)
     for pid in ids:
         try:
             advance(pid)

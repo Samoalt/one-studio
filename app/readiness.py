@@ -217,12 +217,13 @@ def assessment(s, job, plan: dict) -> dict:
     for i in items:
         outs = i.get("outputs") or []
         if outs and all(o["state"] in ("ready", "proposed") for o in outs):
-            sat.append(dict(label=i["label"], text=i["text"][:140], how="; ".join(o["title"] for o in outs[:3])[:200]))
+            sat.append(dict(label=i["label"], text=i["text"], short=i["text"][:140], how="; ".join(o["title"] for o in outs[:3])))
         cust = [o for o in outs if o["state"] == "customer"]
         if cust and (i.get("stage") in ("mandatory", "qualification", "eligibility", "preliminary") or
                      any(o["kind"] == "original" for o in cust)):
-            missing.append(dict(label=i["label"], text=i["text"][:140], stage=i.get("stage"),
-                                needs=[dict(what=o["title"], why=(o.get("why") or "")[:160]) for o in cust[:4]]))
+            # UX09: the requirement in full (the list shows a short form and expands to the whole wording)
+            missing.append(dict(label=i["label"], text=i["text"], short=i["text"][:140], stage=i.get("stage"),
+                                needs=[dict(what=o["title"], why=o.get("why") or "") for o in cust[:4]]))
         if any(o["state"] == "system" for o in outs):
             studio.append(i["label"])
     try:

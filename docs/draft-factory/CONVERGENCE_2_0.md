@@ -987,3 +987,44 @@ Every unresolved line carries a category and its reason.
 
 **Tests.** `tests/test_zcom09_commercial.py` (6) and `services/qs-boq/tests/test_offload_market_com09.py` (3) use a
 deterministic research fixture: no web, no OpenAI, no cost.
+
+## 29. UX09 – Intelligent customer decisions and canonical commitments
+
+Studio now asks evidence-backed, typed decisions instead of a generic questionnaire. The full audit, schema, logic,
+propagation matrix and limitations are in `UX09_INTEGRATION_MATRIX.md`.
+
+**Decision contract.** `app/decisions.py` is a deterministic layer over the existing `Question` and `Response` records
+and the C02 commitment register:
+- `catalogue.TYPED` gives every decision a response type, agent, consumers, blocking class and legal flag;
+- `Response.detail` holds the structured answer and the explicit confirmation;
+- `Question.meta` records duplicates, aliases and "nominate later".
+
+**What the customer gets.**
+- Personnel are ranked against the role's actual criteria; witnesses, auditors and other external parties are never offered.
+- New personnel can be nominated, and stay provisional until evidenced.
+- Projects are chosen from a multi-select that shows the qualification arithmetic. Individual and unverified experience never counts, and a JV contract counts at the company's share.
+- All required equipment can be committed in one action, with owned, hired, leased and unconfirmed kept distinct.
+- Personnel commitments can be confirmed in bulk, with individual overrides. The appointment and the construction period stay distinct.
+- Declarations are answered yes / no / declare details, with explicit confirmation required in Studio, in the legacy answer API and through a confirmation box in Your Office.
+- Values Studio identified are confirmed with their sources.
+- Duplicate questions are merged (one answer serves every wording); unidentified criteria, JV evidence when bidding independently, and the provisional tender amount are not asked.
+- Requirement texts are shown in full.
+- The company office address is no longer proposed as the signatory's residence.
+
+**Answer once, refresh only what is affected.** Answers propagate to:
+- PER-1 and PER-2;
+- EXP-4.1 (general) and EXP-4.2(a) (specific);
+- EQU and the equipment schedule;
+- commitments, the technical context and the evidence register.
+
+Only the affected fields are refreshed. A signatory or project change re-prices nothing and regenerates no programme. A
+commitment change marks the technical approval for re-check, without running any AI. New evidence refreshes the
+company's Studio workspaces.
+
+**Also corrected.**
+- COM09's `GET /api/v2/projects/{pid}/commercial` shadowed the existing commercial read used by `live.js`; it is now `/commercial/agent`.
+- The side panel read "Agents agents working" while no agent was counted.
+
+**Tests and walkthrough.**
+- Tests: `tests/test_zux09_decisions.py` (12 tests, deterministic synthetic fixtures, no AI).
+- Browser walkthrough: `scripts/ux09_walkthrough.py`.

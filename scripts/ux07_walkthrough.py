@@ -36,10 +36,10 @@ def settle(pid, n=10):
 def answer_all(pid):
     for _ in range(6):
         v = c.get(f"/api/v2/projects/{pid}/command").json()
-        qs = [d for d in v["decisions"] if d["action"]["type"] == "answer"]
+        qs = [d for d in v["decisions"] if d["action"]["type"] in ("answer", "decision")]
         if not qs: break
         ans = {str(d["action"]["question"]): (d["action"]["options"][0]["value"] if d["action"]["options"] and isinstance(d["action"]["options"][0], dict) else "No") for d in qs}
-        c.post(f"/api/v2/projects/{pid}/answers", json={"answers": ans}); settle(pid, 3)
+        c.post(f"/api/v2/projects/{pid}/answers", json={"answers": ans, "confirm": True}); settle(pid, 3)
 if SEED:
     tender = open(f"{FIX}/tender.txt", "rb").read(); prof = open(f"{FIX}/company_profile.txt", "rb").read(); cr12 = open(f"{FIX}/cr12.txt", "rb").read()
     # completed: a working draft, a synthetic priced run and technical revision for the outputs

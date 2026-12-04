@@ -45,9 +45,9 @@ def proj(title, company):
     for _ in range(8): run_pending()
     for _ in range(6):
         v = c.get(f"/api/v2/projects/{pid}/command").json()
-        qq = [d for d in v["decisions"] if d["action"]["type"] == "answer"]
+        qq = [d for d in v["decisions"] if d["action"]["type"] in ("answer", "decision")]
         if not qq: break
-        c.post(f"/api/v2/projects/{pid}/answers", json={"answers": {str(d["action"]["question"]): (d["action"]["options"][0]["value"] if d["action"]["options"] and isinstance(d["action"]["options"][0], dict) else "No") for d in qq}})
+        c.post(f"/api/v2/projects/{pid}/answers", json={"confirm": True, "answers": {str(d["action"]["question"]): (d["action"]["options"][0]["value"] if d["action"]["options"] and isinstance(d["action"]["options"][0], dict) else "No") for d in qq}})
         for _ in range(3): run_pending()
     with session_scope() as s:
         p = s.get(Project, pid); return pid, p.job_id, p.tender_id

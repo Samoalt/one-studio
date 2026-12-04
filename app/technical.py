@@ -43,12 +43,15 @@ def digest(x) -> str:
 def basis(ctx: dict) -> dict:
     """What an approved proposal rests on: the priced bill, the resources and their availability and selection, the
     requirements' wording and the contract period. Evidence statuses elsewhere in the workspace do not touch it."""
-    return dict(boq=[(b["id"], b.get("qty"), b.get("unit"), b.get("amount"), b.get("kind"), b.get("description")) for b in ctx.get("boq") or []],
-                equipment=[(r.get("label"), json.dumps(r.get("quantities"), sort_keys=True)) for r in ctx.get("equipment_rows") or []],
-                resources=[(r["id"], r.get("capacity"), r.get("claimed"), r.get("evidenced"), r.get("owned"), r.get("hired"),
-                            r.get("selected"), r.get("role"), r.get("evidence")) for r in ctx.get("resources") or []],
-                requirements=[(r["id"], r.get("text")) for r in ctx.get("requirements") or []],
-                completion=ctx.get("completion_period"), approved_qs=ctx.get("approved_qs"))
+    b = dict(boq=[(b["id"], b.get("qty"), b.get("unit"), b.get("amount"), b.get("kind"), b.get("description")) for b in ctx.get("boq") or []],
+             equipment=[(r.get("label"), json.dumps(r.get("quantities"), sort_keys=True)) for r in ctx.get("equipment_rows") or []],
+             resources=[(r["id"], r.get("capacity"), r.get("claimed"), r.get("evidenced"), r.get("owned"), r.get("hired"),
+                         r.get("selected"), r.get("role"), r.get("evidence")) for r in ctx.get("resources") or []],
+             requirements=[(r["id"], r.get("text")) for r in ctx.get("requirements") or []],
+             completion=ctx.get("completion_period"), approved_qs=ctx.get("approved_qs"))
+    if ctx.get("commitments"):  # UX09: only when the customer recorded structured commitments (older fingerprints unchanged)
+        b["commitments"] = json.dumps(ctx["commitments"], sort_keys=True, default=str)
+    return b
 
 
 def num(x, label, minimum=0.0) -> float:

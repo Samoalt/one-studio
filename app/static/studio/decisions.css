@@ -1,0 +1,51 @@
+/* UX09 — typed customer decisions in Studio (dark Studio and light, the established tokens and contrast pairs) */
+.dx{display:grid;gap:8px;margin-top:6px;width:100%}
+.dx-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.dx-req summary,.dx-others summary,.dx-done summary,.dx-proj details summary,.dx-erow details summary,.dx-why summary{cursor:pointer;color:var(--ink-soft);font-size:13px}
+.dx-req p,.dx-why p{margin:6px 0;font-size:13px;color:var(--ink);white-space:pre-wrap}
+.dx-rec{margin:0;font-size:13px;color:var(--ink)}
+.dx-note{margin:0;font-size:13px;padding:6px 10px;border-radius:var(--r-md);border:1px solid var(--line-control);background:var(--surface-muted);color:var(--ink)}
+.dx-note.attn{border-color:var(--attention);background:var(--attention-bg);color:var(--attention)}
+.dx-note.err{border-color:var(--error);background:var(--error-bg);color:var(--error)}
+.dx-conflict{font-size:13px;padding:8px 10px;border:1px solid var(--attention);background:var(--attention-bg);color:var(--attention);border-radius:var(--r-md)}
+.dx-conflict small{display:block;color:var(--ink)}
+.dx-next{margin:0;color:var(--ink-muted)}
+.dx-choices,.dx-multi,.dx-people{display:grid;gap:6px}
+.dx-choice,.dx-person{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line-control);border-radius:var(--r-md);background:var(--surface);color:var(--ink);cursor:pointer}
+.dx-choice small{display:block;width:100%}
+.dx-choice em,.dx-proj em{font-style:normal;font-size:12px;color:var(--live);margin-left:6px}
+.dx-choice input,.dx-person input,.dx-pick input{margin-top:3px;accent-color:var(--focus)}
+.dx-person>div{flex:1;min-width:0}.dx-person b{color:var(--ink)}
+.dx-checks{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.dx-chk{font-size:11.5px;border:1px solid var(--line-control);border-radius:12px;padding:1px 8px;color:var(--ink-soft);background:var(--surface-muted)}
+.dx-chk.ok{color:var(--ink);border-color:var(--pass-mark);background:var(--surface)}
+.dx-chk.err{color:var(--error);border-color:var(--error);background:var(--error-bg)}
+.dx-chk.attn{color:var(--attention);border-color:var(--attention);background:var(--attention-bg)}
+.dx-warn{display:block;color:var(--attention);font-size:12.5px;margin-top:3px}
+.dx-crit,.dx-ext{margin:0;font-size:12.5px}
+.dx-legal{display:flex;gap:8px;align-items:flex-start;font-size:13px;color:var(--ink);padding:8px 10px;border:1px dashed var(--attention);border-radius:var(--r-md)}
+.dx-search{width:100%;margin:4px 0}
+.dx-bulk{padding:10px 12px;border:1px solid var(--live-line);background:var(--live-bg);border-radius:var(--r-md);display:grid;gap:6px}
+.dx-bulk p{margin:0;color:var(--ink)}.dx-bulk small{color:var(--ink-soft)}.dx-bulk button{justify-self:start}
+.dx-ctable,.dx-etable,.dx-projects{display:grid;gap:6px}
+.dx-crow,.dx-erow{display:grid;grid-template-columns:minmax(160px,1.4fr) 1fr 1fr auto;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line-control);border-radius:var(--r-md);background:var(--surface)}
+.dx-crow small,.dx-erow small{display:block;color:var(--ink-muted)}.dx-crow .dx-warn,.dx-erow .dx-warn{grid-column:1/-1;color:var(--attention)}
+.dx-crow select,.dx-crow input,.dx-erow select,.dx-erow input{width:100%}
+.dx-erow details p{margin:4px 0;font-size:12.5px;color:var(--ink)}
+.dx-proj{display:grid;grid-template-columns:28px 1fr;gap:8px;padding:10px;border:1px solid var(--line-control);border-radius:var(--r-md);background:var(--surface)}
+.dx-proj.off{border-style:dashed}.dx-proj small{display:block;margin-top:2px}.dx-proj p{margin:4px 0;font-size:12.5px;color:var(--ink)}
+.dx-projrow{gap:8px;margin-top:6px;flex-wrap:wrap}
+.dx-metrics{margin:4px 0}
+.dx-frow{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:6px;margin-bottom:6px}
+.dx-card{margin:0}.dx-card h3{font-size:15px;margin:0 0 4px;color:var(--ink)}
+.dx-list{display:grid;gap:10px;margin-bottom:14px}
+.dx-done{margin:10px 0}
+.dx-host{display:block}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media (max-width:760px){
+  .dx-crow,.dx-erow{grid-template-columns:1fr}
+  .dx-frow{grid-template-columns:1fr}
+  .dx-choice,.dx-person{padding:10px}
+  .dx .controls button{flex:1 1 100%}
+}
+.dx-person .cc-pill,.dx-proj .cc-pill{display:inline-block;width:auto;vertical-align:baseline}
