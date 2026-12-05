@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_ui.html" import ic, chip, thumb %}
 {% from "office/_bits.html" import bid_chip %}
+{% from "office/_contribution.html" import contribution %}
 {% block title %}{{ c.name }}{% endblock %}
 {% block crumbs %}<a href="/companies">My companies</a> / <b>{{ c.name }}</b>{% endblock %}
 {% block body %}
@@ -10,6 +11,7 @@
   <div class="acts">
     {% if me.role != 'viewer' %}<button class="btn secondary" onclick="document.getElementById('up').showModal()">{{ ic('upload') }} Upload documents</button>
     <button class="btn secondary" onclick="document.getElementById('edit').showModal()">{{ ic('pen') }} Edit company</button>{% endif %}
+    <a class="btn secondary" href="/companies/{{ c.id }}/organogram">Organogram</a>
     <a class="btn" href="/companies/{{ c.id }}/master">Company Master {{ ic('arrow','sm') }}</a></div></div>
 {% if busy %}<div class="notice info">{{ ic('refresh') }}<div><b>Studio is reading new documents.</b> {% for t in tasks if t.status in ('pending','running') %}{{ t.progress or 'Queued' }}{% endfor %} Live progress is shown in the Studio panel; the result appears here when it finishes.</div></div>{% endif %}
 {% for t in tasks if t.status == 'failed' %}<div class="notice bad">{{ ic('alert') }}<div><b>Studio could not finish reading the documents</b> (processing problem, not missing information). {{ (t.error or '')[:200] }}</div></div>{% endfor %}
@@ -21,6 +23,9 @@
     <small>{% if key == 'declarations' %}{{ n }} of 8 answered{% elif key == 'execution' %}{{ n }} authorised representative{{ '' if n == 1 else 's' }}{% else %}{{ n }} record{{ '' if n == 1 else 's' }}{% if types %} · {{ nd }} document{{ '' if nd == 1 else 's' }}{% endif %}{% endif %}</small></a>
 {% endfor %}
 </div>
+
+{% if contribs %}<div class="panel" style="margin-top:20px"><div class="panel-head"><h2>What your latest documents added</h2><span class="sub">Recorded when each document was read · open a line to inspect the source pages</span></div><div class="panel-body">
+{% for x in contribs %}{{ contribution(x.doc, x.c) }}{% endfor %}</div></div>{% endif %}
 
 <div class="cols" style="margin-top:20px">
 <div>

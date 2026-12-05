@@ -300,3 +300,15 @@ a.o-org:hover{background:var(--surface-muted)}
 @media (max-width:720px){details.agent-dock{left:10px!important;right:10px!important;bottom:10px!important;width:auto!important}
 details.agent-dock:not([open]) > summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 body{padding-bottom:64px}}
+
+/* CI10: what each document added */
+details.contrib{border-top:1px solid var(--line);padding:10px 0}
+details.contrib:first-child{border-top:0}
+details.contrib > summary{cursor:pointer;color:var(--ink)}
+.contrib-body{padding:8px 0 4px 18px;display:grid;gap:6px}
+.contrib-body .eyebrow{margin-top:6px}
+.contrib-rec{color:var(--ink)}
+.contrib-cov{display:flex;flex-wrap:wrap;gap:6px 14px;color:var(--ink)}
+.contrib .flag{color:var(--review-fg)}
+.org-canvas{overflow:auto;background:#fff;color:#141414;border-radius:8px}
+.org-canvas svg{display:block;max-width:none;height:auto}

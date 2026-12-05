@@ -1,0 +1,186 @@
+{
+  "before": {
+    "Tipper truck": {
+      "required": 3,
+      "claimed": 2,
+      "evidenced": 0,
+      "inventory": 2,
+      "compatible": 2,
+      "unknown": 0,
+      "incompatible": 0,
+      "purchased": 0,
+      "shortfall": 1
+    },
+    "Generator 100 kVA": {
+      "required": 1,
+      "claimed": 0,
+      "evidenced": 0,
+      "inventory": 4,
+      "compatible": 0,
+      "unknown": 0,
+      "incompatible": 4,
+      "purchased": 0,
+      "shortfall": 1
+    },
+    "Generator": {
+      "required": 2,
+      "claimed": 4,
+      "evidenced": 0,
+      "inventory": 4,
+      "compatible": 4,
+      "unknown": 0,
+      "incompatible": 0,
+      "purchased": 0,
+      "shortfall": 0
+    },
+    "Concrete mixer": {
+      "required": 2,
+      "claimed": 2,
+      "evidenced": 0,
+      "inventory": 2,
+      "compatible": 2,
+      "unknown": 0,
+      "incompatible": 0,
+      "purchased": 0,
+      "shortfall": 0
+    },
+    "Water bowser": {
+      "required": 1,
+      "claimed": 1,
+      "evidenced": 0,
+      "inventory": 1,
+      "compatible": 1,
+      "unknown": 0,
+      "incompatible": 0,
+      "purchased": 0,
+      "shortfall": 0
+    }
+  },
+  "after": {
+    "Tipper truck": {
+      "required": 3,
+      "claimed": 2,
+      "evidenced": 2,
+      "inventory": 2,
+      "compatible": 2,
+      "unknown": 0,
+      "incompatible": 0,
+      "purchased": 0,
+      "shortfall": 1
+    },
+    "Generator 100 kVA": {
+      "required": 1,
+      "claimed": 0,
+      "evidenced": 0,
+      "inventory": 4,
+      "compatible": 0,
+      "unknown": 0,
+      "incompatible": 4,
+      "purchased": 0,
+      "shortfall": 1
+    },
+    "Generator": {
+      "required": 2,
+      "claimed": 4,
+      "evidenced": 0,
+      "inventory": 4,
+      "compatible": 4,
+      "unknown": 0,
+      "incompatible": 0,
+      "purchased": 0,
+      "shortfall": 0
+    },
+    "Concrete mixer": {
+      "required": 2,
+      "claimed": 2,
+      "evidenced": 0,
+      "inventory": 2,
+      "compatible": 2,
+      "unknown": 0,
+      "incompatible": 0,
+      "purchased": 1,
+      "shortfall": 0
+    },
+    "Water bowser": {
+      "required": 1,
+      "claimed": 1,
+      "evidenced": 0,
+      "inventory": 1,
+      "compatible": 1,
+      "unknown": 0,
+      "incompatible": 0,
+      "purchased": 0,
+      "shortfall": 0
+    }
+  },
+  "equipment_decision": 200,
+  "project_organogram": {
+    "boxes": 6,
+    "connectors": 5,
+    "overlaps": 0,
+    "outside": 0,
+    "width": 760,
+    "positions": 5,
+    "confirmed": 2,
+    "provisional": 1,
+    "vacant": 2
+  },
+  "company_organogram": {
+    "boxes": 5,
+    "connectors": 4,
+    "overlaps": 0,
+    "outside": 0,
+    "width": 760,
+    "people": 4,
+    "proposed_lines": 2
+  },
+  "compiled": [
+    {
+      "kind": "technical",
+      "title": "Project organogram",
+      "key": "technical-organogram",
+      "source": {
+        "producer": "technical",
+        "organogram": "f631c47c5e19aa0f",
+        "positions": 5,
+        "confirmed": 2,
+        "provisional": 1,
+        "vacant": 2
+      },
+      "pdf_bytes": 9415
+    }
+  ],
+  "compiled_files": [
+    "editable/project-organogram.svg",
+    "editable/specialist-grand-summary.docx",
+    "editable/specialist-resources.docx",
+    "review/commercial-reconciliation.json",
+    "review/specialist-fin-3.1-review.docx",
+    "review/specialist-fin-3.2-review.docx",
+    "review/specialist-risk-register-review.docx"
+  ],
+  "1-company-contributions": {
+    "contrast": [],
+    "errors": []
+  },
+  "2-company-organogram": {
+    "contrast": [],
+    "errors": []
+  },
+  "3-project-organogram-technical": {
+    "contrast": [],
+    "errors": []
+  },
+  "4-company-mobile": {
+    "contrast": [],
+    "errors": []
+  },
+  "5-studio-equipment-decision-dark": {
+    "contrast": [],
+    "errors": []
+  },
+  "5-studio-equipment-decision-light": {
+    "contrast": [],
+    "errors": []
+  }
+}

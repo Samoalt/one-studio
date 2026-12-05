@@ -7,6 +7,7 @@ documents). Adding or correcting a record here writes a CompanyFact like extract
 import io
 import re
 from datetime import date, datetime, timezone
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -278,8 +279,12 @@ def profile(request: Request, cid: int, msg: str = "", err: str = ""):
         tasks = [t for t in s.query(Task).filter(Task.kind == "ingest_company").order_by(Task.id.desc()).limit(40).all() if (t.payload or {}).get("company_id") == cid][:3]
         busy = any(t.status in ("pending", "running") for t in tasks)
         dups = [d for d in office.duplicate_candidates(s, request.state.org_id) if d["kind"] == "company" and any(u == f"/companies/{cid}" for u, _ in d["links"])]
+        # CI10: what the latest documents actually added (recorded when they were read, never estimated)
+        contribs = [dict(doc=d, c=(d.ingest or {})["contribution"]) for d in
+                    s.query(Document).filter_by(owner_type="company", owner_id=cid).order_by(Document.id.desc()).limit(40).all()
+                    if (d.ingest or {}).get("contribution")][:6]
         return render(request, "office/company.html", c=c, sm=sm, docs=docs, core=core, counts=counts, cats=CATEGORIES, bids=bids,
-                      logo=logo_of(s, c), tasks=tasks, busy=busy, refresh=busy, dups=dups, msg=msg, err=err)
+                      logo=logo_of(s, c), tasks=tasks, busy=busy, refresh=busy, dups=dups, msg=msg, err=err, contribs=contribs)
 
 
 @router.get("/companies/{cid}/c/{cat}")
@@ -633,3 +638,104 @@ def apply_declarations(cid: int) -> int:
         submit_responses(jid, {qid: value}, respondent="declaration", details={qid: detail} if detail else None)
         done += 1
     return done
+
+
+# ------------------------------------------------------------------ CI10: the company organogram (Company Master)
+def _set_person_fact(s, c, entity_name: str, attribute: str, value: str, who: str):
+    """A person's role / department / reporting line, entered or corrected here: a manual, verified fact; the previous
+    value is superseded (kept in the history), never rewritten."""
+    v = _bump(s, c)
+    from . import kgraph
+    for f in s.query(CompanyFact).filter_by(company_id=c.id, superseded_in=None, entity_type="person", attribute=attribute).all():
+        if kgraph.norm(f.entity_name) == kgraph.norm(entity_name):
+            f.superseded_in = v
+    if value.strip():
+        s.add(CompanyFact(company_id=c.id, version=v, entity_type="person", entity_name=entity_name[:300], attribute=attribute,
+                          value=value.strip()[:300], method="manual", review_status="verified",
+                          excerpt=f"Organogram: entered by {who} on {date.today():%d %b %Y}"))
+
+
+@router.get("/companies/{cid}/organogram")
+def company_organogram_page(request: Request, cid: int, msg: str = "", err: str = ""):
+    from . import organogram as og
+    with session_scope() as s:
+        c = company_or_404(s, request, cid)
+        tree = og.company(s, cid)
+        svg = og.render(tree)
+        docs = [d for d in s.query(Document).filter_by(owner_type="company", owner_id=cid).all()
+                if re.search(r"organ[io]gram|organi[sz]ation(al)?\s+(chart|structure)", (d.filename or "") + " " + " ".join((d.pages or [])[:3])[:4000], re.I)]
+        return render(request, "office/organogram.html", c=c, tree=tree, svg=svg, people=tree["people"], originals=docs, msg=msg, err=err)
+
+
+@router.get("/companies/{cid}/organogram.svg")
+def company_organogram_svg(request: Request, cid: int):
+    from fastapi.responses import Response as R
+    from . import organogram as og
+    with session_scope() as s:
+        company_or_404(s, request, cid)
+        return R(og.render(og.company(s, cid)), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/companies/{cid}/organogram.pdf")
+def company_organogram_pdf(request: Request, cid: int):
+    from fastapi.responses import Response as R
+    from . import organogram as og
+    with session_scope() as s:
+        c = company_or_404(s, request, cid)
+        data = og.pdf(og.company(s, cid))
+        name = re.sub(r"[^A-Za-z0-9]+", "-", c.name).strip("-")[:60] or "company"
+    return R(data, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}-organogram.pdf"'})
+
+
+@router.post("/companies/{cid}/organogram/line")
+def company_organogram_line(request: Request, cid: int, person: str = Form(...), reports_to: str = Form(""),
+                            role: str = Form(None), department: str = Form(None)):
+    """Edit one person's place in the structure: reporting line (empty: reports to the company), role, department."""
+    if request.state.role == "viewer":
+        raise HTTPException(403)
+    with session_scope() as s:
+        c = company_or_404(s, request, cid)
+        from . import organogram as og
+        names = {p["name"] for p in og.company(s, cid)["people"]}
+        if person not in names:
+            raise HTTPException(422, "Choose a person from the company's records")
+        if reports_to and (reports_to not in names or reports_to == person):
+            return RedirectResponse(f"/companies/{cid}/organogram?err=" + quote("A person reports to someone else in the records"), status_code=303)
+        _set_person_fact(s, c, person, "reports_to", reports_to, actor(request))
+        if role and role.strip():
+            _set_person_fact(s, c, person, "role", role, actor(request))
+        if department and department.strip():
+            _set_person_fact(s, c, person, "department", department, actor(request))
+    _after_company_change(cid)
+    return RedirectResponse(f"/companies/{cid}/organogram?msg=" + quote(f"Saved: {person}'s place in the organogram"), status_code=303)
+
+
+@router.post("/companies/{cid}/organogram/confirm")
+def company_organogram_confirm(request: Request, cid: int, fact_id: int = Form(...)):
+    """Confirm a reporting line read from a document (it stays linked to its source page)."""
+    if request.state.role == "viewer":
+        raise HTTPException(403)
+    with session_scope() as s:
+        company_or_404(s, request, cid)
+        f = s.get(CompanyFact, fact_id)
+        if not f or f.company_id != cid or f.attribute != "reports_to":
+            raise HTTPException(404)
+        f.review_status = "verified"
+    return RedirectResponse(f"/companies/{cid}/organogram?msg=" + quote("Reporting line confirmed"), status_code=303)
+
+
+@router.post("/companies/{cid}/organogram/vacancy")
+def company_organogram_vacancy(request: Request, cid: int, role: str = Form(...), department: str = Form(""), reports_to: str = Form("")):
+    if request.state.role == "viewer":
+        raise HTTPException(403)
+    role = role.strip()
+    if not role:
+        raise HTTPException(422, "Give the position")
+    with session_scope() as s:
+        c = company_or_404(s, request, cid)
+        name = f"Vacant — {role}"[:300]
+        for a, v in (("role", role), ("engagement", "vacancy"), ("department", department), ("reports_to", reports_to)):
+            if v.strip():
+                _set_person_fact(s, c, name, a, v, actor(request))
+    _after_company_change(cid)
+    return RedirectResponse(f"/companies/{cid}/organogram?msg=" + quote(f"Vacancy added: {role}"), status_code=303)

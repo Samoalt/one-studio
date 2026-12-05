@@ -29,7 +29,7 @@
   <span class="small muted">{% if not c.boq %}No bill of quantities read from the tender yet: the work packages come from it. Drafting reads it; pricing is not needed first.{% elif c.qs.source == 'structural' %}Bill: read from the tender, not priced yet (costs follow once priced) · contract period: {{ c.completion_period or 'not read from the tender' }}{% else %}Bill: QS run {{ c.qs.run_id }}{{ ' (approved)' if c.qs.approved else ' (not approved yet)' }} · contract period: {{ c.completion_period or 'not read from the tender' }}{% endif %}</span>
 </div>
 
-<div class="tabs">{% for k, l in [('overview','Studio needs your help'),('programme','Programme'),('packages','Work packages'),('documents','Documents'),('resources','Resources'),('requirements','Requirements'),('settings','Calendar')] %}<a href="?tab={{k}}" class="{{ 'on' if tab == k }}">{{ l }}</a>{% endfor %}</div>
+<div class="tabs">{% for k, l in [('overview','Studio needs your help'),('programme','Programme'),('packages','Work packages'),('documents','Documents'),('resources','Resources'),('organogram','Organogram'),('requirements','Requirements'),('settings','Calendar')] %}<a href="?tab={{k}}" class="{{ 'on' if tab == k }}">{{ l }}</a>{% endfor %}</div>
 
 {% if tab == 'overview' %}
 <div class="card"><h2 style="margin-top:0">Studio needs your help with</h2>
@@ -98,6 +98,13 @@ function step(id,d){const i=document.getElementById('d_'+id);i.value=Math.max(0,
 <div class="card"><table><tr><th>Id</th><th>Resource</th><th>Type</th><th>For this tender</th><th class="n">Claimed</th><th class="n">Owned</th><th class="n">Hired</th><th>Units</th></tr>
 {% for x in c.resources %}<tr class="small"><td><code>{{ x.id }}</code></td><td>{{ x.name }}</td><td>{{ x.kind }}</td><td>{{ x.selected or x.role or '' }}</td><td style="text-align:right">{{ x.claimed if x.claimed is not none else '' }}</td><td style="text-align:right">{{ x.owned if x.kind == 'equipment' else '' }}</td><td style="text-align:right">{{ x.hired if x.kind == 'equipment' else '' }}</td><td class="muted">{{ (x.plates or [])|join(', ') }}{% for e in x.evidence_rejected or [] %}<div class="q-missing">{{ e }}</div>{% endfor %}</td></tr>{% endfor %}</table>
 <p class="small muted">From the Company Master. Equipment is planned against the evidenced quantity (logbooks, vehicle records, hire agreements); a claimed quantity without evidence is flagged.</p></div>
+{% endif %}
+
+{% if tab == 'organogram' %}
+<div class="card"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Project organogram</h2>
+<span><a class="btn secondary sm" href="/jobs/{{ job.id }}/organogram.pdf" target="_blank">PDF</a> <a class="btn secondary sm" href="/companies/{{ job.company_id }}/organogram">Company organogram</a></span></div>
+<p class="small muted">The positions this tender requires, with the people nominated for them (confirmed and provisional kept distinct) and the vacancies still to fill. It is redrawn from the current nominations and commitments, and placed in the compiled tender. Your company's own organogram is separate.</p>
+<div class="org-canvas" style="overflow:auto;background:#fff;color:#141414"><img src="/jobs/{{ job.id }}/organogram.svg" alt="Project organogram" style="max-width:none"></div></div>
 {% endif %}
 
 {% if tab == 'requirements' %}

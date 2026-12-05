@@ -533,6 +533,20 @@ def specialist_inputs(jid,org,data):
         if gantt:
             place.append(dict(kind='technical',title='Programme bar chart',key='technical-gantt',pdf=gantt,
                               source={'technical_revision':row.revision,'producer':'specialist'}))
+        # CI10: the project organogram (Technical Agent deliverable): the tender's required positions with the people
+        # committed to them, drawn from the current commitments at compile time. The company's own organogram stays a
+        # separate company document (its original is evidence, never replaced or re-stamped).
+        try:
+            from . import organogram as og
+            with session_scope() as s:
+                tree=og.project(s,s.get(Job,jid))
+            if tree['positions']:
+                place.append(dict(kind='technical',title='Project organogram',key='technical-organogram',pdf=og.pdf(tree),
+                                  source={'producer':'technical','organogram':og.fingerprint(tree),'positions':tree['positions'],
+                                          'confirmed':tree['confirmed'],'provisional':tree['provisional'],'vacant':tree['vacant']}))
+                files['editable/project-organogram.svg']=og.render(tree).encode()
+        except Exception as e:  # noqa: BLE001
+            files['review/organogram-error.txt']=f'Project organogram unavailable: {e}'.encode()
         for key,title in (('procurement','Procurement schedule — long-lead items'),('equipment-deployment','Equipment deployment schedule')):
             c=content.get(key)
             if works and c and (c.get('items')):

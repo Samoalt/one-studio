@@ -1261,6 +1261,31 @@ def technical_page(request: Request, jid: int, msg: str = "", err: str = "", tab
                     docs=ts.eng.DOCUMENTS)
 
 
+def _project_organogram(request, jid: int):
+    from . import organogram as og
+    with session_scope() as s:
+        job = s.get(Job, jid)
+        c = s.get(Company, job.company_id) if job else None
+        if not job or not c or c.org_id != request.state.org_id:
+            raise HTTPException(404)
+        return og.project(s, job)
+
+
+@app.get("/jobs/{jid}/organogram.svg")
+def project_organogram_svg(request: Request, jid: int):
+    """CI10: the project organogram (Technical Agent deliverable), drawn from the current commitments - it changes when
+    a nomination or commitment changes, with no regeneration step."""
+    from . import organogram as og
+    return Raw(og.render(_project_organogram(request, jid)), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/jobs/{jid}/organogram.pdf")
+def project_organogram_pdf(request: Request, jid: int):
+    from . import organogram as og
+    return Raw(og.pdf(_project_organogram(request, jid)), media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="project-{jid}-organogram.pdf"'})
+
+
 @app.post("/jobs/{jid}/technical/save")
 async def technical_save(request: Request, jid: int):
     form = dict(await request.form())

@@ -320,9 +320,15 @@ def equipment_register(ctx: Ctx, rows_committed: list[dict] | None = None) -> li
     for r in ctx.evidence().get("rows") or []:
         if r.get("category") == "equipment" and r.get("subject"):
             q = r.get("quantities") or {}
+            em = r.get("equipment_match") or {}
+            # CI10: inventory (everything of the type) and specification-compatible units are separate numbers
             reqs.append(dict(item=r["subject"], spec=" ".join(str(r.get("text") or "").split()), required=q.get("required"),
-                             inventory=q.get("claimed"), evidenced=q.get("evidenced"), page=r.get("page"), key=r.get("key"),
-                             matched=r.get("selected") or [], status=r.get("status")))
+                             inventory=q.get("inventory", q.get("claimed")), compatible=q.get("compatible", q.get("claimed")),
+                             evidenced=q.get("evidenced"), purchased=q.get("purchased"), unknown=q.get("unknown"),
+                             incompatible=q.get("incompatible"), summary=em.get("summary"),
+                             mismatch=[f"{x['units']} × {x['name']}: {x['why']}" for x in (em.get("incompatible") or []) + (em.get("unknown") or [])],
+                             conflicts=[c["note"] for c in em.get("conflicts") or []],
+                             page=r.get("page"), key=r.get("key"), matched=r.get("selected") or [], status=r.get("status")))
     try:
         from .instances import required_instances
         for k, label in required_instances(ctx.s, ctx.job, ctx.tf).get("EQU", []):
@@ -371,12 +377,30 @@ def commit_all_equipment(register: list[dict], lots: list | None = None) -> list
             rows += r.get("committed") or []
             continue
         need = int(r.get("required") or 1)
-        own = min(need, int(r.get("inventory") or 0))
+        own = min(need, int(r.get("compatible", r.get("inventory")) or 0))  # only units that meet the specification
         if own:
             rows.append(dict(item=r["item"], quantity=own, sourcing="owned", availability="available", lots=list(lots or [])))
         if need - own > 0:
             rows.append(dict(item=r["item"], quantity=need - own, sourcing="unconfirmed", availability="to be confirmed", lots=list(lots or [])))
     return rows
+
+
+def equipment_lot_conflicts(register: list[dict]) -> list[str]:
+    """CI10: the same owned units committed to more than one lot at once - more owned units committed across the lots
+    than the company has that meet the specification. Lots may run at different times: flagged for review, not refused."""
+    out = []
+    for r in register:
+        rows = [x for x in r.get("committed") or [] if x.get("sourcing") == "owned"]
+        lots = {tuple(sorted(x.get("lots") or [])) for x in rows}
+        if len(lots) < 2:
+            continue
+        owned = sum(int(x.get("quantity") or 0) for x in rows)
+        have = int(r.get("compatible", r.get("inventory")) or 0)
+        if owned > have:
+            out.append(f"{r['item']}: {owned} owned units committed across lots "
+                       f"({'; '.join(', '.join(l) or 'all lots' for l in sorted(lots))}) but {have} on record meet the specification - "
+                       "the same units cannot serve two lots at once; confirm the lots run at different times or source the rest")
+    return out
 
 
 def equipment_text(rows: list[dict]) -> str:
@@ -491,6 +515,7 @@ def contract(key: str, ctx: Ctx) -> dict:
         rows = ((reading or {}).get("structured") or {}).get("rows") if r is not None else None
         c["register"] = equipment_register(ctx, rows)
         c["proposal"] = commit_all_equipment(c["register"], ctx.lots_selected)
+        c["lot_conflicts"] = equipment_lot_conflicts(c["register"])
         if not c["register"] and applies:
             applies, why_na = False, "No equipment requirement was identified in the tender"
     elif t == "personnel_commitments":
@@ -755,8 +780,11 @@ def validate(c: dict, payload: dict) -> tuple[object, dict]:
             r = reg.get(re.sub(r"\W+", " ", x["item"].lower()).strip())
             if r and x["sourcing"] == "owned" and r.get("inventory") is not None:
                 owned = sum(y["quantity"] for y in rows if y["item"] == x["item"] and y["sourcing"] == "owned")
-                if owned > int(r["inventory"] or 0):
-                    raise Invalid(f"{x['item']}: {owned} committed as owned but {r['inventory'] or 0} on record - mark the rest hired, "
+                have = int(r.get("compatible", r["inventory"]) or 0)
+                if owned > have:
+                    more = (f" ({r['inventory']} of this type on record, {have} meeting the specification)"
+                            if (r.get("inventory") or 0) > have else "")
+                    raise Invalid(f"{x['item']}: {owned} committed as owned but {have} on record{more} - mark the rest hired, "
                                   "leased or unconfirmed, or add the equipment to your records")
         return equipment_text(rows), dict(rows=rows)
     if t == "personnel_commitments":

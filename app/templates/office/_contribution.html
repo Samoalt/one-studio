@@ -1,0 +1,24 @@
+{# CI10: one document's recorded contribution - actual records only, each linked to the page it came from #}
+{% macro contribution(d, c) %}
+<details class="contrib">
+  <summary><b>{{ d.filename }}</b>
+    <span class="small muted">· {{ c.new_facts }} new fact{{ '' if c.new_facts == 1 else 's' }}{% set nr = c.new_records.values()|map('length')|sum %}{% set er = c.enriched_records.values()|map('length')|sum %}{% if nr %} · {{ nr }} new record{{ '' if nr == 1 else 's' }}{% endif %}{% if er %} · {{ er }} enriched{% endif %}{% if c.duplicates %} · {{ c.duplicates }} already known{% endif %}{% if c.conflicts %} · <span class="flag">{{ c.conflicts|length }} conflict{{ '' if c.conflicts|length == 1 else 's' }}</span>{% endif %}{% if c.unreadable_pages %} · <span class="flag">{{ c.unreadable_pages|length }} page{{ '' if c.unreadable_pages|length == 1 else 's' }} unreadable</span>{% endif %}</span></summary>
+  <div class="contrib-body small">
+    {% if c.nothing_recovered %}<div class="notice warn">Nothing could be read from this document: its pages are scanned images and visual reading recovered no text. Upload a clearer copy or a text PDF.</div>{% endif %}
+    {% for label, bucket in [('New records', c.new_records), ('Existing records enriched', c.enriched_records)] %}{% if bucket %}
+    <div class="eyebrow">{{ label }}</div>
+    {% for kind, items in bucket.items() %}{% for it in items %}<div class="contrib-rec"><span class="tag">{{ kind.replace('_', ' ') }}</span> <b>{{ it.name }}</b>:
+      {% for f in it.facts %}<a href="/documents/{{ d.id }}/source" data-view data-page="{{ f.page or 1 }}" data-hl="{{ f.value[:60] }}" data-title="{{ d.filename }}">{{ f.attribute.replace('_', ' ') }} {{ f.value }}{% if f.page %} (p{{ f.page }}){% endif %}</a>{{ ' · ' if not loop.last }}{% endfor %}</div>{% endfor %}{% endfor %}
+    {% endif %}{% endfor %}
+    {% if c.conflicts %}<div class="eyebrow">Conflicts to review</div>{% for k in c.conflicts %}<div class="contrib-rec">{{ k.entity }} — {{ k.attribute.replace('_', ' ') }}: <b>{{ k.value }}</b>{% if k.page %} (p{{ k.page }}){% endif %}</div>{% endfor %}{% endif %}
+    {% if c.unreadable_pages %}<div class="eyebrow">Pages not read</div>{% for p, why in c.unreadable_pages.items() %}<div class="contrib-rec"><a href="/documents/{{ d.id }}/source" data-view data-page="{{ p }}" data-title="{{ d.filename }}">Page {{ p }}</a>: {{ why }}</div>{% endfor %}{% endif %}
+    {% if c.failed_pages %}<div class="eyebrow">Pages that could not be processed</div>{% for p, why in c.failed_pages.items() %}<div class="contrib-rec">Page {{ p }}: {{ why[:160] }}</div>{% endfor %}{% endif %}
+    {% for j in c.jobs %}{% set moved = j.categories.items()|selectattr('1.before', 'ne', none)|list %}
+    <div class="eyebrow">Tender coverage · workspace {{ j.job_id }}</div>
+    <div class="contrib-cov">{% for k, v in j.categories.items() %}<span>{{ k|capitalize }} {{ v.before }}→<b>{{ v.after }}</b>/{{ v.total }}</span>{% endfor %}</div>
+    {% for item, e in j.equipment.items() %}<div class="contrib-rec">{{ item }}: {% for k in ('inventory', 'compatible', 'evidenced', 'purchased') %}{% if e.after.get(k) is not none %}{{ k }} {{ e.before.get(k, 0) or 0 }}→<b>{{ e.after.get(k) }}</b>{{ ' · ' if not loop.last }}{% endif %}{% endfor %} (required {{ e.after.required }})</div>{% endfor %}
+    {% if j.gaps %}<div class="muted">Remaining gaps: {% for g in j.gaps[:6] %}{{ g.label }}{{ '; ' if not loop.last }}{% endfor %}{% if j.gaps|length > 6 %} and {{ j.gaps|length - 6 }} more{% endif %}</div>{% endif %}
+    {% endfor %}
+  </div>
+</details>
+{% endmacro %}

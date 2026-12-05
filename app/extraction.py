@@ -8,7 +8,7 @@ from .db import session_scope
 from .documents import extract_text, page_batches, render_batch
 from .models import Company, CompanyFact, Document, Field, Form, Tender, TenderFact
 
-PROMPT_VERSION = "2.1.1"
+PROMPT_VERSION = "2.2.0"
 
 # ---------------------------------------------------------------- Company Master
 
@@ -23,10 +23,18 @@ Rules:
 - Use snake_case attributes. Common ones:
   company: legal_name, trading_name, registration_number, incorporation_date, kra_pin, physical_address, postal_address,
            email, telephone, website, nca_category, nca_registration_number, agpo_category, number_of_employees
-  person: role, qualification, years_experience, professional_registration, nationality, id_number, phone, email
+  person: role, qualification, years_experience, professional_registration, nationality, id_number, phone, email,
+          department, reports_to (only when the document shows the line, e.g. an organisation chart), engagement
+          (employee / external specialist / vacancy)
   shareholder: shares_held, share_percentage, nationality
   project: client, contract_value, currency, start_year, completion_year, location, scope, status, role
-  equipment: quantity, ownership, capacity, model, year
+  equipment: quantity, ownership, capacity (with its unit, e.g. "5 m3", "45 kVA", "10 tonnes payload"), tare_weight,
+             manufacturer, model, category, registration_number, serial_number, engine_number, chassis_number,
+             purchaser, supplier, acquisition_date, invoice_number, year, evidence_type (logbook / registration certificate /
+             invoice / receipt / asset register / hire agreement / lease agreement / equipment schedule / specification)
+  Equipment: one entity per asset where the document identifies it (registration, serial or engine number), named with
+  make, type and that number ("TATA LPK 1613 Tipper KBX 123A"); otherwise the type with its size ("Concrete mixer 0.3 m3").
+  Extract EVERY item of a multi-item invoice, register or schedule. Never treat a tare or unladen weight as a capacity.
   certificate: certificate_number, issuer, issue_date, expiry_date
   financial_period: turnover, net_profit, total_assets, current_assets, current_liabilities, net_worth, currency, audited
 - value_type: text, number, money, date, percentage, boolean.
@@ -132,35 +140,128 @@ def _norm(v: str) -> str:
     return re.sub(r"\s+", " ", (v or "").strip().lower())
 
 
+# CI10: one structured call returns at most ~32k output tokens - about 250-290 facts with their excerpts. A dense
+# register page set can need more: an answer near this size is treated as possibly cut short and its pages are read
+# again in smaller groups; an answer that is not valid JSON (cut off mid-way) is split the same way.
+FACT_SATURATION = 200
+SPLIT_DEPTH = 3
+
+
+def _parts(batch: list, depth: int) -> list[tuple[list, int]]:
+    """A batch read again in two halves: by pages, or a single long page by its text (the page number is kept so
+    excerpts are still checked against that page)."""
+    if len(batch) > 1:
+        h = len(batch) // 2
+        return [(batch[:h], depth + 1), (batch[h:], depth + 1)]
+    d, p, t = batch[0]
+    if len(t) < 2000:
+        return []
+    cut = t.rfind("\n", 0, len(t) // 2)
+    cut = cut if cut > len(t) // 4 else len(t) // 2
+    return [([(d, p, t[:cut])], depth + 1), ([(d, p, t[cut:])], depth + 1)]
+
+
 def ingest_company(company_id: int, task_id: int | None = None, progress=None) -> dict:
+    """Read the company's new documents into the Company Master (CI10: persistent and incremental).
+
+    - only documents not yet read; within a document only the pages not yet stored (a stopped run resumes)
+    - each batch's facts are stored as soon as the batch is read: a later failure never loses them
+    - new facts enrich the master: what is already known is never replaced, removed or reset; repeats are counted
+      as duplicates against the document that repeated them
+    - a batch that fails or comes back cut short is read again in smaller parts; a page that still fails is recorded
+      against its document (never silently dropped) and the run carries on with the other pages
+    - scanned pages nothing could be read from are recorded as unreadable (documents.extract_text)
+    """
     with session_scope() as s:
         docs = s.query(Document).filter_by(owner_type="company", owner_id=company_id).all()
-        pending = [d.id for d in docs if d.status != "facts_extracted"]
+        pending = [d.id for d in docs if d.status not in ("facts_extracted", "facts_partial", "unreadable")]
     if not pending:
-        return {"new_facts": 0, "message": "No new documents"}
+        return {"new_facts": 0, "message": "No new documents", "documents": {}}
 
+    unreadable_files = []
     for i, did in enumerate(pending):
         if progress:
             progress(f"Reading document {i + 1} of {len(pending)}")
-        extract_text(did)
+        try:
+            extract_text(did)
+        except Exception as e:  # noqa: BLE001 - CI10: one unreadable file never stops the others being read
+            unreadable_files.append(did)
+            with session_scope() as s:
+                d = s.get(Document, did)
+                d.status, d.error = "unreadable", f"The file could not be opened: {str(e)[:200]}"
+    pending = [d for d in pending if d not in unreadable_files]
+    if not pending:
+        return {"new_facts": 0, "message": "No readable new documents", "documents": []}
 
     with session_scope() as s:
         company = s.get(Company, company_id)
         new_version = company.master_version + 1
         existing = s.query(CompanyFact).filter_by(company_id=company_id, superseded_in=None).all()
         seen = {(f.entity_type, _norm(f.entity_name), f.attribute, _norm(f.value)) for f in existing}
-        pages = []
+        pages, state = [], {}
         for did in pending:
             d = s.get(Document, did)
-            pages += [(d.id, n + 1, t) for n, t in enumerate(d.pages or []) if t.strip()]
-
-    extracted, rejected = [], 0
+            st = dict(d.ingest or {})
+            done = set(st.get("done_pages") or [])
+            st.setdefault("new_fact_ids", [])
+            st.setdefault("duplicates", 0)
+            st.setdefault("rejected", 0)
+            st["failed_pages"] = {}
+            state[did] = st
+            pages += [(d.id, n + 1, t) for n, t in enumerate(d.pages or []) if t.strip() and (n + 1) not in done]
+        legal_known = [x.value for x in existing if x.entity_type == "company" and x.attribute == "legal_name"]
     page_text = {(d, p): t for d, p, t in pages}
-    batches = list(page_batches(pages))
-    done_pages, interrupted = set(), None
-    for i, batch in enumerate(batches):
+    queue = [(b, 0) for b in page_batches(pages)]
+    total, calls, added, rejected = len(queue), 0, 0, 0
+    interrupted = None
+
+    def store(batch, facts):
+        """Facts of one read batch go into the Company Master at once (CI10: completed batches survive)."""
+        nonlocal added
+        legal = legal_known + [f["value"] for f in facts if f["entity_type"] == "company" and f["attribute"] == "legal_name"]
+        with session_scope() as s:
+            cname = s.get(Company, company_id).name
+            if legal:
+                counts: dict = {}
+                for v in legal:
+                    counts.setdefault(canon_company(v), []).append(v)
+                group = max(counts.values(), key=len)
+                # official spelling: the most frequent exact form, preferring capitals as registries print them
+                cname = max(set(group), key=lambda v: (group.count(v), sum(c.isupper() for c in v)))
+            new = []
+            for f in facts:
+                if f["entity_type"] == "company":  # every 'company' fact belongs to ONE company entity
+                    f["entity_name"] = cname
+                key = (f["entity_type"], _norm(f["entity_name"]), f["attribute"], _norm(f["value"]))
+                if key in seen:
+                    state[f["document_id"]]["duplicates"] += 1
+                    continue
+                seen.add(key)
+                cf = CompanyFact(
+                    company_id=company_id, version=new_version, entity_type=f["entity_type"][:60],
+                    entity_name=f["entity_name"][:300], attribute=f["attribute"][:120], value=str(f["value"]),
+                    value_type=f.get("value_type") or "text", unit=f.get("unit"), document_id=f["document_id"],
+                    page=f.get("page"), excerpt=(f.get("excerpt") or "")[:500], effective_date=f.get("effective_date"),
+                    verified_quote=True)
+                s.add(cf)
+                new.append(cf)
+            s.flush()
+            for cf in new:
+                state[cf.document_id]["new_fact_ids"].append(cf.id)
+            added += len(new)
+            if new:
+                s.get(Company, company_id).master_version = new_version
+            for did in {d for d, _, _ in batch}:
+                st = state[did]
+                st["done_pages"] = sorted(set(st.get("done_pages") or []) | {p for d, p, _ in batch if d == did})
+                s.get(Document, did).ingest = dict(st)
+            legal_known.extend(f["value"] for f in facts if f["entity_type"] == "company" and f["attribute"] == "legal_name")
+
+    while queue:
+        batch, depth = queue.pop(0)
+        calls += 1
         if progress:
-            progress(f"Extracting facts: batch {i + 1} of {len(batches)}")
+            progress(f"Extracting facts: batch {calls} of {total}")
         try:
             out = llm.call(
                 name="company_facts", version=PROMPT_VERSION, system=COMPANY_SYSTEM, user=render_batch(batch),
@@ -168,51 +269,38 @@ def ingest_company(company_id: int, task_id: int | None = None, progress=None) -
             )
         except llm.ProviderUnavailable as e:
             # UX07: the processing service stopped (exhausted credit, rejected key): the batches already extracted are
-            # kept and their documents marked read, so recovery reads only what was not finished - never a paid repeat
+            # kept and their pages marked read, so recovery reads only what was not finished - never a paid repeat
             interrupted = e
             break
-        done_pages |= {(d, p) for d, p, _ in batch}
+        except llm.LLMError as e:
+            # CI10: usually an answer cut off by the output limit (a dense register); read the batch again in parts
+            parts = _parts(batch, depth) if depth < SPLIT_DEPTH else []
+            if parts:
+                queue[0:0] = parts
+                total += len(parts)
+                continue
+            for d, p, _ in batch:
+                state[d]["failed_pages"][str(p)] = str(e)[:200]
+            continue
+        facts = out.get("facts", [])
+        if len(facts) >= FACT_SATURATION and depth < SPLIT_DEPTH:
+            parts = _parts(batch, depth)
+            if parts:  # the answer may have been cut short: keep what came back and read the pages again in parts
+                queue[0:0] = parts
+                total += len(parts)
         valid_docs = {d for d, _, _ in batch}
-        for f in out.get("facts", []):
+        good = []
+        for f in facts:
             if f.get("document_id") not in valid_docs or not str(f.get("value", "")).strip():
                 continue
             if not verify_excerpt(page_text, f.get("document_id"), f.get("page"), f.get("excerpt")):
                 rejected += 1  # quote not found on the cited page: withheld, never stored
+                state[f["document_id"]]["rejected"] += 1
                 continue
-            extracted.append(f)
+            good.append(f)
+        store(batch, good)
 
-    # Entity matching: every 'company' fact belongs to ONE company entity, whatever spelling the document used.
     with session_scope() as s:
-        cname = s.get(Company, company_id).name
-        legal = [f["value"] for f in extracted if f["entity_type"] == "company" and f["attribute"] == "legal_name"]
-        legal += [x.value for x in s.query(CompanyFact).filter_by(company_id=company_id, attribute="legal_name", superseded_in=None).all()]
-    if legal:
-        counts: dict = {}
-        for v in legal:
-            counts.setdefault(canon_company(v), []).append(v)
-        group = max(counts.values(), key=len)
-        # official spelling: the most frequent exact form, preferring capitals as registries print them
-        cname = max(set(group), key=lambda v: (group.count(v), sum(c.isupper() for c in v)))
-    for f in extracted:
-        if f["entity_type"] == "company":
-            f["entity_name"] = cname
-
-    added = 0
-    with session_scope() as s:
-        for f in extracted:
-            key = (f["entity_type"], _norm(f["entity_name"]), f["attribute"], _norm(f["value"]))
-            if key in seen:
-                continue
-            seen.add(key)
-            s.add(CompanyFact(
-                company_id=company_id, version=new_version, entity_type=f["entity_type"][:60],
-                entity_name=f["entity_name"][:300], attribute=f["attribute"][:120], value=str(f["value"]),
-                value_type=f.get("value_type") or "text", unit=f.get("unit"), document_id=f["document_id"],
-                page=f.get("page"), excerpt=(f.get("excerpt") or "")[:500], effective_date=f.get("effective_date"),
-                verified_quote=True,
-            ))
-            added += 1
-        s.flush()
         # Preserve conflicting evidence rather than overwrite: flag single-valued attributes with several values.
         live = s.query(CompanyFact).filter_by(company_id=company_id, superseded_in=None).all()
         groups: dict = {}
@@ -224,16 +312,25 @@ def ingest_company(company_id: int, task_id: int | None = None, progress=None) -
                 for x in fs:
                     x.review_status = "conflicting"
         company = s.get(Company, company_id)
-        company.master_version = new_version
         legal = next((f.value for f in live if f.entity_type == "company" and f.attribute == "legal_name"), None)
         if legal and (company.name.lower().startswith("new company") or company.name == "New company"):
             company.name = legal
         for did in pending:
-            if interrupted is None or all((did, n) in done_pages for d_, n, _ in pages if d_ == did):
-                s.get(Document, did).status = "facts_extracted"
+            d = s.get(Document, did)
+            st = state[did]
+            want = {n + 1 for n, t in enumerate(d.pages or []) if t.strip()}
+            done = set(st.get("done_pages") or [])
+            if want - done - {int(p) for p in st["failed_pages"]}:
+                continue  # stopped before these pages: the next run reads only them
+            d.status = "facts_partial" if st["failed_pages"] else "facts_extracted"
+            d.error = (f"{len(st['failed_pages'])} page(s) could not be read: " + next(iter(st["failed_pages"].values()))) \
+                if st["failed_pages"] else None
+            d.ingest = dict(st)
     if interrupted is not None:
         raise interrupted
-    return {"new_facts": added, "rejected_unverified": rejected, "master_version": new_version}
+    with session_scope() as s:
+        mv = s.get(Company, company_id).master_version
+    return {"new_facts": added, "rejected_unverified": rejected, "master_version": mv, "documents": pending}
 
 
 # ---------------------------------------------------------------- Tender Master

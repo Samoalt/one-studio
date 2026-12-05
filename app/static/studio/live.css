@@ -39,3 +39,6 @@ body.entry-mode #agent-root,body:has(#officeFrame:not([hidden])) #agent-root{dis
 details.agent-dock:not([open]) > summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 body{padding-bottom:64px}}
 @media (max-width:720px){.composer .row{flex-wrap:wrap;gap:8px}.composer .row .spacer{display:none}.composer .row button{flex:1 1 auto}}
+/* CI10: the project organogram preview - the drawing keeps its white print background in both themes */
+.org-preview{overflow:auto;background:#fff;color:#141414;border-radius:8px;padding:8px;margin-top:8px}
+.org-preview img{display:block;max-width:none;height:auto}

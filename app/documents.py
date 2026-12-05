@@ -61,6 +61,8 @@ def _transcribe_page(page, scope: str, scope_id: int) -> str:
                     cost_usd=((u.prompt_tokens if u else 0) / 1e6 * settings.price_in_light
                               + (u.completion_tokens if u else 0) / 1e6 * settings.price_out_light),
                     duration_ms=int((time.time() - t0) * 1000)))
+    if not text.strip():
+        return ""  # CI10: nothing recovered is recorded as an unreadable page, never as a successful transcription
     return "[transcribed from scan]\n" + text
 
 
@@ -72,6 +74,7 @@ def extract_text(document_id: int) -> None:
         path, name, owner_type, owner_id = d.path, d.filename.lower(), d.owner_type, d.owner_id
 
     pages: list[str] = []
+    unreadable: dict[int, str] = {}  # CI10: scanned pages nothing could be read from (page number -> why), never silent
     if name.endswith(".docx"):
         import docx
 
@@ -90,13 +93,21 @@ def extract_text(document_id: int) -> None:
         pages = [p for p in text.split("\f")] if "\f" in text else [text[i:i + 3000] for i in range(0, max(len(text), 1), 3000)]
     else:
         pdf = pymupdf.open(path)
-        for page in pdf:
+        for n, page in enumerate(pdf, 1):
             t = page.get_text("text") or ""
             if len(t.strip()) < SCANNED_MIN_CHARS:
+                why = None
                 try:
-                    t = _transcribe_page(page, owner_type, owner_id) or t
-                except Exception as e:  # keep going; page marked unreadable
-                    t = f"[unreadable scanned page: {e}]"
+                    v = _transcribe_page(page, owner_type, owner_id)
+                    if v:
+                        t = v
+                    elif page.get_images():
+                        why = ("scanned image: the visual reading recovered no text" if settings.llm_provider == "openai"
+                               and settings.openai_api_key else "scanned image: visual reading is not available here")
+                except Exception as e:  # keep going; the page is recorded as unreadable, never passed on as text
+                    why = f"scanned image could not be read: {str(e)[:160]}"
+                if why and len(t.strip()) < SCANNED_MIN_CHARS:
+                    unreadable[n] = why
             pages.append(t)
 
     with session_scope() as s:
@@ -104,6 +115,8 @@ def extract_text(document_id: int) -> None:
         d.pages = pages
         d.page_count = len(pages)
         d.status = "extracted"
+        if unreadable:
+            d.ingest = dict(d.ingest or {}, unreadable_pages={str(k): v for k, v in unreadable.items()})
 
 
 def page_batches(pages: list[tuple[int, int, str]], max_chars: int | None = None):

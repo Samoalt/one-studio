@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% from "_ui.html" import ic %}
+{% block title %}Organogram · {{ c.name }}{% endblock %}
+{% block crumbs %}<a href="/companies">My companies</a> / <a href="/companies/{{ c.id }}">{{ c.name }}</a> / <b>Organogram</b>{% endblock %}
+{% block body %}
+{% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}{% if err %}<div class="notice bad">{{ err }}</div>{% endif %}
+<div class="page-head"><div><div class="eyebrow">Company Master</div><h1>Company organogram</h1>
+  <p>Drawn from your records: each person's role, department and reporting line. Lines read from a document are proposals until you confirm them. Tender project organograms are built separately, in each tender's Technical proposal.</p></div>
+  <div class="acts"><a class="btn secondary" href="/companies/{{ c.id }}/organogram.pdf" target="_blank">{{ ic('download') }} PDF</a></div></div>
+<div class="panel"><div class="panel-body org-canvas">{{ svg|safe }}</div></div>
+{% if originals %}<div class="panel"><div class="panel-head"><h2>Your original organogram</h2><span class="sub">Kept as evidence, unchanged</span></div><div class="panel-body small">
+{% for d in originals %}<a href="/documents/{{ d.id }}/source" data-view data-title="{{ d.filename }}">{{ d.filename }}</a>{{ ' · ' if not loop.last }}{% endfor %}</div></div>{% endif %}
+{% if tree.proposed %}<div class="panel"><div class="panel-head"><h2>Reporting lines to confirm</h2><span class="sub">Read from your documents</span></div><div class="panel-body small">
+{% for x in tree.proposed %}{% set p = (people|selectattr('id', 'equalto', x.child)|first) %}<form method="post" action="/companies/{{ c.id }}/organogram/confirm" class="row" style="gap:8px;margin:4px 0">
+<span><b>{{ p.name }}</b> reports to <b>{{ p.reports_to_name }}</b>{% if p.source %} — <a href="/documents/{{ p.source.document_id }}/source" data-view data-page="{{ p.source.page or 1 }}" data-hl="{{ p.reports_to_name[:60] }}" data-title="Source">source p{{ p.source.page }}</a>{% endif %}</span>
+<input type="hidden" name="fact_id" value="{{ p.reports_to_fact }}">{% if me.role != 'viewer' %}<button class="btn sm secondary">Confirm</button>{% endif %}</form>{% endfor %}</div></div>{% endif %}
+{% if me.role != 'viewer' %}
+<div class="cols">
+<div class="panel"><div class="panel-head"><h2>Edit a person's place</h2></div><div class="panel-body">
+<form method="post" action="/companies/{{ c.id }}/organogram/line" style="display:flex;flex-direction:column;gap:12px">
+  <label class="small">Person<select name="person">{% for p in people %}<option>{{ p.name }}</option>{% endfor %}</select></label>
+  <label class="small">Reports to<select name="reports_to"><option value="">The company (top of the structure)</option>{% for p in people %}<option>{{ p.name }}</option>{% endfor %}</select></label>
+  <label class="small">Role<input type="text" name="role" placeholder="Leave as recorded"></label>
+  <label class="small">Department<input type="text" name="department" placeholder="Leave as recorded"></label>
+  <button class="btn">Save</button></form></div></div>
+<div class="panel"><div class="panel-head"><h2>Add a vacancy</h2></div><div class="panel-body">
+<form method="post" action="/companies/{{ c.id }}/organogram/vacancy" style="display:flex;flex-direction:column;gap:12px">
+  <label class="small">Position<input type="text" name="role" required></label>
+  <label class="small">Department<input type="text" name="department"></label>
+  <label class="small">Reports to<select name="reports_to"><option value="">The company</option>{% for p in people %}<option>{{ p.name }}</option>{% endfor %}</select></label>
+  <button class="btn secondary">Add vacancy</button></form></div></div>
+</div>{% endif %}
+{% endblock %}

@@ -510,6 +510,20 @@ def confirmed_units(s, company_id: int) -> dict:
     return latest
 
 
+_REG_CACHE: dict = {}
+
+
+def _equipment_register(s, company_id: int, facts) -> dict:
+    """One register per assessment (the same facts list object), not one per equipment row."""
+    from . import equipment as eqp
+    k = (company_id, tuple(f.id for f in facts if f.entity_type == "equipment"), tuple(sorted(
+        (f.id, f.review_status, f.superseded_in) for f in facts if f.entity_type == "equipment")))
+    if k not in _REG_CACHE:
+        _REG_CACHE.clear()
+        _REG_CACHE[k] = eqp.register(s, company_id, facts)
+    return _REG_CACHE[k]
+
+
 def units(s, company_id: int, facts: list | None = None) -> list[dict]:
     """Proposals overlaid with people's confirmations; withdrawn units drop out (their history stays).
     A confirmation applies only to the source it was made on: if the file's hash changed, or its pages no longer exist,
@@ -1354,47 +1368,67 @@ def _assess_criterion(s, r, company, company_entity, ents, us, facts, responses,
         m = re.search(r"(\d+)\s*No\b|quantity[^0-9]{0,10}(\d+)|:\s*(\d+)\s*$", text, re.I)
         need = int(rule.get("quantity") or rule.get("count") or (next(g for g in m.groups() if g) if m else 1) or 1)
 
-        def sizes(v):
-            return set(re.findall(r"\d+", re.sub(r"\b(19|20)\d{2}\b", "", v or "")))
-        size = sizes(item)
-        assets, unsized = [], []
-        for e in ents.values():
-            if e.kind == "equipment" and same_equipment(e.name, item):
-                es = sizes(e.name)
-                if size and es and es != size:
-                    continue  # a 10-ton roller is not a 20-ton roller
-                (unsized if size and not es else assets).append(e)
-        claimed = evidenced = 0
+        # CI10: the asset register (equipment.py) - assets kept apart from their documents, repeated invoices never
+        # multiplied, sizes read with their units (a model number is not a size). Inventory, specification-compatible,
+        # evidenced and shortfall stay separate numbers: a size that does not qualify never hides the inventory.
+        from . import equipment as eqp
+        reg = _equipment_register(s, company.id, facts)
+        m = eqp.match(item, text, need, reg)
+        claimed = m["compatible"]
+        unit_ev, plates_seen, docs_seen = 0, set(), set()  # one logbook proves one unit, whichever record it is linked to
         comps, notes = [], []
-        for a in assets + unsized:
-            q = next((f.value for f in facts if f.attribute in ("quantity", "number", "units", "no", "qty")
-                      and kgraph.norm(f.entity_name) == kgraph.norm(a.name)), None)
-            try:
-                n = max(1, int(float(str(q).replace(",", "").split()[0]))) if q else 1
-            except ValueError:
-                n = 1
-            if not q:
-                notes.append(f"{a.name}: quantity not stated (counted as 1)")
-            c = evidence_for(a, ["equipment_ownership"], "logbook or hire agreement")
+        for x in m["rows"]["compatible"] + m["rows"]["unknown"]:
+            eids = x.get("entity_ids") or ([x["entity_id"]] if x.get("entity_id") else [])
+            e = next((ents[i] for i in eids if i in ents), None)
+            if e is None:
+                continue
+            c = evidence_for(e, ["equipment_ownership"], "logbook or hire agreement")
             proven = [u for u in c["units"] if u["holding"] == "original"]
-            plates = {p for u in proven for p in (u.get("reference") or "").split(", ") if PLATE.fullmatch(p)}
-            units_proven = len(plates) + sum(1 for u in proven if not any(PLATE.fullmatch(p) for p in (u.get("reference") or "").split(", ")))
-            if a in unsized:
-                c = dict(c, status="not_established", note=f"size not stated: the tender asks for {item}")
+            plates = {p.replace(" ", "") for u in proven for p in (u.get("reference") or "").split(", ") if PLATE.fullmatch(p)}
+            unplated = {(u.get("document_id"), u.get("page_from")) for u in proven
+                        if not any(PLATE.fullmatch(p) for p in (u.get("reference") or "").split(", "))}
+            units_proven = len(plates) + len(unplated)
+            new_units = len(plates - plates_seen) + len(unplated - docs_seen)
+            plates_seen |= plates
+            docs_seen |= unplated
+            if x in m["rows"]["unknown"]:
+                c = dict(c, status="not_established", note=x["why"])
             else:
-                claimed += n
-                evidenced += min(n, units_proven) if proven and c["status"] in SATISFIED else 0
-            c["claimed"], c["evidenced"] = n, units_proven
+                unit_ev += min(x["units"], new_units) if proven and c["status"] in SATISFIED else 0
+                if x.get("aggregate") and not x.get("quantity_stated"):
+                    notes.append(f"{x['name']}: quantity not stated (counted as 1)")
+                if x.get("duplicates_ignored"):
+                    notes.append(f"{x['name']}: {x['repeated']} records of the same item - counted once per invoice or list "
+                                 f"({x['duplicates_ignored']} repeated unit(s) not added)")
+            c["claimed"], c["evidenced"] = x["units"], units_proven
             comps.append(c)
-        r["selected"] = [a.name for a in assets + unsized]
-        r["quantities"] = dict(required=need, claimed=claimed, evidenced=evidenced)
+        evidenced = min(claimed, max(unit_ev, m["evidenced"]))
+        r["selected"] = sorted({n for x in m["rows"]["compatible"] + m["rows"]["unknown"] for n in (x.get("names") or [x["name"]])})
+        r["quantities"] = dict(required=need, claimed=claimed, evidenced=evidenced, inventory=m["inventory"], compatible=m["compatible"],
+                               unknown=m["unknown"], incompatible=m["incompatible"], purchased=m["purchased"],
+                               shortfall=max(0, need - claimed))
+        r["equipment_match"] = dict(summary=eqp.summary_line(dict(m, evidenced=evidenced)), conflicts=m["conflicts"],
+                                    incompatible=[dict(name=x["name"], units=x["units"], why=x["why"]) for x in m["rows"]["incompatible"]],
+                                    unknown=[dict(name=x["name"], units=x["units"], why=x["why"]) for x in m["rows"]["unknown"]],
+                                    compatible=[dict(name=x["name"], units=x["units"], evidence=x["evidence"],
+                                                     sources=[dict(filename=y["filename"], page=y["page"], evidence=y["evidence"],
+                                                                   certified=y["certified"], document_id=y["document_id"]) for y in x["sources"]][:12])
+                                                for x in m["rows"]["compatible"]])
         states = [c["status"] for c in comps] or ["missing"]
         if claimed < need:
             states.append("partial")
-            r["shortfall"] = f"{claimed} of {need} {item} in the Company Master"
+            have = f"{claimed} of {need} {item} meet the requirement"
+            if m["inventory"] > claimed:
+                have += f" ({m['inventory']} of this type on record: " + "; ".join(
+                    f"{x['units']} × {x['name']} — {x['why']}" for x in m["rows"]["incompatible"] + m["rows"]["unknown"]) + ")"
+            elif not m["inventory"]:
+                have = f"{claimed} of {need} {item} in the Company Master"
+            r["shortfall"] = have
         elif evidenced < need:
             states.append("not_established")
             r["shortfall"] = f"{claimed} {item} claimed, ownership or hire evidence for {evidenced} of the {need} required"
+        for c in m["conflicts"]:
+            notes.append(c["note"])
         r["components"] = comps
         r["status"] = _worst(states) if comps else "missing"
         r["level"] = 1 if r["status"] in SATISFIED else None

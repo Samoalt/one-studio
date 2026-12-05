@@ -1048,3 +1048,31 @@ Deluxe bill has 2,541 lines.
 - Tested on a synthetic bill of over 3,000 payable lines with the real QS engine.
 
 See `COM09_1_MARKET_VISIBILITY_LARGE_BOQ.md` for the root cause, the operation audit and the evidence.
+
+## 31. CI10 – Company intelligence integrity, equipment and organograms
+
+The equipment inventory and the tender assessment stopped updating, and sometimes fell back to zero, for six reasons:
+
+1. Facts were stored only after every batch had been read.
+2. An answer cut off at the output limit (the apparent "250-fact ceiling", about 250–290 facts per call) failed the
+   whole ingest, and every retry failed the same way.
+3. Equipment names were matched word for word, and any digits were treated as a size.
+4. A specification mismatch removed the inventory from the count.
+5. Repeated invoices were added up.
+6. Scanned pages were dropped silently.
+
+CI10 fixes these as follows:
+
+- Ingestion stores each batch as soon as it is read and resumes from the pages already done.
+- A failing or saturated batch is split and read again. A page that still fails is recorded, never silently dropped.
+- An asset register (`app/equipment.py`) keeps assets separate from their documents. It identifies an asset by plate,
+  serial or chassis number, never multiplies repeated invoices, flags conflicting numbers, and reads capacities with
+  their units.
+- The assessment shows required, inventory, specification-compatible, evidenced, purchase evidence and shortfall as
+  separate numbers.
+- Each document's actual contribution is recorded and shown (`app/contribution.py`).
+- The Technical Agent's hire proposals use the structured sourcing commitments.
+- The company organogram and the project organogram are drawn as deterministic SVG and PDF. The project organogram is
+  included in the compiled tender.
+
+Details and the integration matrix are in [CI10_COMPANY_INTELLIGENCE.md](CI10_COMPANY_INTELLIGENCE.md).

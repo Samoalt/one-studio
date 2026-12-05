@@ -18,7 +18,7 @@ from sqlalchemy import text
 from .config import settings
 from .db import engine, init_db, session_scope
 from .llm import BudgetExceeded
-from .models import Job, Task
+from .models import Document, Job, Task
 
 log = logging.getLogger("worker")
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
@@ -76,9 +76,34 @@ def _technical(t, p):
 def _ingest_company(t, p):
     """The engine reads the new documents; then the knowledge graph gives new facts their entities and refreshes the
     relationships (progressive onboarding: any documents, any order)."""
-    from . import extraction, kgraph
-    out = extraction.ingest_company(t.payload["company_id"], t.id, p)
-    kgraph.derive_relationships(t.payload["company_id"])
+    from . import contribution, extraction, kgraph
+    cid = t.payload["company_id"]
+    # CI10: the tender coverage before the run, so each document's recorded contribution can show what it changed
+    try:
+        prior = contribution.before(cid)
+    except Exception:  # noqa: BLE001 - coverage is a report: it never stops the documents being read
+        prior = {}
+    try:
+        out = extraction.ingest_company(cid, t.id, p)
+    except Exception:
+        # stopped part-way (the processing service stopped): what was read is kept - record what it contributed
+        kgraph.derive_relationships(cid)
+        try:
+            with session_scope() as s:
+                docs = [d.id for d in s.query(Document).filter_by(owner_type="company", owner_id=cid).all()
+                        if (d.ingest or {}).get("done_pages") and not (d.ingest or {}).get("contribution")]
+            contribution.record(cid, docs, prior)
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    kgraph.derive_relationships(cid)
+    if out.get("documents"):
+        try:
+            rec = contribution.record(cid, out["documents"], prior)
+            out["contributions"] = {str(k): contribution.text(v) for k, v in rec.items()}
+        except Exception as e:  # noqa: BLE001
+            out["contribution_error"] = str(e)[:200]
+    out["documents"] = len(out.get("documents") or [])
     return out
 
 

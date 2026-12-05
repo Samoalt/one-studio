@@ -169,7 +169,8 @@ def test_equipment_claimed_evidenced_and_size():
     cid = _onboard([("equipment.txt", profile)])
     jid, org = _tender_job(cid), _org(cid)
     mixer = _row(jid, org, "Equipment · Concrete Mixer")
-    assert mixer["quantities"] == dict(required=5, claimed=5, evidenced=1)
+    assert {k: mixer["quantities"][k] for k in ("required", "claimed", "evidenced")} == dict(required=5, claimed=5, evidenced=1)
+    assert mixer["quantities"]["inventory"] == 5  # CI10: inventory and qualifying quantities are reported separately
     assert mixer["status"] not in ei.SATISFIED and "evidence for 1 of the 5" in mixer["note"]
     roller = _row(jid, org, "Equipment · 10-ton Roller")
     assert roller["status"] not in ei.SATISFIED and roller["components"][0]["status"] == "not_established"

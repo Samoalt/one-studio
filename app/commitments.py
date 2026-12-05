@@ -338,7 +338,8 @@ def build(s, job: Job, assessment: dict | None = None) -> list[dict]:
             cid=f"commit:personnel:{slug}", requirements=req.get("personnel", []),
             note=("A new nomination: provisional until the CV and certificates are read" if provisional else None) if r else
             "Select the person for this role (or record that the position is to be recruited)")
-    hires = {re.sub(r"\W+", "_", (x.get("name") or "").lower()).strip("_"): x for x in ((tr.model or {}).get("proposed_resources") or [] if tr else [])}
+    hires = {re.sub(r"\W+", "_", (x.get("name") or "").lower()).strip("_"): x for x in ((tr.model or {}).get("proposed_resources") or [] if tr else [])
+             if not x.get("committed")}  # CI10: a hire the customer already committed is that commitment, not a new proposal
     for k, r in [(k, r) for k, r in res.items() if k.startswith("equipment_commitment")]:
         slug = k.split(":", 1)[1] if ":" in k else "general"
         rows = ((r.detail or {}).get("structured") or {}).get("rows") if isinstance(r.detail, dict) and isinstance((r.detail or {}).get("structured"), dict) else None

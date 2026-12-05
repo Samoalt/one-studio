@@ -107,6 +107,10 @@ class Document(Base):
     page_to: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sections_scanned: Mapped[bool] = mapped_column(Boolean, default=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # CI10: what reading this document produced and how far it got - pages whose facts are stored (a failed or stopped
+    # run resumes from here, never repeats them), pages that failed, scanned pages nothing could be read from, and the
+    # recorded contribution (new facts, new / enriched records, duplicates, conflicts, tender coverage before and after)
+    ingest: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

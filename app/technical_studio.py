@@ -120,6 +120,52 @@ def read_completion_period(s, tender_id: int) -> tuple[str | None, str | None]:
     return (best[1], best[2]) if best else (None, None)
 
 
+def hire_resources(ctx: dict) -> list[dict]:
+    """CI10 - the equipment to hire, from the customer's structured sourcing decisions (UX09) where they exist:
+
+    - units committed as owned and meeting the specification are the contractor's own: never proposed for hire (their
+      logbooks, if outstanding, are an evidence request, not a hire)
+    - units committed as hired or leased are a hire the customer decided: carried as committed hire capacity, with the
+      agreement still to be evidenced (an intention to hire is not confirmed availability)
+    - only what remains uncovered (required less owned-and-compatible less committed hire) is proposed for hire
+    Without structured commitments the Evidence Manager's numbers decide, as before (required less evidenced).
+    Deterministic; recomputed on every run so it never goes stale or doubles up."""
+    out = []
+    commits = (ctx.get("commitments") or {}).get("equipment") or []
+    from .binding import same_equipment
+
+    def key(v):
+        return re.sub(r"\W+", " ", str(v or "").lower()).strip()
+    for row in ctx.get("equipment_rows") or []:
+        q = row.get("detail") or row.get("quantities") or {}
+        subj = str(row.get("subject") or "item")
+        rid = "proposed:hire-" + re.sub(r"[^a-z0-9]+", "-", subj.lower()).strip("-")[:40]
+        match = next((r for r in ctx.get("resources") or [] if r["kind"] == "equipment" and r["name"].strip().lower() == subj.strip().lower()), None)
+        sup = {"supplements": match["id"]} if match else {}
+        need = int(q.get("required") or 0)
+        mine = [x for x in commits if key(x.get("item")) == key(subj)] or [x for x in commits if same_equipment(str(x.get("item") or ""), subj)]
+        if not mine:
+            short = need - int(q.get("evidenced") or 0)
+            if short > 0:
+                out.append(dict(id=rid, name=f"{subj} (hire)", quantity=short, kind="equipment", **sup,
+                                basis=f"tender requires {q.get('required')}, {q.get('evidenced')} evidenced — hire {short} or provide ownership evidence"))
+            continue
+        compatible = int(q.get("compatible", q.get("claimed")) or 0)
+        owned = min(compatible, sum(int(x.get("quantity") or 0) for x in mine if x.get("sourcing") == "owned"))
+        hired = sum(int(x.get("quantity") or 0) for x in mine if x.get("sourcing") in ("hired", "leased"))
+        lots = sorted({l for x in mine for l in x.get("lots") or []})
+        if hired:
+            out.append(dict(id=rid, name=f"{subj} (hire — committed by you)", quantity=hired, kind="equipment", **sup,
+                            committed=True, lots=lots,
+                            basis=f"you committed to hire or lease {hired}; the agreement is still to be evidenced (not yet confirmed availability)"))
+        short = need - owned - hired
+        if short > 0:
+            out.append(dict(id=rid + "-more" if hired else rid, name=f"{subj} (hire)", quantity=short, kind="equipment", **sup,
+                            basis=f"tender requires {need}: {owned} committed as owned and meeting the specification, {hired} committed "
+                                  f"hire — hire {short} more, or record ownership"))
+    return out
+
+
 def context(s, job_id: int, org_id: int, fetch: bool = False) -> dict:
     """fetch=True may ask the QS engine to read the structural bill (worker only); pages read the cache."""
     from .preparation import latest_responses, tender_facts
@@ -210,8 +256,12 @@ def context(s, job_id: int, org_id: int, fetch: bool = False) -> dict:
         warnings.append("Prepared from the tender's bill before pricing: costs and cash flow follow once the BoQ is priced")
     period, period_src = (tf["max_completion_period"].value, f"Tender Master (p{tf['max_completion_period'].page})") \
         if "max_completion_period" in tf else read_completion_period(s, tender.id)
-    equipment_rows = [dict(subject=r.get("subject"), quantities=r.get("quantities"), label=r["label"]) for r in a["rows"]
-                      if r.get("category") == "equipment" and r.get("quantities")]
+    # the approval fingerprint reads required / claimed / evidenced; CI10's separate numbers (inventory, specification-
+    # compatible, purchase evidence) travel in 'detail' so that adding them never marks existing approvals stale
+    equipment_rows = [dict(subject=r.get("subject"), label=r["label"],
+                           quantities={k: (r.get("quantities") or {}).get(k) for k in ("required", "claimed", "evidenced")},
+                           detail=r.get("quantities"), summary=(r.get("equipment_match") or {}).get("summary"))
+                      for r in a["rows"] if r.get("category") == "equipment" and r.get("quantities")]
     # UX09: the customer's structured commitments (equipment sourcing per item, each person's appointment and time
     # commitment) are part of what an approved proposal rests on: changing them marks the technical approval for re-check
     # without regenerating anything (no AI). Absent for workspaces without structured commitments (fingerprints unchanged).
@@ -720,18 +770,7 @@ def propose_task(task, progress=None) -> dict:
     # ownership — the Evidence Manager's required / evidenced numbers decide the shortfall)
     # recomputed every run from the Evidence Manager's numbers (deterministic), so they never go stale or double up
     model["proposed_resources"] = [x for x in model.get("proposed_resources") or [] if not str(x["id"]).startswith("proposed:hire-")]
-    have = {r["id"] for r in model.get("proposed_resources") or []}
-    for row in ctx.get("equipment_rows") or []:
-        q = row.get("quantities") or {}
-        short = (q.get("required") or 0) - (q.get("evidenced") or 0)
-        rid = "proposed:hire-" + re.sub(r"[^a-z0-9]+", "-", (row.get("subject") or "item").lower()).strip("-")[:40]
-        match = next((r for r in ctx["resources"] if r["kind"] == "equipment"
-                      and r["name"].strip().lower() == str(row.get("subject") or "").strip().lower()), None)
-        if short > 0 and rid not in have:
-            model.setdefault("proposed_resources", []).append(dict(
-                id=rid, name=f"{row.get('subject')} (hire)", quantity=short, kind="equipment",
-                **({"supplements": match["id"]} if match else {}),
-                basis=f"tender requires {q.get('required')}, {q.get('evidenced')} evidenced — hire {short} or provide ownership evidence"))
+    model["proposed_resources"] += hire_resources(ctx)
     # concurrent demand beyond what the contractor has: propose the additional units as a hire commitment (deterministic:
     # the peak load from the programme less the capacity on record), to authorise or to resolve by re-sequencing
     model["proposed_resources"] = [x for x in model.get("proposed_resources") or [] if not str(x["id"]).startswith("proposed:extra-")]

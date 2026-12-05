@@ -167,7 +167,7 @@ def _facts(s, p, j, t, c) -> dict:
     nfacts = s.query(CompanyFact).filter_by(company_id=c.id, superseded_in=None).count()
     cdocs = s.query(Document).filter_by(owner_type="company", owner_id=c.id).all()
     conflicting = s.query(CompanyFact).filter_by(company_id=c.id, superseded_in=None, review_status="conflicting").count()
-    company = dict(facts=nfacts, documents=len(cdocs), unread=sum(1 for d in cdocs if d.status != "facts_extracted"),
+    company = dict(facts=nfacts, documents=len(cdocs), unread=sum(1 for d in cdocs if d.status not in ("facts_extracted", "facts_partial", "unreadable")),
                    domains=sum(1 for d in cov["domains"] if d["state"] != "missing"), domain_total=len(cov["domains"]),
                    conflicting=conflicting)
     out = dict(tender=tender, company=company, commercial=None, technical=None, draft=None, examiner=None, market=None, stage=j.stage if j else None)
@@ -524,8 +524,10 @@ def _outcome(kind, r, f) -> tuple[str, str]:
         return "I've identified the tender's requirements", (f"{f['tender']['forms']} prescribed form(s) for you to complete." if f else "")
     if kind == "ingest_company":
         n = r.get("new_facts")
+        per = [v for v in (r.get("contributions") or {}).values() if v]
         return ("I've found useful company information" if n else "I've read your company documents"), (
-            f"{n} new fact(s) verified against the page they came from." if n is not None else "")
+            (f"{n} new fact(s) verified against the page they came from." if n is not None else "")
+            + (" " + "; ".join(per[:3]) + "." if per else ""))
     if kind in ("recompile", "prepare_followup"):
         return "I've filled your forms from your records", ""
     if kind == "qs_price":
